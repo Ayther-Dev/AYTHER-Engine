@@ -1338,7 +1338,7 @@ const FrameView &AytherSession::produce_frame() {
   if (im.audio_sub_preview && !im.replay_quiet && !im.audio_seq_subs.empty()) {
     const uint32_t f = static_cast<uint32_t>(im.frame_index);
     for (const auto &sq : im.audio_seq_subs) {
-      if (sq.asset.empty())
+      if (sq.asset.empty() && !sq.muted)
         continue;
       // Ventana anclada por SEGMENTACIÓN greedy de las ocurrencias del
       // disparador (seq_sub_anchor): una ocurrencia interna (la melodía
@@ -1346,6 +1346,10 @@ const FrameView &AytherSession::produce_frame() {
       uint32_t best_start = 0;
       const bool found = im.seq_sub_anchor(sq, f, &best_start);
       if (found) {
+        if (const auto cit = im.audio_seq_cut_at.find(sq.key);
+            cit != im.audio_seq_cut_at.end() &&
+            cit->second.first == best_start && f >= cit->second.second)
+          continue;
         // Mute SELECTIVO (reporte 2026-07-23): dentro de la ventana se
         // silencian SOLO los eventos activos cuya firma es MIEMBRO de la
         // Secuencia (cada uno por su propio span), no el canal completo
@@ -1372,7 +1376,7 @@ const FrameView &AytherSession::produce_frame() {
         // SILENCIADA (): el HD de una Secuencia calla cuando no le
         // queda ninguna voz audible — silenciar el patrón entero, o
         // cerrarle el ojo, tiene que callar TAMBIÉN su reemplazo.
-        const bool sq_muted = im.seq_sub_muted(sq, best_start);
+        const bool sq_muted = sq.muted || im.seq_sub_muted(sq, best_start);
         // : la ventana solo silencia el original si el HD puede
         // sonar (o si el artista la silenció). Asset roto = se oye la
         // música original entera, no un hueco.
@@ -1425,11 +1429,31 @@ const FrameView &AytherSession::produce_frame() {
                                    : (f - best_start) / fps;
             // : transacción — fallo = la ventana deja de
             // mutear y suena el original.
-            if (sq_can)
+            if (sq_can) {
+              // Al disparar una secuencia musical nueva, cortar la secuencia
+              // musical previa que siga abierta (p.ej. Loop -> Intro al
+              // reiniciar el tema): si comparten firmas (bajo), el detector
+              // de corte por silencio seguiría viéndola activa y sonarían
+              // las dos superpuestas.
+              if (sq.bus == AudioBus::Music) {
+                for (const auto &other : im.audio_seq_subs) {
+                  if (other.key == sq.key || other.bus != AudioBus::Music)
+                    continue;
+                  const auto oit = im.audio_seq_fired.find(other.key);
+                  if (oit == im.audio_seq_fired.end() || oit->second == 0)
+                    continue;
+                  const uint32_t other_start = oit->second - 1;
+                  if (other_start < best_start) {
+                    im.audio_seq_cut_at[other.key] = {other_start, f};
+                    if (im.audio.stop_sfx_by_key(other.key))
+                      ++im.hd_cut;
+                  }
+                }
+              }
               im.hd_fired(sq.key, im.audio.play_oneshot_asset_file(
                                       sq.asset.c_str(), sq.key, off,
                                       sq.gain * im.bus_gain_of(sq.bus))); //
-            else
+            } else
               ++im.hd_fallback;
           }
         } else if (sq_muted && im.audio_enabled) {
@@ -1472,11 +1496,19 @@ const FrameView &AytherSession::produce_frame() {
         if (im.transport_playing && !sq.signatures.empty() &&
             f > best_start + kSeqCutLagFrames &&
             f < best_start + sq.span_frames) {
-          bool active = false, resumes = false;
+          bool active = false, resumes = false, alien_in_mask = false;
+          uint32_t res_mask = 0;
           for (const auto &e : im.audio_events) {
-            if (std::find(sq.signatures.begin(), sq.signatures.end(),
-                          e.signature) == sq.signatures.end())
+            const bool is_member =
+                std::find(sq.signatures.begin(), sq.signatures.end(),
+                          e.signature) != sq.signatures.end();
+            if (!is_member) {
+              if ((ayther_chan_bit(e.chip, e.channel) & sq.channel_mask) != 0 &&
+                  e.start_frame + kSeqCutLagFrames >= f &&
+                  e.start_frame <= f + kSeqCutGraceFrames)
+                alien_in_mask = true;
               continue;
+            }
             if (e.start_frame <= f) {
               if (e.end_frame + kSeqCutLagFrames >= f) {
                 active = true;
@@ -1484,14 +1516,25 @@ const FrameView &AytherSession::produce_frame() {
               }
             } else if (e.start_frame <= f + kSeqCutGraceFrames) {
               resumes = true;
+              res_mask |= ayther_chan_bit(e.chip, e.channel);
             }
           }
-          if (!active && !resumes && im.audio_enabled)
-            // Telemetría: ESTE corte también cuenta (diagnóstico
-            // «Inicio»: se midió con hd_cut en 0 y pareció un
-            // drain temprano inexplicable).
-            if (im.audio.stop_sfx_by_key(sq.key))
+          auto popcnt32 = [](uint32_t m) -> int {
+            int c = 0;
+            while (m) {
+              m &= (m - 1);
+              ++c;
+            }
+            return c;
+          };
+          const bool false_resume =
+              resumes && popcnt32(sq.channel_mask) >= 3 && alien_in_mask &&
+              popcnt32(res_mask) <= 1;
+          if (!active && (!resumes || false_resume)) {
+            im.audio_seq_cut_at[sq.key] = {best_start, f};
+            if (im.audio_enabled && im.audio.stop_sfx_by_key(sq.key))
               ++im.hd_cut;
+          }
         }
       } else {
         // El cabezal SALIÓ de la ventana (scrub o pasó el final):
@@ -8270,6 +8313,7 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
     ayther_tween_clear(im.tween.get());
   im.audio_seq_windows.clear();
   im.audio_seq_fired.clear(); // salto: re-pasar una ventana debe re-disparar
+  im.audio_seq_cut_at.clear();
   im.audio_evt_fired.clear();
   // Salto = el cabezal se movió: CORTAR los HD en el aire (limpiar los
   // `fired` sin cortar dejaba el one-shot viejo sonando superpuesto con el
@@ -8759,6 +8803,7 @@ void AytherSession::set_transport_playing(bool playing) noexcept {
   // debe arrancar (con offset) en vez de quedarse mudo (reporte 2026-07-23).
   if (!im.transport_playing && playing) {
     im.audio_seq_fired.clear();
+    im.audio_seq_cut_at.clear();
     im.audio_evt_fired.clear();
     // : los reemplazos LIVE no esperan un key-on nuevo — sus
     // instancias lógicas sobrevivieron al corte () y se re-arman
@@ -9526,6 +9571,7 @@ void AytherSession::replay_reset() {
     ayther_tween_clear(impl_->tween.get()); // otra toma: sin tweens arrastrados
   impl_->audio_seq_windows.clear();         // ventanas de secuencia fuera
   impl_->audio_seq_fired.clear();           // disparos hechos fuera también
+  impl_->audio_seq_cut_at.clear();
   impl_->audio_evt_fired.clear();
   if (impl_->audio_enabled)
     impl_->audio.stop_all_events(); // otra toma: streams fuera
@@ -11132,6 +11178,7 @@ bool AytherSession::prepare_fresh_hd_audio() noexcept {
   im.audio_live_seq_win.clear();
   im.audio_live_seq_next.clear();
   im.audio_seq_fired.clear();
+  im.audio_seq_cut_at.clear();
   im.audio_evt_fired.clear();
   im.audio_live_bypass = false;
   im.hd_resumed = 0;

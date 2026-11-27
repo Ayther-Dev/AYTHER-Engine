@@ -426,13 +426,27 @@ seq_anchor_frame_decided(uint32_t f, const std::vector<uint64_t> &sigs,
       if (voices_alive)
         continue;
       size_t other = subs.size();
-      for (size_t i = 0; i < subs.size() && other == subs.size(); ++i)
-        if (i != j && subs[i].enabled && subs[i].exclusive &&
-            seq_opening_now(subs[i], sigs, sustained))
-          other = i;
+      for (size_t i = 0; i < subs.size() && other == subs.size(); ++i) {
+        if (i == j || !subs[i].enabled || !subs[i].exclusive ||
+            !seq_opening_now(subs[i], sigs, sustained))
+          continue;
+        if (seq_sub_claims(sq, subs[i].trigger_signature)) {
+          bool sq_exclusive_now = false;
+          for (const uint64_t sig : sigs)
+            if (seq_sub_claims(sq, sig) && !seq_sub_claims(subs[i], sig)) {
+              sq_exclusive_now = true;
+              break;
+            }
+          if (sq_exclusive_now)
+            continue;
+        }
+        other = i;
+      }
       if (other == subs.size()) {
-        // The game restarted this same music: re-anchor like Rule 5.
-        if (seq_opening_now(sq, sigs, sustained))
+        // The game restarted this same music: re-anchor like Rule 5
+        // (requires whole opening with >=2 head signatures; a lone trigger
+        // recurs inside its own bars).
+        if (seq_whole_opening(sq, sigs, sustained))
           restart[j] = 1;
         continue;
       }
@@ -620,6 +634,82 @@ seq_anchor_frame(uint32_t f, const std::vector<uint64_t> &sigs,
 /// Both synchronous observation callbacks return void and must be noexcept.
 /// They cannot reenter, mutate inputs/state, perform I/O, block or retain
 /// views. No sorting, source reads or allocation is added for observation.
+template <class SigOf, class StartOf, class EndOf, class BeforeFrame,
+          class Visit, class Decide, class Finish>
+inline std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>>
+seq_anchor_table_decided_with_ends(size_t n, SigOf &&sig_of,
+                                     StartOf &&start_of, EndOf &&end_of,
+                                     const std::vector<SeqAnchorSub> &subs,
+                                     BeforeFrame &&before_frame, Visit &&visit,
+                                     Decide &&decide, Finish &&finish) {
+  static_assert(
+      std::is_nothrow_invocable_v<BeforeFrame &, const SeqAnchorFrameView &>);
+  static_assert(std::is_same_v<
+                std::invoke_result_t<BeforeFrame &, const SeqAnchorFrameView &>,
+                void>);
+  static_assert(
+      std::is_nothrow_invocable_v<Visit &, const SeqAnchorCandidateView &>);
+  static_assert(
+      std::is_same_v<
+          std::invoke_result_t<Visit &, const SeqAnchorCandidateView &>, void>);
+  std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>> out;
+  std::vector<SeqAnchorState> st(subs.size());
+  std::vector<uint64_t> sigs;
+  std::vector<uint64_t> sustained;
+  std::vector<size_t> active_events;
+  for (const auto &s : subs)
+    out[s.key];
+  // Ascending frame order, stable (the detector emits per channel).
+  std::vector<size_t> idx(n);
+  for (size_t i = 0; i < n; ++i)
+    idx[i] = i;
+  std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) {
+    return start_of(a) < start_of(b);
+  });
+  for (size_t ei = 0; ei < n;) {
+    const uint32_t f = start_of(idx[ei]);
+    sigs.clear();
+    sustained.clear();
+    // Eventos que empezaron antes de f y siguen activos en f (= ya sonaban en f - 1).
+    for (size_t k = 0; k < active_events.size();) {
+      const size_t ev = active_events[k];
+      if (end_of(ev) < f) {
+        active_events[k] = active_events.back();
+        active_events.pop_back();
+      } else {
+        const uint64_t s = sig_of(ev);
+        if (std::find(sustained.begin(), sustained.end(), s) == sustained.end())
+          sustained.push_back(s);
+        ++k;
+      }
+    }
+    size_t ej = ei;
+    for (; ej < n && start_of(idx[ej]) == f; ++ej) {
+      sigs.push_back(sig_of(idx[ej]));
+      if (end_of(idx[ej]) > f)
+        active_events.push_back(idx[ej]);
+    }
+    const SeqAnchorFrameView frame_view{f, sigs, subs, st,
+                                        std::span{idx}.subspan(ei, ej - ei)};
+    before_frame(frame_view);
+    ei = ej;
+    auto on_decide = [&](const SeqAnchorDecisionView &d) noexcept {
+      if (d.result == SeqAnchorDecisionResult::contradicted_open_sequence &&
+          d.sub_index < subs.size()) {
+        auto &wins = out[subs[d.sub_index].key];
+        if (!wins.empty())
+          wins.back().second = f;
+      }
+      decide(d);
+    };
+    for (const size_t i : seq_anchor_frame_decided(
+             f, sigs, std::span<const uint64_t>{sustained}, subs, st, visit,
+             on_decide, finish))
+      out[subs[i].key].emplace_back(f, st[i].win_end);
+  }
+  return out;
+}
+
 template <class SigOf, class StartOf, class BeforeFrame, class Visit,
           class Decide, class Finish>
 inline std::unordered_map<uint64_t, std::vector<uint32_t>>

@@ -1788,6 +1788,8 @@ struct AytherSession::Impl {
   /// de eventos, generación de subs): el set de subs se re-manda cada frame
   /// pero sólo cambia de generación cuando cambia de verdad.
   std::unordered_map<uint64_t, std::vector<uint32_t>> seq_anchor_cache;
+  std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>>
+      seq_anchor_window_cache;
   size_t seq_anchor_for_n = SIZE_MAX;
   uint64_t seq_anchor_for_gen = UINT64_MAX;
   uint64_t audio_seq_subs_gen = 0;
@@ -3758,6 +3760,8 @@ struct AytherSession::Impl {
   /// canales — mismo criterio que seq_sub_muted: calla cuando no le queda
   /// ninguna voz audible.
   bool seq_sub_muted_live(const AudioSeqSub &sq) const {
+    if (sq.muted)
+      return true;
     if (!any_mute())
       return false;
     if (sq.channel_mask &&
@@ -3854,12 +3858,15 @@ struct AytherSession::Impl {
   /// repetición REAL (tras el fin de la ventana) sí re-ancla y re-dispara.
   /// audio_events va en orden de frame (el detector procesa secuencial).
   bool seq_sub_anchor(const AudioSeqSub &sq, uint32_t f, uint32_t *anchor) {
-    const auto &anchors = seq_anchors_of(sq);
+    (void)seq_anchors_of(sq);
+    const auto it = seq_anchor_window_cache.find(sq.key);
+    if (it == seq_anchor_window_cache.end())
+      return false;
     bool found = false;
-    for (const uint32_t a : anchors) {
+    for (const auto &[a, end] : it->second) {
       if (a > f)
         break; // orden ascendente
-      if (f < a + sq.duration_frames) {
+      if (f < end) {
         found = true; // el ancla MÁS RECIENTE que cubre f gana
         *anchor = a;
       }
@@ -3882,7 +3889,7 @@ struct AytherSession::Impl {
       v.trigger_signature = s.trigger_signature;
       v.duration_frames = s.duration_frames;
       v.span_frames = s.span_frames;
-      v.enabled = !s.asset.empty();
+      v.enabled = !s.asset.empty() || s.muted;
       v.signatures = s.signatures;
       v.head = s.head_signatures;
       {
@@ -3908,12 +3915,20 @@ struct AytherSession::Impl {
       const auto finish = [&](const SeqAnchorResolutionView &value) noexcept {
         (void)trace(value);
       };
-      seq_anchor_cache = seq_anchor_table_decided(
+      seq_anchor_window_cache = seq_anchor_table_decided_with_ends(
           audio_events.size(),
           [&](size_t i) { return audio_events[i].signature; },
-          [&](size_t i) { return audio_events[i].start_frame; }, subs,
+          [&](size_t i) { return audio_events[i].start_frame; },
+          [&](size_t i) { return audio_events[i].end_frame; }, subs,
           [&](const SeqAnchorFrameView &frame) noexcept { trace.begin(frame); },
           trace, trace, finish);
+      seq_anchor_cache.clear();
+      for (const auto &[key, wins] : seq_anchor_window_cache) {
+        auto &starts = seq_anchor_cache[key];
+        starts.reserve(wins.size());
+        for (const auto &[a, _end] : wins)
+          starts.push_back(a);
+      }
       qa_sequence_complete = qa_sequence_complete && trace.complete();
     }
     static const std::vector<uint32_t> kNone;
@@ -4047,6 +4062,9 @@ struct AytherSession::Impl {
   // one-shot se perdía («a veces no suena», 2026-07-23). Se limpian en los
   // saltos no-secuenciales (scrub) para poder re-disparar al re-pasar.
   std::unordered_map<uint64_t, uint32_t> audio_seq_fired; // key de Secuencia
+  /// Corte por el juego ya disparado para (best_start, cut_frame): evita que
+  /// una secuencia cortada siga muteando firmas compartidas o re-dispare.
+  std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> audio_seq_cut_at;
   std::unordered_map<uint64_t, uint32_t> audio_evt_fired; // firma per-evento
   std::vector<AytherAudioActiveSub> audio_active_subs;
   uint32_t audio_mute_applied = 0;

@@ -1518,6 +1518,7 @@ public:
     /// not categories), so it arrives authored or it does not arrive.
     /// `AudioBus::Unclassified` = the author did not say.
     AudioBus bus = AudioBus::Unclassified;
+    bool muted = false; ///< muted in Mix workspace (keeps anchoring, mutes original + HD)
   };
   void set_audio_sequence_subs(std::vector<AudioSeqSub> subs);
   const std::vector<AudioSeqSub> &audio_seq_subs() const noexcept; // diagnostic

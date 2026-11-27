@@ -668,6 +668,151 @@ int main() {
     }
   }
 
+  // ---- Regla 6 en tabla de replay (seq_anchor_table_decided_with_ends) ----
+  // Wilderness arranca en 0 (ventana larga 1000); en 200 cambia a Turtle Village 1
+  // (que comparte kOther con Wilderness); en 400 cambia a Turtle Village 2.
+  // La tabla con finales debe cerrar Wilderness en 200 y TV1 en 400.
+  {
+    SeqAnchorSub wild;
+    wild.key = 101;
+    wild.trigger_signature = kHat;
+    wild.duration_frames = 1000;
+    wild.span_frames = 1000;
+    wild.exclusive = true;
+    wild.signatures = {kHat, kBass, kOther};
+
+    SeqAnchorSub tv1;
+    tv1.key = 102;
+    tv1.trigger_signature = kOther;
+    tv1.duration_frames = 1000;
+    tv1.span_frames = 1000;
+    tv1.exclusive = true;
+    tv1.signatures = {kOther, kBass};
+
+    constexpr uint64_t kTv2 = 0x9999;
+    SeqAnchorSub tv2;
+    tv2.key = 103;
+    tv2.trigger_signature = kTv2;
+    tv2.duration_frames = 1000;
+    tv2.span_frames = 1000;
+    tv2.exclusive = true;
+    tv2.signatures = {kTv2};
+
+    struct EvRange {
+      uint64_t sig;
+      uint32_t start;
+      uint32_t end;
+    };
+    const std::vector<EvRange> evs = {
+        {kHat, 0, 100},
+        {kBass, 50, 150},
+        {kOther, 200, 300},
+        {kTv2, 400, 500},
+    };
+    const auto wins = ayther::seq_anchor_table_decided_with_ends(
+        evs.size(), [&](size_t i) { return evs[i].sig; },
+        [&](size_t i) { return evs[i].start; },
+        [&](size_t i) { return evs[i].end; }, {wild, tv1, tv2},
+        [](const ayther::SeqAnchorFrameView &) noexcept {},
+        [](const ayther::SeqAnchorCandidateView &) noexcept {},
+        [](const ayther::SeqAnchorDecisionView &) noexcept {},
+        [](const ayther::SeqAnchorResolutionView &) noexcept {});
+    check(wins.at(101).size() == 1 && wins.at(101)[0].first == 0 &&
+              wins.at(101)[0].second == 200,
+          "tabla replay regla 6: Wilderness corta su ventana en 200");
+    check(wins.at(102).size() == 1 && wins.at(102)[0].first == 200 &&
+              wins.at(102)[0].second == 400,
+          "tabla replay regla 6: TV1 ancla en 200 y corta en 400");
+    check(wins.at(103).size() == 1 && wins.at(103)[0].first == 400 &&
+              wins.at(103)[0].second == 1400,
+          "tabla replay regla 6: TV2 ancla en 400");
+  }
+
+  // ---- Regla 6: un lone trigger (cabeza de 1 firma) NO re-ancla su propia
+  // secuencia cuando voice_state está activo (evita cortes en cada golpe de
+  // percusión dentro del mismo tema).
+  {
+    SeqAnchorSub battle;
+    battle.key = 104;
+    battle.trigger_signature = kHat;
+    battle.duration_frames = 575;
+    battle.span_frames = 575;
+    battle.exclusive = true;
+    battle.signatures = {kHat, kBass};
+    battle.head = {kHat};
+
+    struct EvRange {
+      uint64_t sig;
+      uint32_t start;
+      uint32_t end;
+    };
+    const std::vector<EvRange> evs = {
+        {kHat, 100, 105},
+        {kHat, 120, 125},
+        {kHat, 140, 145},
+    };
+    const auto wins = ayther::seq_anchor_table_decided_with_ends(
+        evs.size(), [&](size_t i) { return evs[i].sig; },
+        [&](size_t i) { return evs[i].start; },
+        [&](size_t i) { return evs[i].end; }, {battle},
+        [](const ayther::SeqAnchorFrameView &) noexcept {},
+        [](const ayther::SeqAnchorCandidateView &) noexcept {},
+        [](const ayther::SeqAnchorDecisionView &) noexcept {},
+        [](const ayther::SeqAnchorResolutionView &) noexcept {});
+    check(wins.at(104).size() == 1 && wins.at(104)[0].first == 100 &&
+              wins.at(104)[0].second == 675,
+          "regla 6: lone trigger no reinicia su propia secuencia en 120/140");
+  }
+
+  // ---- Regla 6: Intro (lone trigger compartido con Loop) NO cierra al Loop
+  // cuando en ese frame también suena una firma exclusiva del Loop (p.ej. 1674
+  // en Toma 1), pero SÍ lo cierra cuando Intro reinicia solo (p.ej. 973).
+  {
+    SeqAnchorSub intro;
+    intro.key = 105;
+    intro.trigger_signature = kHat;
+    intro.duration_frames = 575;
+    intro.span_frames = 575;
+    intro.exclusive = true;
+    intro.signatures = {kHat, kOther};
+    intro.head = {kHat};
+
+    SeqAnchorSub loop;
+    loop.key = 106;
+    loop.trigger_signature = kBass;
+    loop.duration_frames = 577;
+    loop.span_frames = 576;
+    loop.looping = true;
+    loop.exclusive = true;
+    loop.signatures = {kBass, kHat, kOther, 0xDEADULL};
+    loop.head = {kBass, kHat};
+
+    struct EvRange {
+      uint64_t sig;
+      uint32_t start;
+      uint32_t end;
+    };
+    const std::vector<EvRange> evs = {
+        {kBass, 100, 150},
+        {kHat, 160, 170},
+        {0xDEADULL, 160, 170}, // exclusiva de Loop junto a kHat -> NO cierra Loop
+        {kHat, 200, 220},      // solo kHat tras silencio -> SÍ cierra Loop y abre Intro
+    };
+    const auto wins = ayther::seq_anchor_table_decided_with_ends(
+        evs.size(), [&](size_t i) { return evs[i].sig; },
+        [&](size_t i) { return evs[i].start; },
+        [&](size_t i) { return evs[i].end; }, {intro, loop},
+        [](const ayther::SeqAnchorFrameView &) noexcept {},
+        [](const ayther::SeqAnchorCandidateView &) noexcept {},
+        [](const ayther::SeqAnchorDecisionView &) noexcept {},
+        [](const ayther::SeqAnchorResolutionView &) noexcept {});
+    check(wins.at(106).size() == 1 && wins.at(106)[0].first == 100 &&
+              wins.at(106)[0].second == 200,
+          "regla 6: Loop no cierra en 160 por nota exclusiva, sí cierra en 200");
+    check(wins.at(105).size() == 1 && wins.at(105)[0].first == 200,
+          "regla 6: Intro abre en 200 y no en 160");
+  }
+
   std::printf("%s\n", g_fail ? "FAIL" : "OK");
   return g_fail ? 1 : 0;
 }
