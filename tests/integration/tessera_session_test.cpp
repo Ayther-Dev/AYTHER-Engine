@@ -1,4 +1,5 @@
 #define NOMINMAX
+#include "../../tools/parity_bench/native_config.h"
 #include "../support/tessera_fx01_oracle.hpp"
 #include <ayther/ayther_session.h>
 #include <nlohmann/json.hpp>
@@ -587,6 +588,12 @@ Json self_tests() {
         "RETAINED_CAPTURE_INVALID_AFTER_FACADE_DESTRUCTION");
   ok(first.release());
   ok(second.release());
+  {
+    const auto parity_cfg = ayther::parity::megadrive_native_config(
+        std::vector<std::uint8_t>(512, 0), std::vector<std::uint8_t>(65536));
+    check(parity_cfg.has_value() && parity_cfg->backend_id == "megadrive",
+          "PARITY_NATIVE_CONFIG_FAILED");
+  }
   return {{"passed", true},
           {"checks", checks},
           {"real_facade", true},
