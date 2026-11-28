@@ -3397,7 +3397,8 @@ const FrameView &AytherSession::produce_frame() {
         if (im.hd_enabled && !im.screens.empty()) {
           // Índice del frame: key(plano,col,fila) → hash. Uno solo
           // para todos los Cuadros declarados.
-          std::unordered_map<uint32_t, uint64_t> now;
+          auto &now = im.screen_now_scratch;
+          now.clear();
           now.reserve(npick);
           for (uint32_t i = 0; i < npick; ++i) {
             const PlaneCellHit &pc = im.plane_cells[i];
@@ -3433,7 +3434,9 @@ const FrameView &AytherSession::produce_frame() {
           // y el consumidor (gate de Acetato) tolera un frame suelto.
           im.screen_presence_n = 0;
           {
-            std::unordered_set<uint64_t> present[3];
+            auto &present = im.screen_present_scratch;
+            for (int p = 0; p < 3; ++p)
+              present[p].clear();
             for (uint32_t i = 0; i < npick; ++i) {
               const PlaneCellHit &pc = im.plane_cells[i];
               if (pc.plane > 2)
@@ -4103,21 +4106,32 @@ const FrameView &AytherSession::produce_frame() {
           //  las entidades de mayor rango — no se pisa.)
           const session::PlaneSetMatcher plane_set_matcher{
               std::span{im.plane_cells, npick}, sw, sh};
-          // Frecuencia por hash de ESTE frame — ordena las anclas.
-          std::unordered_map<uint64_t, uint32_t> freq;
-          freq.reserve(npick);
+          // Las celdas de ESTE frame por hash, en orden ascendente. Un
+          // ancla sólo puede caer en una celda de su mismo hash (match la
+          // descarta de entrada si no), así que cada ancla recorre su
+          // lista y no las npick celdas: el mismo orden y los mismos
+          // matches, sin sets × miembros × celdas llamadas por frame
+          // (29 ms de 40 en Golden Axe con su pack). El tamaño de la
+          // lista es la frecuencia que ordena las anclas.
+          auto &cells_by_hash = im.ps_cells_by_hash_scratch;
+          cells_by_hash.clear();
+          cells_by_hash.reserve(npick);
           for (uint32_t i = 0; i < npick; ++i)
-            ++freq[im.plane_cells[i].hash];
-          std::unordered_set<uint64_t> matched_hashes;
-          std::vector<uint32_t> matched_cell_indices;
-          std::vector<uint32_t> order;
-          std::unordered_set<uint64_t>
-              matched_origins; // Origins already emitted for this set.
+            cells_by_hash[im.plane_cells[i].hash].push_back(i);
+          auto &matched_hashes = im.ps_matched_hashes_scratch;
+          matched_hashes.clear();
+          auto &matched_cell_indices = im.ps_matched_cell_indices_scratch;
+          matched_cell_indices.clear();
+          auto &order = im.ps_order_scratch;
+          order.clear();
+          auto &matched_origins = im.ps_matched_origins_scratch;
+          matched_origins.clear();
           // ANIMACIÓN (): el paso vigente de cada secuencia se
           // resuelve UNA vez por frame y no por match — llamarlo
           // dentro del bucle re-anclaría el reloj tantas veces como
           // instancias haya en pantalla.
-          std::unordered_map<uint64_t, uint32_t> seq_step_now;
+          auto &seq_step_now = im.ps_seq_step_now_scratch;
+          seq_step_now.clear();
           if (!im.plane_seqs.empty())
             for (const auto &[qid, qd] : im.plane_seqs)
               (void)qd, seq_step_now.emplace(qid, UINT32_MAX);
@@ -4164,15 +4178,21 @@ const FrameView &AytherSession::produce_frame() {
             for (uint32_t k = 0; k < (uint32_t)order.size(); ++k)
               order[k] = k;
             auto f = [&](uint32_t k) {
-              auto it = freq.find(def.members[k].hash);
-              return it == freq.end() ? 0u : it->second;
+              auto it = cells_by_hash.find(def.members[k].hash);
+              return it == cells_by_hash.end()
+                         ? 0u
+                         : static_cast<uint32_t>(it->second.size());
             };
             std::stable_sort(
                 order.begin(), order.end(),
                 [&](uint32_t a, uint32_t b) { return f(a) < f(b); });
             matched_origins.clear();
             for (const uint32_t anchor_member : order) {
-              for (uint32_t cell_index = 0; cell_index < npick; ++cell_index) {
+              const auto anchor_cells =
+                  cells_by_hash.find(def.members[anchor_member].hash);
+              if (anchor_cells == cells_by_hash.end())
+                continue;
+              for (const uint32_t cell_index : anchor_cells->second) {
                 const auto occurrence = plane_set_matcher.match(
                     def.members, anchor_member, cell_index, consumed,
                     matched_cell_indices);
@@ -4467,7 +4487,8 @@ const FrameView &AytherSession::produce_frame() {
   // Preview HD transitorio (Animar): re-inyectar las pose-overrides en vivo en
   // el pose_sub cada frame (clear + add) — se resuelven como pose-set más
   // abajo, con prioridad sobre el catálogo del pack, y NO se serializan.
-  if (im.pose_sub) {
+  if (im.pose_sub && im.pose_sub_synced_gen != im.preview_pose_gen) {
+    im.pose_sub_synced_gen = im.preview_pose_gen;
     ayther_pose_sub_clear_overrides(im.pose_sub.get());
     for (const auto &p : im.preview_pose_overrides) {
       const bool has_rel = p.rel_x.size() == p.hashes.size() &&
@@ -6208,6 +6229,7 @@ void AytherSession::set_pose_preview(const std::vector<PosePreview> &poses) {
   for (const auto &p : poses)
     if (!p.hashes.empty() && !p.asset.empty())
       impl_->preview_pose_overrides.push_back(p);
+  ++impl_->preview_pose_gen;
   // : acá se instanciaba el shadow core al alimentar poses. Con el
   // compose por supresión muerto desde R-5, esa copia del DLL (9,5 MB a
   // %TEMP%) y ese boot de un emulador entero se pagaban en cada carga de
@@ -9684,6 +9706,7 @@ AytherSession::replay_rebake_history_step(AytherRecording &rec,
   // app no produce entre chunks — muestra el loader de migración).
   const auto sv_overrides = std::move(im.preview_pose_overrides);
   im.preview_pose_overrides.clear();
+  ++im.preview_pose_gen;
   const bool sv_sup = im.suppress_any;
   im.suppress_any = false;
   const bool sv_tile = im.tile_suppress_any;
@@ -9713,6 +9736,7 @@ AytherSession::replay_rebake_history_step(AytherRecording &rec,
   im.replay_quiet = false;
 
   im.preview_pose_overrides = std::move(sv_overrides);
+  ++im.preview_pose_gen;
   im.suppress_any = sv_sup;
   im.tile_suppress_any = sv_tile;
   im.plane_tile_suppress_any = sv_pln;
