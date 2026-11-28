@@ -61,8 +61,8 @@ megadrive_native_config(std::vector<std::uint8_t> content,
     else if (wanted_sys == 4)
       wanted_id = "sg1000";
   }
-  const auto found = std::ranges::find(backends, wanted_id,
-                                       &engine::NativeBackendInfo::id);
+  const auto found =
+      std::ranges::find(backends, wanted_id, &engine::NativeBackendInfo::id);
   if (found == backends.end())
     return std::nullopt;
   engine::NativeConfig result;
