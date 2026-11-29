@@ -593,6 +593,13 @@ Json self_tests() {
         std::vector<std::uint8_t>(512, 0), std::vector<std::uint8_t>(65536));
     check(parity_cfg.has_value() && parity_cfg->backend_id == "megadrive",
           "PARITY_NATIVE_CONFIG_FAILED");
+    std::vector<std::uint8_t> sms_rom(0x8000, 0);
+    constexpr std::string_view kTmrSega = "TMR SEGA";
+    std::copy(kTmrSega.begin(), kTmrSega.end(), sms_rom.begin() + 0x7ff0);
+    const auto sms_cfg = ayther::parity::megadrive_native_config(
+        std::move(sms_rom), std::vector<std::uint8_t>(65536));
+    check(!sms_cfg.has_value() || sms_cfg->backend_id == "mastersystem",
+          "PARITY_SMS_CONFIG_CHECK_FAILED");
   }
   return {{"passed", true},
           {"checks", checks},
