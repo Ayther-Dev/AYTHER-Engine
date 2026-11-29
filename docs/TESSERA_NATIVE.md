@@ -127,9 +127,10 @@ if (!session) {
 ```
 
 `native_configuration` names the backend and carries the content bytes, the
-canonical configuration, and the initial persistent memory. The configuration
-includes the backend build ID enumerated by `NativeEmulation::backends`;
-content detection and its evidence come from `NativeEmulation::detect`. The
+canonical configuration, and the initial persistent memory. Content detection
+and its evidence come from `NativeEmulation::detect`, available backends come
+from `NativeEmulation::backends`, and the canonical configuration bytes are
+built by `NativeEmulation::build_config`. The
 session verifies the selection and reports system, capabilities, and identities
 through `info()`.
 
@@ -147,10 +148,12 @@ AYTHER Runtime exposes the same choice on its command line
 ### Mega Drive configuration
 
 A Mega Drive session uses system 1 (`TESSERA_SYSTEM_MEGA_DRIVE`), 48 kHz audio,
-and a map of two twelve-control pads (configuration field 6). The ROM is passed
-as bytes (`content`), never as a path. `tools/parity_bench/native_config.h` and
-`tests/support/tessera_native_config.hpp` build this configuration from a ROM
-and are the reference to copy.
+and a map of two twelve-control pads. `NativeEmulation::build_config` delegates
+construction of the canonical configuration bytes to Tessera for a given
+`backend_id` and `initial_persistent_memory`. The ROM is passed as bytes
+(`content`), never as a path. `tools/parity_bench/native_config.h` shows how to
+detect the system and build `engine::NativeConfig` via
+`NativeEmulation::build_config`.
 
 ### Driving a native session
 

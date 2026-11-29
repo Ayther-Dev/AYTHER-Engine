@@ -20,7 +20,7 @@
 # The API the Engine needs from Tessera. Raising it is a deliberate change of
 # this constant and of the lock.
 set(AYTHER_TESSERA_MIN_API_MAJOR 1)
-set(AYTHER_TESSERA_MIN_API_MINOR 1)
+set(AYTHER_TESSERA_MIN_API_MINOR 2)
 
 # The API version a Tessera package declares in its TesseraConfig.cmake. The
 # package-metadata.json carries an `abi` object too, but the configuration file
