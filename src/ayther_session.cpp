@@ -338,7 +338,10 @@ AytherSession::create(const Config &cfg, engine::NativeResult &native_result) {
       // TP-209.1 (D-3): the megadrive machine's frame goes down the pipeline
       // as RGB565, the format gpgx gives, so the tile hasher, the sprite
       // judge and the raster recomposition see the same pixels.
-      im.native_rgb565 = cfg.native_config.backend_id == "megadrive";
+      im.native_rgb565 = cfg.native_config.backend_id == "megadrive" ||
+                         cfg.native_config.backend_id == "mastersystem" ||
+                         cfg.native_config.backend_id == "gamegear" ||
+                         cfg.native_config.backend_id == "sg1000";
       im.activate_ayther_subscriptions();
       im.observer.initialize_system(im.source());
     }
@@ -11583,14 +11586,14 @@ std::vector<std::string> AytherSession::catalog_texture_assets() const {
   // Acetatos are textures too. Include both their base sheet and every
   // animation step in pack order; otherwise their first visible frame races
   // the asynchronous decode worker even after a successful pack prewarm.
-  const auto add_layer_asset = [&](const char(&asset)[256]) {
-    add_name(std::string(asset, ::strnlen(asset, sizeof(asset))));
+  const auto add_layer_asset = [&](const char *asset, std::size_t size) {
+    add_name(std::string(asset, ::strnlen(asset, size)));
   };
   for (const PackOverlay &overlay : im.overlays) {
-    add_layer_asset(overlay.content.asset);
+    add_layer_asset(overlay.content.asset, sizeof(overlay.content.asset));
     const uint8_t frames = (std::min)(overlay.content.anim_count, uint8_t{3});
     for (uint8_t i = 0; i < frames; ++i)
-      add_layer_asset(overlay.content.anim[i]);
+      add_layer_asset(overlay.content.anim[i], sizeof(overlay.content.anim[i]));
   }
   return out;
 }

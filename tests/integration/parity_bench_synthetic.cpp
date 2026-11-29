@@ -62,5 +62,9 @@ int main() {
   check(!r.ok, "dumps of different length are an error, not a match");
   r = compare_dumps("not a dump\n", *golden, {});
   check(!r.ok, "a malformed dump is an error");
+
+  const auto no_native = dump_native_session({}, pads);
+  check(!no_native.has_value(),
+        "native dump returns nullopt when native backend is unavailable");
   return failures == 0 ? 0 : 1;
 }
