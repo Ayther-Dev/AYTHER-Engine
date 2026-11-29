@@ -601,6 +601,11 @@ Json self_tests() {
         std::move(sms_rom), std::vector<std::uint8_t>(65536));
     check(!sms_cfg.has_value() || !sms_cfg->backend_id.empty(),
           "PARITY_SMS_CONFIG_CHECK_FAILED");
+    std::vector<std::uint8_t> sentinel{0xAA, 0xBB};
+    check(native::NativeEmulation::build_config("unknown.backend", {}, sentinel)
+                      .code == -10 &&
+              sentinel == std::vector<std::uint8_t>{0xAA, 0xBB},
+          "BUILD_CONFIG_UNKNOWN_CHECK_FAILED");
   }
   return {{"passed", true},
           {"checks", checks},

@@ -2,6 +2,7 @@
 #include <ayther/engine/native_emulation.hpp>
 #include <doctest/doctest.h>
 #include <picosha2.h>
+#include <tessera/tessera.h>
 
 #include <algorithm>
 #include <array>
@@ -340,4 +341,51 @@ TEST_CASE(
   native::NativeSnapshot absent;
   CHECK(minimal->snapshot_acquire(absent).code == -6);
   CHECK(observe(*minimal).code == -6);
+}
+
+TEST_CASE("build_config matches tessera_session_config_build_v1 and preserves "
+          "out on failure") {
+  const auto helper_build = [](std::string_view id, View memory) -> Bytes {
+    tessera_session_config_info_v1 info{};
+    info.header = {sizeof(tessera_session_config_info_v1), 1, 0};
+    info.backend_id = {reinterpret_cast<const std::uint8_t *>(id.data()),
+                       static_cast<std::uint64_t>(id.size())};
+    info.initial_persistent_memory = {
+        memory.data(), static_cast<std::uint64_t>(memory.size())};
+    tessera_context_v1 ctx{};
+    ctx.header = {sizeof(tessera_context_v1), 1, 0};
+    std::uint64_t required = 0;
+    REQUIRE(tessera_session_config_build_v1(&info, {nullptr, 0}, &required,
+                                            &ctx) == TESSERA_BUFFER_TOO_SMALL);
+    Bytes out(static_cast<std::size_t>(required));
+    REQUIRE(tessera_session_config_build_v1(
+                &info, {out.data(), static_cast<std::uint64_t>(out.size())},
+                &required, &ctx) == TESSERA_OK);
+    out.resize(static_cast<std::size_t>(required));
+    return out;
+  };
+
+  std::vector<native::NativeBackendInfo> catalogue;
+  REQUIRE(native::NativeEmulation::backends(catalogue).code == 0);
+
+  for (const std::string_view id :
+       {"synthetic.complete", "synthetic.minimal", "megadrive"}) {
+    const auto found =
+        std::find_if(catalogue.begin(), catalogue.end(),
+                     [&](const auto &item) { return item.id == id; });
+    if (found == catalogue.end())
+      continue;
+    const Bytes memory(id == "megadrive" ? 65536 : 16, 0x2A);
+    Bytes actual;
+    const auto res = native::NativeEmulation::build_config(id, memory, actual);
+    REQUIRE(res.code == 0);
+    CHECK(actual == helper_build(id, memory));
+  }
+
+  Bytes sentinel{0xAA, 0xBB, 0xCC};
+  const auto unknown =
+      native::NativeEmulation::build_config("unknown.backend", {}, sentinel);
+  CHECK(unknown.code == static_cast<std::int32_t>(
+                            native::NativeStatus::implementation_unavailable));
+  CHECK(sentinel == Bytes{0xAA, 0xBB, 0xCC});
 }

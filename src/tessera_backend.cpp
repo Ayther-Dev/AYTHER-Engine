@@ -306,6 +306,48 @@ NativeEmulation::backends(std::vector<NativeBackendInfo> &out) noexcept {
 #endif
 }
 
+NativeResult NativeEmulation::build_config(
+    std::string_view backend_id,
+    std::span<const std::uint8_t> initial_persistent_memory,
+    std::vector<std::uint8_t> &out) noexcept {
+#if AYTHER_HAS_TESSERA
+  try {
+    auto context = initialized<tessera_context_v1>();
+    auto info = initialized<tessera_session_config_info_v1>();
+    info.backend_id = {
+        reinterpret_cast<const std::uint8_t *>(backend_id.data()),
+        static_cast<std::uint64_t>(backend_id.size())};
+    info.initial_persistent_memory = bytes(initial_persistent_memory);
+    std::uint64_t required = 0;
+    auto status = tessera_session_config_build_v1(&info, {nullptr, 0},
+                                                  &required, &context);
+    if (status != TESSERA_BUFFER_TOO_SMALL)
+      return result(status, context);
+    if (required > 64ULL * 1024 * 1024)
+      return error(NativeStatus::budget_exceeded, 2);
+    std::vector<std::uint8_t> candidate(static_cast<std::size_t>(required));
+    status = tessera_session_config_build_v1(&info, buffer(candidate),
+                                             &required, &context);
+    if (status != TESSERA_OK)
+      return result(status, context);
+    if (required > candidate.size())
+      return error(NativeStatus::backend_failure, 2);
+    candidate.resize(static_cast<std::size_t>(required));
+    out.swap(candidate);
+    return result(status, context);
+  } catch (const std::bad_alloc &) {
+    return error(NativeStatus::out_of_memory, 2);
+  } catch (...) {
+    return error(NativeStatus::backend_failure, 2);
+  }
+#else
+  (void)backend_id;
+  (void)initial_persistent_memory;
+  (void)out;
+  return unavailable(2);
+#endif
+}
+
 NativeResult NativeEmulation::detect(std::span<const std::uint8_t> content,
                                      std::uint32_t system_override,
                                      NativeDetection &out) noexcept {

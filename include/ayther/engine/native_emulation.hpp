@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ayther::engine {
@@ -193,6 +194,10 @@ public:
   [[nodiscard]] static NativeResult
   detect(std::span<const std::uint8_t> content, std::uint32_t system_override,
          NativeDetection &out) noexcept;
+  [[nodiscard]] static NativeResult
+  build_config(std::string_view backend_id,
+               std::span<const std::uint8_t> initial_persistent_memory,
+               std::vector<std::uint8_t> &out) noexcept;
   [[nodiscard]] NativeResult info(NativeSessionInfo &out) noexcept;
   [[nodiscard]] NativeResult step(const NativeInputFrame &input) noexcept;
   [[nodiscard]] NativeResult pause() noexcept;

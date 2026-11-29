@@ -1,3 +1,8 @@
+// Regenerating `evidence/config.bin`: run the Tessera phase-3 replay against
+// the pinned Tessera source (e.g. `tools/check.ps1 -Preset
+// windows-clown-reference` in AYTHER-Tessera, or CI's
+// `AYTHER_TESSERA_PHASE3_EVIDENCE_DIR` setup), which writes `config.bin` via
+// `tessera_session_config_build_v1` for the current backend `build_id`.
 #define NOMINMAX
 #include <ayther/ayther_core_ffi.h>
 #include <ayther/ayther_session.h>
