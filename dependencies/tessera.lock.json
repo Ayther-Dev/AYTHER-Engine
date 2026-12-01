@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "dependency": "AYTHER Tessera",
   "repository": "https://github.com/Ayther-Dev/AYTHER-Tessera",
-  "sourceCommit": "3750f8819fc09b76a7edf4dc729d3f87c9aad7b1",
+  "sourceCommit": "025ba1381ddd147969124b3301479c02fee2251c",
   "api": {
     "major": 1,
     "minor": 2
@@ -11,12 +11,12 @@
     "version": "0.2.0"
   },
   "release": {
-    "tag": "v0.2.0-rc.10",
+    "tag": "v0.2.0-rc.11",
     "status": "released",
-    "note": "API 1.2: adds tessera_session_config_build_v1 and tessera_session_config_info_v1 for canonical session config construction (Spec 009)."
+    "note": "API 1.2: incluye Mega Drive, Mega-CD, Sega Pico y backends sintéticos (SMS/GG/SG-1000 desactivados en paquete estable hasta completar paridad)."
   },
   "artifact": {
-    "fileName": "tessera-v0.2.0-rc.10-windows-x86_64.zip",
-    "sha256": "162085f1d0f1f43890464b34084f202a1b8b3944e7f2079538d9fe148ce9d91c"
+    "fileName": "tessera-v0.2.0-rc.11-windows-x86_64.zip",
+    "sha256": "7a8ba445c92746ebf7a51c544bfa8747b7db5fcdc1b8c298977e51005e67eccf"
   }
 }
