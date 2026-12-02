@@ -606,9 +606,14 @@ Json self_tests() {
                       .code == -10 &&
               sentinel == std::vector<std::uint8_t>{0xAA, 0xBB},
           "BUILD_CONFIG_UNKNOWN_CHECK_FAILED");
+    auto stale_backend = selected;
+    stale_backend.build_id[0] ^= 0xFF;
+    check(fx::configuration(stale_backend) != fx::configuration(selected),
+          "BUILD_ID_MISMATCH_NOT_DETECTED");
   }
   return {{"passed", true},
           {"checks", checks},
+          {"tessera_build_id", fx::hex_bytes(selected.build_id)},
           {"real_facade", true},
           {"retained_after_owner_destruction", true},
           {"session_step_drives_native_machine", true},

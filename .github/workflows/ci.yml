@@ -39,7 +39,7 @@ env:
   # dependencies/tessera.lock.json; the 'Verify the Tessera pin' step enforces
   # it. It is a literal (not read from the file) so the checkout ref is not
   # data derived from the repository (CodeQL cache-poisoning rule).
-  TESSERA_COMMIT: 3750f8819fc09b76a7edf4dc729d3f87c9aad7b1
+  TESSERA_COMMIT: 36c4c016b713b4b6f41dccddff346985c64ccfa6
 
 jobs:
   repository-policy:

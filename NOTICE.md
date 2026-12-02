@@ -11,8 +11,8 @@
 |---|---|---|
 | `autocfg` | 1.5.1 | Apache-2.0 OR MIT |
 | `ayther_core` | 0.1.0 | MPL-2.0 |
-| `base64ct` | 1.8.3 | Apache-2.0 OR MIT |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |
+| `block-buffer` | 0.12.1 | MIT OR Apache-2.0 |
 | `bstr` | 1.13.1 | MIT OR Apache-2.0 |
 | `bumpalo` | 3.20.3 | MIT OR Apache-2.0 |
 | `byteorder` | 1.5.0 | Unlicense OR MIT |
@@ -20,22 +20,23 @@
 | `cfg-if` | 1.0.4 | MIT OR Apache-2.0 |
 | `claxon` | 0.4.3 | Apache-2.0 |
 | `codespan-reporting` | 0.13.1 | Apache-2.0 |
-| `const-oid` | 0.9.6 | Apache-2.0 OR MIT |
+| `cpufeatures` | 0.3.1 | MIT OR Apache-2.0 |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |
 | `crc32fast` | 1.5.1 | MIT OR Apache-2.0 |
 | `crossbeam-channel` | 0.5.16 | MIT OR Apache-2.0 |
 | `crossbeam-utils` | 0.8.22 | MIT OR Apache-2.0 |
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |
-| `curve25519-dalek` | 4.1.3 | BSD-3-Clause |
+| `crypto-common` | 0.2.2 | MIT OR Apache-2.0 |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause |
 | `curve25519-dalek-derive` | 0.1.1 | MIT/Apache-2.0 |
 | `cxx` | 1.0.199 | MIT OR Apache-2.0 |
 | `cxx-build` | 1.0.199 | MIT OR Apache-2.0 |
 | `cxxbridge-flags` | 1.0.199 | MIT OR Apache-2.0 |
 | `cxxbridge-macro` | 1.0.199 | MIT OR Apache-2.0 |
-| `der` | 0.7.10 | Apache-2.0 OR MIT |
+| `digest` | 0.11.3 | MIT OR Apache-2.0 |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
-| `ed25519` | 2.2.3 | Apache-2.0 OR MIT |
-| `ed25519-dalek` | 2.2.0 | BSD-3-Clause |
+| `ed25519` | 3.0.0 | Apache-2.0 OR MIT |
+| `ed25519-dalek` | 3.0.0 | BSD-3-Clause |
 | `either` | 1.18.0 | MIT OR Apache-2.0 |
 | `env_home` | 0.1.0 | MIT OR Apache-2.0 |
 | `equivalent` | 1.0.2 | Apache-2.0 OR MIT |
@@ -45,10 +46,10 @@
 | `flate2` | 1.1.9 | MIT OR Apache-2.0 |
 | `foldhash` | 0.2.0 | Zlib |
 | `generic-array` | 0.14.7 | MIT |
-| `getrandom` | 0.2.17 | MIT OR Apache-2.0 |
 | `getrandom` | 0.4.3 | MIT OR Apache-2.0 |
 | `hashbrown` | 0.17.1 | MIT OR Apache-2.0 |
 | `hound` | 3.5.1 | Apache-2.0 |
+| `hybrid-array` | 0.4.15 | MIT OR Apache-2.0 |
 | `indexmap` | 2.14.0 | Apache-2.0 OR MIT |
 | `lewton` | 0.10.2 | MIT OR Apache-2.0 |
 | `libc` | 0.2.189 | MIT OR Apache-2.0 |
@@ -63,11 +64,10 @@
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 |
 | `ogg` | 0.8.0 | BSD-3-Clause |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 |
-| `pkcs8` | 0.10.2 | Apache-2.0 OR MIT |
 | `pkg-config` | 0.3.34 | MIT OR Apache-2.0 |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
-| `rand_core` | 0.6.4 | MIT OR Apache-2.0 |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 |
 | `rustc_version` | 0.4.1 | MIT OR Apache-2.0 |
 | `rustc-hash` | 2.1.3 | Apache-2.0 OR MIT |
 | `rustysynth` | 1.3.6 | MIT |
@@ -79,10 +79,10 @@
 | `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_spanned` | 0.6.9 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 |
-| `signature` | 2.2.0 | Apache-2.0 OR MIT |
+| `signature` | 3.0.0 | Apache-2.0 OR MIT |
 | `simd-adler32` | 0.3.10 | MIT |
-| `spki` | 0.7.3 | Apache-2.0 OR MIT |
 | `subtle` | 2.6.1 | BSD-3-Clause |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `syn` | 3.0.4 | MIT OR Apache-2.0 |
@@ -117,25 +117,7 @@
 
 ## C/C++ libraries (vcpkg)
 
-The full text of each licence ships in
-`vcpkg_installed/<triplet>/share/<port>/copyright`.
-
-| port | version | licence (first line of the copyright) |
-|---|---|---|
-| `drlibs` | 2026-03-03 | This software is available as a choice of the following licenses. Choose |
-| `sdl3` | 3.4.8 | Some configurations may use code licensed under the MIT and Apache-2.0 licenses. |
-| `stb` | 2024-07-29 | This software is available under 2 licenses -- choose whichever you prefer. |
-| `tomlplusplus` | 3.4.0 | MIT License |
-| `vcpkg-cmake` | 2024-04-23 | MIT License |
-| `vcpkg-cmake-config` | 2024-05-23 | Copyright (c) Microsoft Corporation |
-| `vcpkg-cmake-get-vars` | 2025-05-29 | MIT License |
-| `vcpkg-tool-meson` | 1.9.0 | MIT License |
-| `vk-bootstrap` | 1.4.350 | Copyright © 2020 Charles Giessen (charles@lunarg.com) |
-| `vulkan` | 2023-12-17 | This is a stub package. Copyright and license information |
-| `vulkan-headers` | 1.4.350.0 | Copyright 2015-2023 The Khronos Group Inc. |
-| `vulkan-loader` | 1.4.350.0 | The majority of files in this project use the Apache 2.0 License. |
-| `vulkan-memory-allocator` | 3.3.0 | Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved. |
-| `zstd` | 1.5.7 | ZSTD is dual licensed under BSD and GPLv2. |
+_No `vcpkg_installed`: this section was not derived._
 
 ## Sources vendored in the repository
 

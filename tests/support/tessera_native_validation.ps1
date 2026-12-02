@@ -138,6 +138,7 @@ try {
             $fixture=Join-Path $runRoot "fixtures-$key"; $baselinePath=Join-Path $runRoot "autonomous-$key.json"
             $baseline=Invoke-Child "autonomous-$key" $TesseraCli @('demo','--backend',$backend,'--scenario',$scenario,'--frames','3000','--observer','off','--fixture-dir',$fixture,'--report',$baselinePath) $baselinePath
             Verify-Replay $baseline $backend $action 'off' $false
+            Assert-Valid ($self.Value.self_tests.tessera_build_id -ceq $baseline.Value.build_id) "CLI_WORKER_BUILD_ID_MISMATCH: cli=$($baseline.Value.build_id) worker=$($self.Value.self_tests.tessera_build_id)"
             foreach ($entry in @(@('content','content.bin'),@('config','config.bin'),@('trace','trace.bin'))) {
                 Assert-Valid ((Hash-File (Join-Path $fixture $entry[1])) -ceq $baseline.Value.($entry[0])) "FIXTURE_HASH_MISMATCH: $key $($entry[0])"
             }
