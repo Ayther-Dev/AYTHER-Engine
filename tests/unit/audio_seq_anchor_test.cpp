@@ -579,7 +579,9 @@ int main() {
           "y el Intro ancla en 968 con su paso hasta 1543");
 
     // Reinicio de la MISMA música: el Intro del título sigue abierto (338) y
-    // en 799 la selección corta todas las voces y vuelve a abrir el Intro.
+    // en 799 la selección corta todas las voces. Un lone trigger no reinicia
+    // su propia secuencia (recurre dentro de los compases); una cabeza con >=2
+    // firmas sí re-ancla en 799.
     {
       std::vector<ayther::SeqAnchorState> open_intro(2);
       open_intro[0].open = true;
@@ -600,15 +602,35 @@ int main() {
         return r;
       };
       std::vector<ayther::SeqAnchorState> after;
-      const auto restarted = at_799(open_intro, {}, after);
-      check(restarted == std::vector<size_t>{0} && after[0].open &&
-                after[0].win_start == 799 && after[0].next_free == 799 + 575,
-            "regla 6: sin voces del Intro + su propia apertura → el Intro "
-            "re-ancla en 799 y su paso vuelve a empezar");
+      const auto lone = at_799(open_intro, {}, after);
+      check(lone.empty() && after[0].open && after[0].win_start == 338 &&
+                after[0].next_free == 913,
+            "regla 6: lone trigger del Intro sin voces sostenidas no reinicia "
+            "en 799");
       const auto inner = at_799(open_intro, {kOther}, after);
       check(inner.empty() && after[0].win_start == 338 &&
                 after[0].next_free == 913,
             "regla 6: con una voz del Intro sostenida, su hi-hat es interno");
+
+      auto multi_head = subs;
+      multi_head[0].head = {kHat, kOther};
+      std::vector<ayther::SeqAnchorState> open_multi(2);
+      open_multi[0].open = true;
+      open_multi[0].win_start = 338;
+      open_multi[0].win_end = 913;
+      open_multi[0].next_free = 913;
+      std::optional<std::span<const uint64_t>> vs_empty{
+          std::span<const uint64_t>{}};
+      const auto restarted = ayther::seq_anchor_frame_decided(
+          799, {kHat, kOther}, vs_empty, multi_head, open_multi,
+          [](const ayther::SeqAnchorCandidateView &) noexcept {},
+          [](const ayther::SeqAnchorDecisionView &) noexcept {},
+          [](const ayther::SeqAnchorResolutionView &) noexcept {});
+      check(restarted == std::vector<size_t>{0} && open_multi[0].open &&
+                open_multi[0].win_start == 799 &&
+                open_multi[0].next_free == 799 + 575,
+            "regla 6: sin voces del Intro + apertura completa (>=2 firmas) "
+            "re-ancla en 799 y su paso vuelve a empezar");
     }
 
     // Compás normal del loop: el bajo sigue sonando → el hi-hat es interno.

@@ -3521,6 +3521,93 @@ struct AytherSession::Impl {
   ///
   /// Devuelve false (→ el caller cae al camino viejo de captura) si no hay
   /// aislamiento pedido, el router está apagado o la toma no tiene cache.
+  std::vector<uint32_t> build_seq_gate_per_frame(
+      uint32_t start, uint32_t last,
+      const std::vector<uint64_t> *member_sigs) const {
+    constexpr uint32_t kTail = 15; // = kMuteTailFrames ()
+    if (last <= start || !member_sigs || member_sigs->empty() ||
+        audio_events.empty())
+      return {};
+    const uint32_t nframes = last - start;
+    std::vector<uint16_t> own_m(nframes, 0), tail_m(nframes, 0),
+        foreign_m(nframes, 0), fdac_m(nframes, 0);
+    std::unordered_set<uint64_t> member_set(member_sigs->begin(),
+                                            member_sigs->end());
+    for (const AytherAudioEvent &e : audio_events) {
+      const uint16_t bit = static_cast<uint16_t>(chan_bit(e.chip, e.channel));
+      if (member_set.count(e.signature)) {
+        const uint32_t a0 = (std::max)(e.start_frame, start);
+        const uint32_t a1 = (std::min)(e.end_frame, last - 1);
+        if (e.start_frame <= e.end_frame && a0 <= a1) {
+          for (uint32_t ff = a0; ff <= a1; ++ff)
+            own_m[ff - start] |= bit;
+        }
+        const uint32_t t0 = (std::max)(e.end_frame + 1, start);
+        const uint32_t t1 = (std::min)(e.end_frame + kTail, last - 1);
+        if (t0 <= t1) {
+          for (uint32_t ff = t0; ff <= t1; ++ff)
+            tail_m[ff - start] |= bit;
+        }
+      } else {
+        const uint32_t a0 = (std::max)(e.start_frame, start);
+        const uint32_t a1 = (std::min)(e.end_frame, last - 1);
+        if (e.start_frame <= e.end_frame && a0 <= a1) {
+          const bool is_fdac =
+              (e.chip == 0 && e.channel == 5 && e.pitch > 127);
+          for (uint32_t ff = a0; ff <= a1; ++ff) {
+            foreign_m[ff - start] |= bit;
+            if (is_fdac)
+              fdac_m[ff - start] |= bit;
+          }
+        }
+      }
+    }
+    std::vector<uint32_t> gate_per_frame(nframes);
+    for (uint32_t k = 0; k < nframes; ++k)
+      gate_per_frame[k] =
+          static_cast<uint16_t>((own_m[k] | (tail_m[k] & ~foreign_m[k])) &
+                                ~fdac_m[k]);
+    return gate_per_frame;
+  }
+
+  struct AudioSpanJob {
+    enum class Phase { Idle, VoicePrime, MirrorRender, CoreCapture };
+    Phase phase = Phase::Idle;
+    const AytherRecording *rec = nullptr;
+    uint32_t start = 0;
+    uint32_t win = 0;
+    uint32_t last = 0;
+    uint32_t solo_mask = 0;
+    bool foreign_rec = false;
+    bool by_events = false;
+    std::vector<uint64_t> member_sigs;
+    std::vector<uint32_t> gate_per_frame;
+    uint32_t prime_from = 0;
+    uint32_t next_frame = 0;
+    uint32_t core_pos = 0;
+    uint32_t core_end = 0;
+    size_t max_frames = 44100u * 300u;
+    std::vector<uint8_t> saved_state;
+    int64_t saved_replay_pos = -1;
+    std::unique_ptr<ChipMirror> mirror;
+    StreamResampler rs;
+    std::vector<int16_t> out_pcm;
+    uint64_t cache_key = 0;
+    std::string wav_out_path;
+    bool export_ok = false;
+  };
+  AudioSpanJob span_job;
+  struct AudioAnalysisJob {
+    bool active = false;
+    const AytherRecording *rec = nullptr;
+    uint32_t next_frame = 0;
+    uint32_t total_frames = 0;
+    bool prev_quiet = false;
+  };
+  AudioAnalysisJob audio_analysis_job;
+  uint64_t span_cache_key = 0;
+  std::vector<int16_t> span_cache_pcm;
+
   bool preview_render_base(uint32_t start, uint32_t win, size_t max_frames,
                            uint32_t solo_mask,
                            const std::vector<uint64_t> *member_sigs,
@@ -3571,35 +3658,15 @@ struct AytherSession::Impl {
       }
     };
 
-    constexpr uint32_t kTail = 15; // = kMuteTailFrames ()
+    const std::vector<uint32_t> gate_per_frame =
+        by_events ? build_seq_gate_per_frame(start, last, member_sigs)
+                  : std::vector<uint32_t>{};
     for (uint32_t f = start; f < last && out.size() / 2 < max_frames; ++f) {
       const uint32_t a = voice_prime_offsets[f], b = voice_prime_offsets[f + 1];
       mirror.run_frame(voice_prime_writes.data() + a, b - a);
       const size_t ns = mirror.frame_samples();
 
-      uint32_t gate = solo_mask;
-      if (by_events) {
-        uint16_t own = 0, tail = 0, foreign = 0, fdac = 0;
-        for (const AytherAudioEvent &e : audio_events) {
-          const uint32_t bit = chan_bit(e.chip, e.channel);
-          const bool member =
-              std::find(member_sigs->begin(), member_sigs->end(),
-                        e.signature) != member_sigs->end();
-          if (member) {
-            if (f >= e.start_frame && f <= e.end_frame)
-              own |= bit;
-            else if (f > e.end_frame && f <= e.end_frame + kTail)
-              tail |= bit;
-          } else if (f >= e.start_frame && f <= e.end_frame) {
-            foreign |= bit;
-            // DAC ajeno: comparte la salida física de FM6 y PISA la
-            // nota — mientras suene, el canal queda afuera.
-            if (e.chip == 0 && e.channel == 5 && e.pitch > 127)
-              fdac |= bit;
-          }
-        }
-        gate = static_cast<uint16_t>((own | (tail & ~foreign)) & ~fdac);
-      }
+      const uint32_t gate = by_events ? gate_per_frame[f - start] : solo_mask;
 
       blk.assign(ns * 2, 0.0f);
       if (gate) {
