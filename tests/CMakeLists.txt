@@ -649,6 +649,13 @@ target_compile_definitions(ayther_audio_events_restore_test PRIVATE
     AYTHER_TEST_CORE_PATH="$<TARGET_FILE:ayther_test_core>")
 add_dependencies(ayther_audio_events_restore_test ayther_test_core)
 
+ayther_add_native_test(
+    "${PROJECT_SOURCE_DIR}/tests/integration/audio_span_preview_test.cpp"
+    integration)
+target_compile_definitions(ayther_audio_span_preview_test PRIVATE
+    AYTHER_TEST_CORE_PATH="$<TARGET_FILE:ayther_test_core>")
+add_dependencies(ayther_audio_span_preview_test ayther_test_core)
+
 # Signed content for the release-candidate consumer, which cannot open an
 # unsigned pack in an optimized build.
 add_subdirectory(
