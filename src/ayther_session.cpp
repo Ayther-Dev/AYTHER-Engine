@@ -317,6 +317,16 @@ AytherSession::create(const Config &cfg, engine::NativeResult &native_result) {
     native_result =
         engine::NativeEmulation::create(cfg.native_config, im.native);
     if (native_result.code != 0) {
+      if (native_result.code == -30) {
+        return Error{ErrorCode::Unsupported,
+                     "bios.missing: Falta la BIOS de Mega-CD; indicala en "
+                     "Configuración (AYTHER_MCD_BIOS_PATH)."};
+      }
+      if (native_result.code == -31) {
+        return Error{ErrorCode::BadFormat,
+                     "bios.invalid: La BIOS de Mega-CD es inválida o está "
+                     "corrupta (se requieren 128 KiB con cabecera SEGA)."};
+      }
       return Error{native_result.code == -26 ? ErrorCode::Internal
                                              : ErrorCode::Unsupported,
                    "Tessera: native preparation failed (code " +
@@ -1338,7 +1348,7 @@ const FrameView &AytherSession::produce_frame() {
   if (im.audio_sub_preview && !im.replay_quiet && !im.audio_seq_subs.empty()) {
     const uint32_t f = static_cast<uint32_t>(im.frame_index);
     for (const auto &sq : im.audio_seq_subs) {
-      if (sq.asset.empty())
+      if (sq.asset.empty() && !sq.muted)
         continue;
       // Ventana anclada por SEGMENTACIÓN greedy de las ocurrencias del
       // disparador (seq_sub_anchor): una ocurrencia interna (la melodía
@@ -1346,6 +1356,10 @@ const FrameView &AytherSession::produce_frame() {
       uint32_t best_start = 0;
       const bool found = im.seq_sub_anchor(sq, f, &best_start);
       if (found) {
+        if (const auto cit = im.audio_seq_cut_at.find(sq.key);
+            cit != im.audio_seq_cut_at.end() &&
+            cit->second.first == best_start && f >= cit->second.second)
+          continue;
         // Mute SELECTIVO (reporte 2026-07-23): dentro de la ventana se
         // silencian SOLO los eventos activos cuya firma es MIEMBRO de la
         // Secuencia (cada uno por su propio span), no el canal completo
@@ -1372,7 +1386,7 @@ const FrameView &AytherSession::produce_frame() {
         // SILENCIADA (): el HD de una Secuencia calla cuando no le
         // queda ninguna voz audible — silenciar el patrón entero, o
         // cerrarle el ojo, tiene que callar TAMBIÉN su reemplazo.
-        const bool sq_muted = im.seq_sub_muted(sq, best_start);
+        const bool sq_muted = sq.muted || im.seq_sub_muted(sq, best_start);
         // : la ventana solo silencia el original si el HD puede
         // sonar (o si el artista la silenció). Asset roto = se oye la
         // música original entera, no un hueco.
@@ -1425,11 +1439,31 @@ const FrameView &AytherSession::produce_frame() {
                                    : (f - best_start) / fps;
             // : transacción — fallo = la ventana deja de
             // mutear y suena el original.
-            if (sq_can)
+            if (sq_can) {
+              // Al disparar una secuencia musical nueva, cortar la secuencia
+              // musical previa que siga abierta (p.ej. Loop -> Intro al
+              // reiniciar el tema): si comparten firmas (bajo), el detector
+              // de corte por silencio seguiría viéndola activa y sonarían
+              // las dos superpuestas.
+              if (sq.bus == AudioBus::Music) {
+                for (const auto &other : im.audio_seq_subs) {
+                  if (other.key == sq.key || other.bus != AudioBus::Music)
+                    continue;
+                  const auto oit = im.audio_seq_fired.find(other.key);
+                  if (oit == im.audio_seq_fired.end() || oit->second == 0)
+                    continue;
+                  const uint32_t other_start = oit->second - 1;
+                  if (other_start < best_start) {
+                    im.audio_seq_cut_at[other.key] = {other_start, f};
+                    if (im.audio.stop_sfx_by_key(other.key))
+                      ++im.hd_cut;
+                  }
+                }
+              }
               im.hd_fired(sq.key, im.audio.play_oneshot_asset_file(
                                       sq.asset.c_str(), sq.key, off,
                                       sq.gain * im.bus_gain_of(sq.bus))); //
-            else
+            } else
               ++im.hd_fallback;
           }
         } else if (sq_muted && im.audio_enabled) {
@@ -1472,11 +1506,19 @@ const FrameView &AytherSession::produce_frame() {
         if (im.transport_playing && !sq.signatures.empty() &&
             f > best_start + kSeqCutLagFrames &&
             f < best_start + sq.span_frames) {
-          bool active = false, resumes = false;
+          bool active = false, resumes = false, alien_in_mask = false;
+          uint32_t res_mask = 0;
           for (const auto &e : im.audio_events) {
-            if (std::find(sq.signatures.begin(), sq.signatures.end(),
-                          e.signature) == sq.signatures.end())
+            const bool is_member =
+                std::find(sq.signatures.begin(), sq.signatures.end(),
+                          e.signature) != sq.signatures.end();
+            if (!is_member) {
+              if ((ayther_chan_bit(e.chip, e.channel) & sq.channel_mask) != 0 &&
+                  e.start_frame + kSeqCutLagFrames >= f &&
+                  e.start_frame <= f + kSeqCutGraceFrames)
+                alien_in_mask = true;
               continue;
+            }
             if (e.start_frame <= f) {
               if (e.end_frame + kSeqCutLagFrames >= f) {
                 active = true;
@@ -1484,14 +1526,24 @@ const FrameView &AytherSession::produce_frame() {
               }
             } else if (e.start_frame <= f + kSeqCutGraceFrames) {
               resumes = true;
+              res_mask |= ayther_chan_bit(e.chip, e.channel);
             }
           }
-          if (!active && !resumes && im.audio_enabled)
-            // Telemetría: ESTE corte también cuenta (diagnóstico
-            // «Inicio»: se midió con hd_cut en 0 y pareció un
-            // drain temprano inexplicable).
-            if (im.audio.stop_sfx_by_key(sq.key))
+          auto popcnt32 = [](uint32_t m) -> int {
+            int c = 0;
+            while (m) {
+              m &= (m - 1);
+              ++c;
+            }
+            return c;
+          };
+          const bool false_resume = resumes && popcnt32(sq.channel_mask) >= 3 &&
+                                    alien_in_mask && popcnt32(res_mask) <= 1;
+          if (!active && (!resumes || false_resume)) {
+            im.audio_seq_cut_at[sq.key] = {best_start, f};
+            if (im.audio_enabled && im.audio.stop_sfx_by_key(sq.key))
               ++im.hd_cut;
+          }
         }
       } else {
         // El cabezal SALIÓ de la ventana (scrub o pasó el final):
@@ -7550,37 +7602,41 @@ size_t AytherSession::capture_pcm_span(const AytherRecording &rec, uint32_t f,
     const size_t kMaxSamples =
         max_samples ? max_samples : 44100u * 2u * 10u; // default ~10 s
     const uint32_t n = rec.frame_count();
-    for (uint32_t i = f; i < f + win && i < n; ++i) {
+    const uint32_t end_i = (std::min)(f + win, n);
+    std::vector<uint32_t> dyn_mute;
+    if (dyn && end_i > f) {
+      const uint32_t nframes = end_i - f;
+      std::vector<uint32_t> allowed_m(nframes, 0), fdac_m(nframes, 0);
+      std::unordered_set<uint64_t> member_set(member_sigs->begin(),
+                                              member_sigs->end());
+      for (const auto &e : im.audio_events) {
+        if (e.start_frame > e.end_frame)
+          continue;
+        const uint32_t a0 = (std::max)(e.start_frame, f);
+        const uint32_t a1 = (std::min)(e.end_frame, end_i - 1);
+        if (a0 > a1)
+          continue;
+        const uint32_t bit = chan_bit(e.chip, e.channel);
+        if (member_set.count(e.signature)) {
+          for (uint32_t ff = a0; ff <= a1; ++ff)
+            allowed_m[ff - f] |= bit;
+        } else if (e.chip == 0 && e.channel == 5 && e.pitch > 127) {
+          for (uint32_t ff = a0; ff <= a1; ++ff)
+            fdac_m[ff - f] |= bit;
+        }
+      }
+      dyn_mute.resize(nframes);
+      for (uint32_t k = 0; k < nframes; ++k)
+        dyn_mute[k] = kAllChannels & ~(allowed_m[k] & ~fdac_m[k]);
+    }
+    for (uint32_t i = f; i < end_i; ++i) {
       // Mixdown del export MP4: la MISMA máscara dinámica que el playback
       // arma por frame (subs por evento/Secuencia + ocurrencias + manual)
       // → el «original muteado» sobre el que se mezclan los HD.
       if (dynamic_mute && !dyn)
         im.source().set_audio_mute_v1(im.dynamic_audio_mute_at(i));
-      if (dyn) {
-        uint32_t allowed = 0, foreign_dac = 0;
-        for (const auto &e : im.audio_events) {
-          if (i < e.start_frame || i > e.end_frame)
-            continue;
-          const uint32_t bit = chan_bit(e.chip, e.channel);
-          const bool member =
-              std::find(member_sigs->begin(), member_sigs->end(),
-                        e.signature) != member_sigs->end();
-          if (member) {
-            allowed |= bit;
-            continue;
-          }
-          // DAC AJENO activo (chip0 ch6, percusivo): el DAC comparte la
-          // salida física de FM6 y, encendido, PISA la nota FM6 — un
-          // grito/golpe ajeno se colaba por la ventana de una nota
-          // miembro de FM6 (reporte 2026-07-23, S26 en «Melodia»).
-          // Mientras suene, el canal se excluye (la nota miembro
-          // tampoco es audible ahí: el DAC la reemplaza).
-          if (e.chip == 0 && e.channel == 5 && e.pitch > 127)
-            foreign_dac |= bit;
-        }
-        allowed &= ~foreign_dac;
-        im.source().set_audio_mute_v1(kAllChannels & ~allowed);
-      }
+      if (dyn)
+        im.source().set_audio_mute_v1(dyn_mute[i - f]);
       im.set_pad(0, rec.inputs[i]);
       im.run_bare_frame();
       if (im.cap_pcm.size() >= kMaxSamples)
@@ -7670,10 +7726,9 @@ void AytherSession::preview_audio_span(const AytherRecording &rec,
     return;
   if (end < start)
     end = start;
-  // Tope 60 s (3600 frames) — el viejo 600 (~10 s) cortaba en seco las
-  // Secuencias largas (melodías): «a partir de los 10 s ya no se escucha
-  // nada» (reporte 2026-07-23).
-  const uint32_t win = (std::min)(end - start + 1u, 3600u);
+  // Tope de seguridad 300 s (18000 frames) — secuencias largas (OST) pueden
+  // superar los 60 s (~3600 frames).
+  const uint32_t win = (std::min)(end - start + 1u, 18000u);
   // Rec AJENA a la toma analizada (reporte 2026-08-22: el ▶ original del
   // header de Secuencia desde otra toma): ni el espejo ni el aislamiento
   // por evento aplican — los dos salen del ANÁLISIS de la toma CARGADA y
@@ -7682,7 +7737,7 @@ void AytherSession::preview_audio_span(const AytherRecording &rec,
   if (foreign_rec) {
     const uint32_t mute = solo_mask ? (~solo_mask & kAllChannels) : 0u;
     capture_pcm_span(rec, start, win, /*play=*/true, mute,
-                     /*max_samples=*/44100u * 2u * 60u, nullptr);
+                     /*max_samples=*/44100u * 2u * 300u, nullptr);
     return;
   }
   // : los aislamientos (canal o evento) salen del espejo — cero digital
@@ -7691,7 +7746,7 @@ void AytherSession::preview_audio_span(const AytherRecording &rec,
   Impl &im = *impl_;
   if (solo_mask || (member_sigs && !member_sigs->empty())) {
     std::vector<int16_t> pcm;
-    if (im.preview_render_base(start, win, /*max_frames=*/44100u * 60u,
+    if (im.preview_render_base(start, win, /*max_frames=*/44100u * 300u,
                                solo_mask, member_sigs, pcm)) {
       if (im.audio_enabled && pcm.size() >= 2)
         im.audio.play_oneshot_pcm(pcm.data(), pcm.size() / 2);
@@ -7702,7 +7757,398 @@ void AytherSession::preview_audio_span(const AytherRecording &rec,
   // capture_pcm_span); solo_mask por canal; 0/null = mezcla completa (compat).
   const uint32_t mute = solo_mask ? (~solo_mask & kAllChannels) : 0u;
   capture_pcm_span(rec, start, win, /*play=*/true, mute,
-                   /*max_samples=*/44100u * 2u * 60u, member_sigs);
+                   /*max_samples=*/44100u * 2u * 300u, member_sigs);
+}
+
+void AytherSession::start_preview_audio_span(
+    const AytherRecording &rec, uint32_t start, uint32_t end,
+    uint32_t solo_mask, const std::vector<uint64_t> *member_sigs,
+    bool foreign_rec) {
+  cancel_preview_audio_span();
+  if (rec.empty() || start >= rec.frame_count())
+    return;
+  if (end < start)
+    end = start;
+  const uint32_t win = (std::min)(end - start + 1u, 18000u);
+
+  Impl &im = *impl_;
+  // Cache key para re-play instantáneo sobre el mismo tramo/configuración.
+  uint64_t key = 1469598103934665603ull;
+  auto mix_k = [&](uint64_t v) {
+    key ^= v;
+    key *= 1099511628211ull;
+  };
+  mix_k(reinterpret_cast<uintptr_t>(&rec));
+  mix_k(rec.frame_count());
+  mix_k(start);
+  mix_k(win);
+  mix_k(solo_mask);
+  mix_k(foreign_rec ? 1ull : 0ull);
+  if (member_sigs) {
+    mix_k(member_sigs->size());
+    for (uint64_t s : *member_sigs)
+      mix_k(s);
+  }
+  if (im.span_cache_key == key && !im.span_cache_pcm.empty()) {
+    if (im.audio_enabled)
+      im.audio.play_oneshot_pcm(im.span_cache_pcm.data(),
+                                im.span_cache_pcm.size() / 2);
+    return;
+  }
+
+  auto &job = im.span_job;
+  job = Impl::AudioSpanJob{};
+  job.rec = &rec;
+  job.start = start;
+  job.win = win;
+  job.last = (std::min)(start + win, rec.frame_count());
+  job.solo_mask = solo_mask;
+  job.foreign_rec = foreign_rec;
+  job.cache_key = key;
+  if (member_sigs)
+    job.member_sigs = *member_sigs;
+  job.by_events = !job.member_sigs.empty() && !im.audio_events.empty();
+
+  // Guardar el estado actual de la sesión para restaurarlo al
+  // terminar/cancelar.
+  (void)im.save_state(job.saved_state);
+  job.saved_replay_pos = im.replay_pos;
+
+  const bool use_mirror = !foreign_rec && (solo_mask || job.by_events) &&
+                          im.voice_router_on && im.replay_rec == &rec &&
+                          im.voice_prime_rec == &rec && !im.voice_prime_capped;
+
+  if (use_mirror) {
+    const uint32_t built = im.voice_prime_built();
+    job.prime_from = built;
+    if (built < job.last) {
+      job.phase = Impl::AudioSpanJob::Phase::VoicePrime;
+      job.next_frame = built;
+    } else {
+      job.phase = Impl::AudioSpanJob::Phase::MirrorRender;
+      job.next_frame = start;
+    }
+  } else {
+    job.phase = Impl::AudioSpanJob::Phase::CoreCapture;
+    job.core_pos = 0;
+    job.core_end = 0;
+  }
+}
+
+void AytherSession::start_export_audio_wav(
+    const AytherRecording &rec, uint32_t start, uint32_t end,
+    const char *wav_path, uint32_t tail, uint32_t solo_mask,
+    const std::vector<uint64_t> *member_sigs, uint32_t max_win) {
+  cancel_preview_audio_span();
+  if (rec.empty() || !wav_path || wav_path[0] == '\0' ||
+      start >= rec.frame_count())
+    return;
+  if (end < start)
+    end = start;
+  const uint32_t span = end - start + 1u;
+  const uint32_t win = (std::min)(span + tail, max_win);
+
+  Impl &im = *impl_;
+  auto &job = im.span_job;
+  job = Impl::AudioSpanJob{};
+  job.rec = &rec;
+  job.start = start;
+  job.win = win;
+  job.last = (std::min)(start + win, rec.frame_count());
+  job.solo_mask = solo_mask;
+  job.foreign_rec = false;
+  job.wav_out_path = wav_path;
+  if (member_sigs)
+    job.member_sigs = *member_sigs;
+  job.by_events = !job.member_sigs.empty() && !im.audio_events.empty();
+
+  (void)im.save_state(job.saved_state);
+  job.saved_replay_pos = im.replay_pos;
+
+  const bool use_mirror = (solo_mask || job.by_events) && im.voice_router_on &&
+                          im.replay_rec == &rec && im.voice_prime_rec == &rec &&
+                          !im.voice_prime_capped;
+
+  if (use_mirror) {
+    const uint32_t built = im.voice_prime_built();
+    job.prime_from = built;
+    if (built < job.last) {
+      job.phase = Impl::AudioSpanJob::Phase::VoicePrime;
+      job.next_frame = built;
+    } else {
+      job.phase = Impl::AudioSpanJob::Phase::MirrorRender;
+      job.next_frame = start;
+    }
+  } else {
+    job.phase = Impl::AudioSpanJob::Phase::CoreCapture;
+    job.core_pos = 0;
+    job.core_end = 0;
+  }
+}
+
+AytherSession::AudioSpanPreviewStatus
+AytherSession::step_preview_audio_span(double budget_ms) {
+  Impl &im = *impl_;
+  auto &job = im.span_job;
+  AudioSpanPreviewStatus st;
+  if (job.phase == Impl::AudioSpanJob::Phase::Idle || !job.rec) {
+    st.done = true;
+    st.progress = 1.0f;
+    return st;
+  }
+
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto elapsed_ms = [&]() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - t0)
+        .count();
+  };
+
+  auto restore_session = [&]() {
+    if (!job.saved_state.empty())
+      (void)im.load_state(job.saved_state);
+    im.replay_pos = job.saved_replay_pos;
+    im.cap_collect = false;
+    im.cap_active = false;
+    im.source().set_audio_mute_v1(0);
+    im.audio.discard_emulator();
+  };
+
+  auto finish_pcm = [&](std::vector<int16_t> &pcm) {
+    restore_session();
+    if (!job.wav_out_path.empty()) {
+      if (!pcm.empty() && pcm.size() >= 2)
+        (void)write_wav_s16_stereo(job.wav_out_path.c_str(), pcm.data(),
+                                   pcm.size() / 2, 44100u);
+    } else if (!pcm.empty()) {
+      im.span_cache_key = job.cache_key;
+      im.span_cache_pcm = pcm;
+      if (im.audio_enabled && pcm.size() >= 2)
+        im.audio.play_oneshot_pcm(pcm.data(), pcm.size() / 2);
+    }
+    job = Impl::AudioSpanJob{};
+    st.done = true;
+    st.progress = 1.0f;
+    return st;
+  };
+
+  auto init_core_capture = [&]() {
+    const AytherRecording &rec = *job.rec;
+    const std::vector<uint8_t> *state = nullptr;
+    const uint32_t kf = replay_start(rec, job.start, state);
+    if (!state || !im.load_state(*state)) {
+      finish_pcm(job.out_pcm);
+      return false;
+    }
+    im.cap_active = true;
+    im.cap_collect = false;
+    im.cap_pcm.clear();
+    job.core_pos = kf;
+    job.core_end = job.last;
+    job.next_frame = kf;
+    if (job.by_events && job.last > job.start) {
+      job.gate_per_frame =
+          im.build_seq_gate_per_frame(job.start, job.last, &job.member_sigs);
+    }
+    job.phase = Impl::AudioSpanJob::Phase::CoreCapture;
+    return true;
+  };
+
+  if (job.phase == Impl::AudioSpanJob::Phase::VoicePrime) {
+    while (im.voice_prime_built() < job.last && !im.voice_prime_capped &&
+           !im.voice_prime_offsets.empty()) {
+      const uint32_t built = im.voice_prime_built();
+      const uint32_t chunk_target = (std::min)(job.last, built + 128u);
+      if (!im.voice_prime_state.empty() &&
+          im.voice_prime_state_frame == built) {
+        const std::vector<uint8_t> st_buf = im.voice_prime_state;
+        im.voice_prime_build(*job.rec, chunk_target, built, &st_buf);
+      } else {
+        im.voice_prime_build(*job.rec, chunk_target, 0,
+                             &job.rec->initial_state);
+      }
+      job.next_frame = im.voice_prime_built();
+      if (elapsed_ms() >= budget_ms)
+        break;
+    }
+    if (im.voice_prime_capped || im.voice_prime_offsets.size() < 2) {
+      // Fallback a captura directa del emulador.
+      if (!init_core_capture())
+        return st;
+    } else if (im.voice_prime_built() >= job.last) {
+      job.phase = Impl::AudioSpanJob::Phase::MirrorRender;
+      job.next_frame = job.start;
+    }
+  }
+
+  if (job.phase == Impl::AudioSpanJob::Phase::MirrorRender) {
+    if (!job.mirror) {
+      const uint32_t cached =
+          static_cast<uint32_t>(im.voice_prime_offsets.size() - 1);
+      if (job.start >= cached) {
+        if (!init_core_capture())
+          return st;
+      } else {
+        job.last = (std::min)(job.last, cached);
+        job.mirror = std::make_unique<ChipMirror>();
+        const double sfps = im.emu_fps();
+        job.mirror->set_pal(sfps > 1.0 && sfps < 55.0);
+        for (uint32_t i = 0; i < job.start; ++i) {
+          const uint32_t a = im.voice_prime_offsets[i];
+          const uint32_t b = im.voice_prime_offsets[i + 1];
+          if (b > a)
+            job.mirror->prime_frame(im.voice_prime_writes.data() + a, b - a);
+        }
+        job.rs.set_rates(job.mirror->rate(), 44100.0);
+        if (job.by_events)
+          job.gate_per_frame = im.build_seq_gate_per_frame(job.start, job.last,
+                                                           &job.member_sigs);
+        job.next_frame = job.start;
+      }
+    }
+
+    if (job.phase == Impl::AudioSpanJob::Phase::MirrorRender) {
+      std::vector<float> blk, mixf;
+      auto flush_avail = [&]() {
+        const size_t avail = job.rs.available();
+        if (!avail || job.out_pcm.size() / 2 >= job.max_frames)
+          return;
+        mixf.assign(avail * 2, 0.0f);
+        job.rs.pull(mixf.data(), avail);
+        const size_t room = job.max_frames * 2 - job.out_pcm.size();
+        const size_t take = (std::min)(mixf.size(), room);
+        for (size_t i = 0; i < take; ++i) {
+          const int v = static_cast<int>(std::lrint(mixf[i] * 32767.0f));
+          job.out_pcm.push_back(static_cast<int16_t>(
+              v > 32767 ? 32767 : (v < -32768 ? -32768 : v)));
+        }
+      };
+
+      while (job.next_frame < job.last &&
+             job.out_pcm.size() / 2 < job.max_frames) {
+        const uint32_t f = job.next_frame++;
+        const uint32_t a = im.voice_prime_offsets[f];
+        const uint32_t b = im.voice_prime_offsets[f + 1];
+        job.mirror->run_frame(im.voice_prime_writes.data() + a, b - a);
+        const size_t ns = job.mirror->frame_samples();
+        const uint32_t gate =
+            job.by_events ? job.gate_per_frame[f - job.start] : job.solo_mask;
+        blk.assign(ns * 2, 0.0f);
+        if (gate) {
+          for (int c = 0; c < ChipMirror::kChannels; ++c) {
+            if (!(gate & (1u << c)))
+              continue;
+            const float *ch = job.mirror->channel(c);
+            for (size_t i = 0; i < ns * 2; ++i)
+              blk[i] += ch[i];
+          }
+        }
+        job.rs.push(blk.data(), ns);
+        flush_avail();
+        if ((job.next_frame & 31u) == 0u && elapsed_ms() >= budget_ms)
+          break;
+      }
+
+      if (job.next_frame >= job.last ||
+          job.out_pcm.size() / 2 >= job.max_frames) {
+        const double sfps = im.emu_fps();
+        const double fps_drain = sfps > 1.0 ? sfps : 60.0;
+        blk.assign(static_cast<size_t>(job.mirror->rate() / fps_drain + 1.0) *
+                       2,
+                   0.0f);
+        job.rs.push(blk.data(), blk.size() / 2);
+        flush_avail();
+
+        bool non_zero = false;
+        for (int16_t v : job.out_pcm) {
+          if (v != 0) {
+            non_zero = true;
+            break;
+          }
+        }
+        if (non_zero && job.out_pcm.size() >= 2)
+          return finish_pcm(job.out_pcm);
+
+        // Espejo vacío → fallback a captura del emulador.
+        job.out_pcm.clear();
+        job.mirror.reset();
+        if (!init_core_capture())
+          return st;
+      }
+    }
+  }
+
+  if (job.phase == Impl::AudioSpanJob::Phase::CoreCapture) {
+    if (job.core_end == 0) {
+      if (!init_core_capture())
+        return st;
+    }
+    const AytherRecording &rec = *job.rec;
+    const size_t max_samples = job.max_frames * 2;
+    const uint32_t mute_static =
+        job.solo_mask ? (~job.solo_mask & kAllChannels) : 0u;
+    if (!job.by_events && mute_static)
+      im.source().set_audio_mute_v1(mute_static);
+    while (job.next_frame < job.core_end) {
+      const uint32_t i = job.next_frame++;
+      if (i < job.start) {
+        im.cap_collect = false;
+      } else {
+        im.cap_collect = true;
+        if (job.by_events) {
+          const uint32_t g = job.gate_per_frame[i - job.start];
+          im.source().set_audio_mute_v1(kAllChannels & ~g);
+        }
+      }
+      im.set_pad(0, rec.inputs[i]);
+      im.run_bare_frame();
+      if (im.cap_pcm.size() >= max_samples)
+        break;
+      if ((job.next_frame & 15u) == 0u && elapsed_ms() >= budget_ms)
+        break;
+    }
+    if (job.next_frame >= job.core_end || im.cap_pcm.size() >= max_samples) {
+      ayther_audio_hasher_end_tick(im.audio_hasher.get());
+      job.out_pcm.swap(im.cap_pcm);
+      return finish_pcm(job.out_pcm);
+    }
+  }
+
+  st.active = true;
+  if (job.phase == Impl::AudioSpanJob::Phase::VoicePrime) {
+    const float denom = float((std::max)(1u, job.last - job.prime_from));
+    const float done_f = float(
+        job.next_frame > job.prime_from ? job.next_frame - job.prime_from : 0u);
+    st.progress = 0.5f * std::clamp(done_f / denom, 0.0f, 1.0f);
+  } else if (job.phase == Impl::AudioSpanJob::Phase::MirrorRender) {
+    const float denom = float((std::max)(1u, job.last - job.start));
+    const float done_f =
+        float(job.next_frame > job.start ? job.next_frame - job.start : 0u);
+    const float p = std::clamp(done_f / denom, 0.0f, 1.0f);
+    st.progress = (job.prime_from < job.last) ? (0.5f + 0.5f * p) : p;
+  } else if (job.phase == Impl::AudioSpanJob::Phase::CoreCapture) {
+    const float denom = float((std::max)(1u, job.core_end - job.core_pos));
+    const float done_f = float(
+        job.next_frame > job.core_pos ? job.next_frame - job.core_pos : 0u);
+    st.progress = std::clamp(done_f / denom, 0.0f, 1.0f);
+  }
+  return st;
+}
+
+void AytherSession::cancel_preview_audio_span() {
+  Impl &im = *impl_;
+  auto &job = im.span_job;
+  if (job.phase == Impl::AudioSpanJob::Phase::Idle)
+    return;
+  if (!job.saved_state.empty())
+    (void)im.load_state(job.saved_state);
+  im.replay_pos = job.saved_replay_pos;
+  im.cap_collect = false;
+  im.cap_active = false;
+  im.cap_pcm.clear();
+  im.source().set_audio_mute_v1(0);
+  im.audio.discard_emulator();
+  job = Impl::AudioSpanJob{};
 }
 
 bool AytherSession::export_mixdown_wav(const AytherRecording &rec,
@@ -8270,6 +8716,7 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
     ayther_tween_clear(im.tween.get());
   im.audio_seq_windows.clear();
   im.audio_seq_fired.clear(); // salto: re-pasar una ventana debe re-disparar
+  im.audio_seq_cut_at.clear();
   im.audio_evt_fired.clear();
   // Salto = el cabezal se movió: CORTAR los HD en el aire (limpiar los
   // `fired` sin cortar dejaba el one-shot viejo sonando superpuesto con el
@@ -8318,13 +8765,15 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
 // estables. Silencioso: replay_quiet evita que el fast-forward "estalle" audio
 // al device.
 // ---------------------------------------------------------------------------
-uint32_t AytherSession::analyze_audio_events(const AytherRecording &rec) {
+bool AytherSession::start_analyze_audio_events(const AytherRecording &rec) {
   Impl &im = *impl_;
+  if (im.audio_analysis_job.active)
+    cancel_analyze_audio_events();
   im.audio_events.clear();
   im.qa_analysis_outputs.reset();
   im.qa_analysis_output_count = 0;
   if (rec.empty() || !im.audio_event_det)
-    return 0;
+    return false;
 
   ayther_audio_event_reset(im.audio_event_det.get());
   im.observe_detector_operation(
@@ -8378,15 +8827,44 @@ uint32_t AytherSession::analyze_audio_events(const AytherRecording &rec) {
   im.seed_detector(im.audio_event_det, im.qa_analysis_detector,
                    rec.audio_fm_regs);
 
-  const bool prev_quiet = im.replay_quiet;
+  auto &job = im.audio_analysis_job;
+  job.active = true;
+  job.rec = &rec;
+  job.next_frame = 0;
+  job.total_frames = rec.frame_count();
+  job.prev_quiet = im.replay_quiet;
   im.replay_quiet = true; // el análisis no debe sonar
-  const uint32_t n = rec.frame_count();
   // Esta pasada es la ÚNICA que ve las escrituras de toda la toma (la
   // grabación guarda inputs, no escrituras). El router las necesita para
   // reconstruir el estado del espejo tras un seek, así que se cachean acá en
   // vez de re-emular después. Ver voice_prime_to.
   im.voice_prime_reset(rec); // el análisis también es dueño válido del caché
-  for (uint32_t f = 0; f < n; ++f) {
+  return true;
+}
+
+AytherSession::AudioAnalysisStatus
+AytherSession::step_analyze_audio_events(double budget_ms) {
+  Impl &im = *impl_;
+  auto &job = im.audio_analysis_job;
+  AudioAnalysisStatus st;
+  if (!job.active || !job.rec) {
+    st.done = true;
+    st.progress = 1.0f;
+    st.event_count = static_cast<uint32_t>(im.audio_events.size());
+    return st;
+  }
+
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto elapsed_ms = [&]() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - t0)
+        .count();
+  };
+
+  const AytherRecording &rec = *job.rec;
+  const uint32_t n = job.total_frames;
+  while (job.next_frame < n) {
+    const uint32_t f = job.next_frame++;
     const FrameView *v = replay_seek(rec, f); // secuencial → produce cada frame
     if (v) {
       const auto input_observation = audio_qa::observe_detector_input(
@@ -8424,8 +8902,23 @@ uint32_t AytherSession::analyze_audio_events(const AytherRecording &rec) {
       im.voice_prime_push(f, v->chip_writes, v->chip_write_count);
     else
       im.voice_prime_push(f, nullptr, 0);
+
+    if (budget_ms > 0.0 && elapsed_ms() >= budget_ms)
+      break;
   }
-  im.replay_quiet = prev_quiet;
+
+  if (job.next_frame < n) {
+    st.active = true;
+    st.done = false;
+    st.frames_done = job.next_frame;
+    st.frames_total = n;
+    st.progress =
+        n ? static_cast<float>(job.next_frame) / static_cast<float>(n) : 1.0f;
+    return st;
+  }
+
+  im.replay_quiet = job.prev_quiet;
+  job = Impl::AudioAnalysisJob{};
 
   ayther_audio_event_finish(im.audio_event_det.get());
   im.observe_detector_operation(
@@ -8449,7 +8942,37 @@ uint32_t AytherSession::analyze_audio_events(const AytherRecording &rec) {
     im.qa_analysis_output_count = (std::min)(k, returned_events);
   }
   im.audio_events_changed();
-  return k;
+
+  st.active = false;
+  st.done = true;
+  st.frames_done = n;
+  st.frames_total = n;
+  st.progress = 1.0f;
+  st.event_count = k;
+  return st;
+}
+
+void AytherSession::cancel_analyze_audio_events() {
+  Impl &im = *impl_;
+  auto &job = im.audio_analysis_job;
+  if (!job.active)
+    return;
+  im.replay_quiet = job.prev_quiet;
+  if (im.audio_event_det)
+    ayther_audio_event_reset(im.audio_event_det.get());
+  im.audio_events.clear();
+  im.audio_events_changed();
+  job = Impl::AudioAnalysisJob{};
+}
+
+uint32_t AytherSession::analyze_audio_events(const AytherRecording &rec) {
+  if (!start_analyze_audio_events(rec))
+    return 0;
+  AudioAnalysisStatus st;
+  do {
+    st = step_analyze_audio_events(1e9);
+  } while (!st.done);
+  return st.event_count;
 }
 
 void AytherSession::set_audio_events(const AytherAudioEvent *events,
@@ -8759,6 +9282,7 @@ void AytherSession::set_transport_playing(bool playing) noexcept {
   // debe arrancar (con offset) en vez de quedarse mudo (reporte 2026-07-23).
   if (!im.transport_playing && playing) {
     im.audio_seq_fired.clear();
+    im.audio_seq_cut_at.clear();
     im.audio_evt_fired.clear();
     // : los reemplazos LIVE no esperan un key-on nuevo — sus
     // instancias lógicas sobrevivieron al corte () y se re-arman
@@ -9526,6 +10050,7 @@ void AytherSession::replay_reset() {
     ayther_tween_clear(impl_->tween.get()); // otra toma: sin tweens arrastrados
   impl_->audio_seq_windows.clear();         // ventanas de secuencia fuera
   impl_->audio_seq_fired.clear();           // disparos hechos fuera también
+  impl_->audio_seq_cut_at.clear();
   impl_->audio_evt_fired.clear();
   if (impl_->audio_enabled)
     impl_->audio.stop_all_events(); // otra toma: streams fuera
@@ -11132,6 +11657,7 @@ bool AytherSession::prepare_fresh_hd_audio() noexcept {
   im.audio_live_seq_win.clear();
   im.audio_live_seq_next.clear();
   im.audio_seq_fired.clear();
+  im.audio_seq_cut_at.clear();
   im.audio_evt_fired.clear();
   im.audio_live_bypass = false;
   im.hd_resumed = 0;

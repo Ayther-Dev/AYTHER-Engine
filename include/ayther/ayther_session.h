@@ -1059,6 +1059,32 @@ public:
                           uint32_t end, uint32_t solo_mask = 0,
                           const std::vector<uint64_t> *member_sigs = nullptr,
                           bool foreign_rec = false);
+
+  struct AudioSpanPreviewStatus {
+    bool active = false;
+    bool done = false;
+    bool canceled = false;
+    float progress = 0.0f;
+  };
+  /// Incremental (non-blocking) version of `preview_audio_span`: prepares the
+  /// preview audio in time-budgeted chunks so the UI remains responsive and can
+  /// display a progress bar for long sequences (e.g. full OSTs).
+  void
+  start_preview_audio_span(const AytherRecording &rec, uint32_t start,
+                           uint32_t end, uint32_t solo_mask = 0,
+                           const std::vector<uint64_t> *member_sigs = nullptr,
+                           bool foreign_rec = false);
+  /// Incremental (non-blocking) version of `export_audio_event_wav` /
+  /// `export_channel_wav`: shares `step_preview_audio_span` &
+  /// `cancel_preview_audio_span` to render the span in time-budgeted chunks.
+  void
+  start_export_audio_wav(const AytherRecording &rec, uint32_t start,
+                         uint32_t end, const char *wav_path, uint32_t tail = 0,
+                         uint32_t solo_mask = 0,
+                         const std::vector<uint64_t> *member_sigs = nullptr,
+                         uint32_t max_win = 18000u);
+  AudioSpanPreviewStatus step_preview_audio_span(double budget_ms = 8.0);
+  void cancel_preview_audio_span();
   /// TRANSPORT state (the app sets it per frame): the assigned HD sounds
   /// (per-event/Sequence substitution) only TRIGGER while playing — scrubbing
   /// while paused marks without playing. The transition to paused CUTS the
@@ -1158,6 +1184,21 @@ public:
   // instrumented log (id 0x109); with a stock core it returns 0. Returns the
   // number of events.
   uint32_t analyze_audio_events(const AytherRecording &rec);
+  struct AudioAnalysisStatus {
+    bool active = false;
+    bool done = false;
+    bool canceled = false;
+    float progress = 0.0f;
+    uint32_t frames_done = 0;
+    uint32_t frames_total = 0;
+    uint32_t event_count = 0;
+  };
+  /// Incremental (non-blocking) version of `analyze_audio_events`: analyzes
+  /// the take in time-budgeted chunks so the UI stays responsive and can show
+  /// a progress bar, pause, or cancel.
+  bool start_analyze_audio_events(const AytherRecording &rec);
+  AudioAnalysisStatus step_analyze_audio_events(double budget_ms = 8.0);
+  void cancel_analyze_audio_events();
   /// Events from the last analyze_audio_events (valid until the next analysis
   /// or clear). The pointers are stable as long as nothing is re-analysed.
   const AytherAudioEvent *audio_events() const noexcept;
@@ -1518,6 +1559,8 @@ public:
     /// not categories), so it arrives authored or it does not arrive.
     /// `AudioBus::Unclassified` = the author did not say.
     AudioBus bus = AudioBus::Unclassified;
+    bool muted = false; ///< muted in Mix workspace (keeps anchoring, mutes
+                        ///< original + HD)
   };
   void set_audio_sequence_subs(std::vector<AudioSeqSub> subs);
   const std::vector<AudioSeqSub> &audio_seq_subs() const noexcept; // diagnostic

@@ -41,6 +41,7 @@ std::optional<std::string> dump_session(const std::string &core_path,
 std::optional<std::string>
 dump_native_session(const std::vector<std::uint8_t> &rom,
                     const std::vector<std::uint16_t> &pads,
-                    IdentityCollector *ids = nullptr);
+                    IdentityCollector *ids = nullptr,
+                    std::string_view rom_path_hint = {});
 
 } // namespace ayther::parity
