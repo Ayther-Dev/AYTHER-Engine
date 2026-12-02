@@ -3521,9 +3521,9 @@ struct AytherSession::Impl {
   ///
   /// Devuelve false (→ el caller cae al camino viejo de captura) si no hay
   /// aislamiento pedido, el router está apagado o la toma no tiene cache.
-  std::vector<uint32_t> build_seq_gate_per_frame(
-      uint32_t start, uint32_t last,
-      const std::vector<uint64_t> *member_sigs) const {
+  std::vector<uint32_t>
+  build_seq_gate_per_frame(uint32_t start, uint32_t last,
+                           const std::vector<uint64_t> *member_sigs) const {
     constexpr uint32_t kTail = 15; // = kMuteTailFrames ()
     if (last <= start || !member_sigs || member_sigs->empty() ||
         audio_events.empty())
@@ -3552,8 +3552,7 @@ struct AytherSession::Impl {
         const uint32_t a0 = (std::max)(e.start_frame, start);
         const uint32_t a1 = (std::min)(e.end_frame, last - 1);
         if (e.start_frame <= e.end_frame && a0 <= a1) {
-          const bool is_fdac =
-              (e.chip == 0 && e.channel == 5 && e.pitch > 127);
+          const bool is_fdac = (e.chip == 0 && e.channel == 5 && e.pitch > 127);
           for (uint32_t ff = a0; ff <= a1; ++ff) {
             foreign_m[ff - start] |= bit;
             if (is_fdac)
@@ -3564,9 +3563,8 @@ struct AytherSession::Impl {
     }
     std::vector<uint32_t> gate_per_frame(nframes);
     for (uint32_t k = 0; k < nframes; ++k)
-      gate_per_frame[k] =
-          static_cast<uint16_t>((own_m[k] | (tail_m[k] & ~foreign_m[k])) &
-                                ~fdac_m[k]);
+      gate_per_frame[k] = static_cast<uint16_t>(
+          (own_m[k] | (tail_m[k] & ~foreign_m[k])) & ~fdac_m[k]);
     return gate_per_frame;
   }
 
@@ -4264,7 +4262,7 @@ struct AytherSession::Impl {
     sprite_sub.reset(ayther_sprite_sub_new());
     pose_sub.reset(ayther_pose_sub_new()); // CU-AN multi-sprite
     pose_sub_synced_gen = 0;
-    tween.reset(ayther_tween_new());       // CU-AN in-betweens
+    tween.reset(ayther_tween_new()); // CU-AN in-betweens
     audio_sub.reset(ayther_audio_sub_new());
     // : los clips de video se quedan con una FUENTE que apunta al pack, no
     // con una copia de los bytes. Cerrar el pack sin tirar la cache dejaría

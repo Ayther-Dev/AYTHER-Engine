@@ -637,11 +637,11 @@ seq_anchor_frame(uint32_t f, const std::vector<uint64_t> &sigs,
 template <class SigOf, class StartOf, class EndOf, class BeforeFrame,
           class Visit, class Decide, class Finish>
 inline std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>>
-seq_anchor_table_decided_with_ends(size_t n, SigOf &&sig_of,
-                                     StartOf &&start_of, EndOf &&end_of,
-                                     const std::vector<SeqAnchorSub> &subs,
-                                     BeforeFrame &&before_frame, Visit &&visit,
-                                     Decide &&decide, Finish &&finish) {
+seq_anchor_table_decided_with_ends(size_t n, SigOf &&sig_of, StartOf &&start_of,
+                                   EndOf &&end_of,
+                                   const std::vector<SeqAnchorSub> &subs,
+                                   BeforeFrame &&before_frame, Visit &&visit,
+                                   Decide &&decide, Finish &&finish) {
   static_assert(
       std::is_nothrow_invocable_v<BeforeFrame &, const SeqAnchorFrameView &>);
   static_assert(std::is_same_v<
@@ -670,7 +670,8 @@ seq_anchor_table_decided_with_ends(size_t n, SigOf &&sig_of,
     const uint32_t f = start_of(idx[ei]);
     sigs.clear();
     sustained.clear();
-    // Eventos que empezaron antes de f y siguen activos en f (= ya sonaban en f - 1).
+    // Eventos que empezaron antes de f y siguen activos en f (= ya sonaban en f
+    // - 1).
     for (size_t k = 0; k < active_events.size();) {
       const size_t ev = active_events[k];
       if (end_of(ev) < f) {
@@ -702,9 +703,9 @@ seq_anchor_table_decided_with_ends(size_t n, SigOf &&sig_of,
       }
       decide(d);
     };
-    for (const size_t i : seq_anchor_frame_decided(
-             f, sigs, std::span<const uint64_t>{sustained}, subs, st, visit,
-             on_decide, finish))
+    for (const size_t i :
+         seq_anchor_frame_decided(f, sigs, std::span<const uint64_t>{sustained},
+                                  subs, st, visit, on_decide, finish))
       out[subs[i].key].emplace_back(f, st[i].win_end);
   }
   return out;

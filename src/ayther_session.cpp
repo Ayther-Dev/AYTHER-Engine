@@ -1537,9 +1537,8 @@ const FrameView &AytherSession::produce_frame() {
             }
             return c;
           };
-          const bool false_resume =
-              resumes && popcnt32(sq.channel_mask) >= 3 && alien_in_mask &&
-              popcnt32(res_mask) <= 1;
+          const bool false_resume = resumes && popcnt32(sq.channel_mask) >= 3 &&
+                                    alien_in_mask && popcnt32(res_mask) <= 1;
           if (!active && (!resumes || false_resume)) {
             im.audio_seq_cut_at[sq.key] = {best_start, f};
             if (im.audio_enabled && im.audio.stop_sfx_by_key(sq.key))
@@ -7808,17 +7807,16 @@ void AytherSession::start_preview_audio_span(
   job.cache_key = key;
   if (member_sigs)
     job.member_sigs = *member_sigs;
-  job.by_events =
-      !job.member_sigs.empty() && !im.audio_events.empty();
+  job.by_events = !job.member_sigs.empty() && !im.audio_events.empty();
 
-  // Guardar el estado actual de la sesión para restaurarlo al terminar/cancelar.
+  // Guardar el estado actual de la sesión para restaurarlo al
+  // terminar/cancelar.
   (void)im.save_state(job.saved_state);
   job.saved_replay_pos = im.replay_pos;
 
-  const bool use_mirror =
-      !foreign_rec && (solo_mask || job.by_events) && im.voice_router_on &&
-      im.replay_rec == &rec && im.voice_prime_rec == &rec &&
-      !im.voice_prime_capped;
+  const bool use_mirror = !foreign_rec && (solo_mask || job.by_events) &&
+                          im.voice_router_on && im.replay_rec == &rec &&
+                          im.voice_prime_rec == &rec && !im.voice_prime_capped;
 
   if (use_mirror) {
     const uint32_t built = im.voice_prime_built();
@@ -7831,9 +7829,9 @@ void AytherSession::start_preview_audio_span(
       job.next_frame = start;
     }
   } else {
-  job.phase = Impl::AudioSpanJob::Phase::CoreCapture;
-  job.core_pos = 0;
-  job.core_end = 0;
+    job.phase = Impl::AudioSpanJob::Phase::CoreCapture;
+    job.core_pos = 0;
+    job.core_end = 0;
   }
 }
 
@@ -7961,7 +7959,8 @@ AytherSession::step_preview_audio_span(double budget_ms) {
            !im.voice_prime_offsets.empty()) {
       const uint32_t built = im.voice_prime_built();
       const uint32_t chunk_target = (std::min)(job.last, built + 128u);
-      if (!im.voice_prime_state.empty() && im.voice_prime_state_frame == built) {
+      if (!im.voice_prime_state.empty() &&
+          im.voice_prime_state_frame == built) {
         const std::vector<uint8_t> st_buf = im.voice_prime_state;
         im.voice_prime_build(*job.rec, chunk_target, built, &st_buf);
       } else {
@@ -8002,8 +8001,8 @@ AytherSession::step_preview_audio_span(double budget_ms) {
         }
         job.rs.set_rates(job.mirror->rate(), 44100.0);
         if (job.by_events)
-          job.gate_per_frame = im.build_seq_gate_per_frame(
-              job.start, job.last, &job.member_sigs);
+          job.gate_per_frame = im.build_seq_gate_per_frame(job.start, job.last,
+                                                           &job.member_sigs);
         job.next_frame = job.start;
       }
     }
@@ -8032,9 +8031,8 @@ AytherSession::step_preview_audio_span(double budget_ms) {
         const uint32_t b = im.voice_prime_offsets[f + 1];
         job.mirror->run_frame(im.voice_prime_writes.data() + a, b - a);
         const size_t ns = job.mirror->frame_samples();
-        const uint32_t gate = job.by_events
-                                  ? job.gate_per_frame[f - job.start]
-                                  : job.solo_mask;
+        const uint32_t gate =
+            job.by_events ? job.gate_per_frame[f - job.start] : job.solo_mask;
         blk.assign(ns * 2, 0.0f);
         if (gate) {
           for (int c = 0; c < ChipMirror::kChannels; ++c) {
@@ -8055,9 +8053,9 @@ AytherSession::step_preview_audio_span(double budget_ms) {
           job.out_pcm.size() / 2 >= job.max_frames) {
         const double sfps = im.emu_fps();
         const double fps_drain = sfps > 1.0 ? sfps : 60.0;
-        blk.assign(
-            static_cast<size_t>(job.mirror->rate() / fps_drain + 1.0) * 2,
-            0.0f);
+        blk.assign(static_cast<size_t>(job.mirror->rate() / fps_drain + 1.0) *
+                       2,
+                   0.0f);
         job.rs.push(blk.data(), blk.size() / 2);
         flush_avail();
 
@@ -8118,11 +8116,9 @@ AytherSession::step_preview_audio_span(double budget_ms) {
 
   st.active = true;
   if (job.phase == Impl::AudioSpanJob::Phase::VoicePrime) {
-    const float denom =
-        float((std::max)(1u, job.last - job.prime_from));
-    const float done_f =
-        float(job.next_frame > job.prime_from ? job.next_frame - job.prime_from
-                                              : 0u);
+    const float denom = float((std::max)(1u, job.last - job.prime_from));
+    const float done_f = float(
+        job.next_frame > job.prime_from ? job.next_frame - job.prime_from : 0u);
     st.progress = 0.5f * std::clamp(done_f / denom, 0.0f, 1.0f);
   } else if (job.phase == Impl::AudioSpanJob::Phase::MirrorRender) {
     const float denom = float((std::max)(1u, job.last - job.start));
@@ -8132,9 +8128,8 @@ AytherSession::step_preview_audio_span(double budget_ms) {
     st.progress = (job.prime_from < job.last) ? (0.5f + 0.5f * p) : p;
   } else if (job.phase == Impl::AudioSpanJob::Phase::CoreCapture) {
     const float denom = float((std::max)(1u, job.core_end - job.core_pos));
-    const float done_f =
-        float(job.next_frame > job.core_pos ? job.next_frame - job.core_pos
-                                            : 0u);
+    const float done_f = float(
+        job.next_frame > job.core_pos ? job.next_frame - job.core_pos : 0u);
     st.progress = std::clamp(done_f / denom, 0.0f, 1.0f);
   }
   return st;
@@ -8917,8 +8912,8 @@ AytherSession::step_analyze_audio_events(double budget_ms) {
     st.done = false;
     st.frames_done = job.next_frame;
     st.frames_total = n;
-    st.progress = n ? static_cast<float>(job.next_frame) / static_cast<float>(n)
-                    : 1.0f;
+    st.progress =
+        n ? static_cast<float>(job.next_frame) / static_cast<float>(n) : 1.0f;
     return st;
   }
 

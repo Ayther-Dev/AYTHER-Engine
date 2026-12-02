@@ -691,9 +691,9 @@ int main() {
   }
 
   // ---- Regla 6 en tabla de replay (seq_anchor_table_decided_with_ends) ----
-  // Wilderness arranca en 0 (ventana larga 1000); en 200 cambia a Turtle Village 1
-  // (que comparte kOther con Wilderness); en 400 cambia a Turtle Village 2.
-  // La tabla con finales debe cerrar Wilderness en 200 y TV1 en 400.
+  // Wilderness arranca en 0 (ventana larga 1000); en 200 cambia a Turtle
+  // Village 1 (que comparte kOther con Wilderness); en 400 cambia a Turtle
+  // Village 2. La tabla con finales debe cerrar Wilderness en 200 y TV1 en 400.
   {
     SeqAnchorSub wild;
     wild.key = 101;
@@ -817,8 +817,10 @@ int main() {
     const std::vector<EvRange> evs = {
         {kBass, 100, 150},
         {kHat, 160, 170},
-        {0xDEADULL, 160, 170}, // exclusiva de Loop junto a kHat -> NO cierra Loop
-        {kHat, 200, 220},      // solo kHat tras silencio -> SÍ cierra Loop y abre Intro
+        {0xDEADULL, 160,
+         170}, // exclusiva de Loop junto a kHat -> NO cierra Loop
+        {kHat, 200,
+         220}, // solo kHat tras silencio -> SÍ cierra Loop y abre Intro
     };
     const auto wins = ayther::seq_anchor_table_decided_with_ends(
         evs.size(), [&](size_t i) { return evs[i].sig; },
@@ -828,9 +830,10 @@ int main() {
         [](const ayther::SeqAnchorCandidateView &) noexcept {},
         [](const ayther::SeqAnchorDecisionView &) noexcept {},
         [](const ayther::SeqAnchorResolutionView &) noexcept {});
-    check(wins.at(106).size() == 1 && wins.at(106)[0].first == 100 &&
-              wins.at(106)[0].second == 200,
-          "regla 6: Loop no cierra en 160 por nota exclusiva, sí cierra en 200");
+    check(
+        wins.at(106).size() == 1 && wins.at(106)[0].first == 100 &&
+            wins.at(106)[0].second == 200,
+        "regla 6: Loop no cierra en 160 por nota exclusiva, sí cierra en 200");
     check(wins.at(105).size() == 1 && wins.at(105)[0].first == 200,
           "regla 6: Intro abre en 200 y no en 160");
   }

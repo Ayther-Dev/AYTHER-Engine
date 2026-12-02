@@ -1069,18 +1069,20 @@ public:
   /// Incremental (non-blocking) version of `preview_audio_span`: prepares the
   /// preview audio in time-budgeted chunks so the UI remains responsive and can
   /// display a progress bar for long sequences (e.g. full OSTs).
-  void start_preview_audio_span(const AytherRecording &rec, uint32_t start,
-                                uint32_t end, uint32_t solo_mask = 0,
-                                const std::vector<uint64_t> *member_sigs = nullptr,
-                                bool foreign_rec = false);
+  void
+  start_preview_audio_span(const AytherRecording &rec, uint32_t start,
+                           uint32_t end, uint32_t solo_mask = 0,
+                           const std::vector<uint64_t> *member_sigs = nullptr,
+                           bool foreign_rec = false);
   /// Incremental (non-blocking) version of `export_audio_event_wav` /
   /// `export_channel_wav`: shares `step_preview_audio_span` &
   /// `cancel_preview_audio_span` to render the span in time-budgeted chunks.
-  void start_export_audio_wav(const AytherRecording &rec, uint32_t start,
-                              uint32_t end, const char *wav_path,
-                              uint32_t tail = 0, uint32_t solo_mask = 0,
-                              const std::vector<uint64_t> *member_sigs = nullptr,
-                              uint32_t max_win = 18000u);
+  void
+  start_export_audio_wav(const AytherRecording &rec, uint32_t start,
+                         uint32_t end, const char *wav_path, uint32_t tail = 0,
+                         uint32_t solo_mask = 0,
+                         const std::vector<uint64_t> *member_sigs = nullptr,
+                         uint32_t max_win = 18000u);
   AudioSpanPreviewStatus step_preview_audio_span(double budget_ms = 8.0);
   void cancel_preview_audio_span();
   /// TRANSPORT state (the app sets it per frame): the assigned HD sounds
@@ -1557,7 +1559,8 @@ public:
     /// not categories), so it arrives authored or it does not arrive.
     /// `AudioBus::Unclassified` = the author did not say.
     AudioBus bus = AudioBus::Unclassified;
-    bool muted = false; ///< muted in Mix workspace (keeps anchoring, mutes original + HD)
+    bool muted = false; ///< muted in Mix workspace (keeps anchoring, mutes
+                        ///< original + HD)
   };
   void set_audio_sequence_subs(std::vector<AudioSeqSub> subs);
   const std::vector<AudioSeqSub> &audio_seq_subs() const noexcept; // diagnostic
