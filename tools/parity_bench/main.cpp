@@ -504,7 +504,8 @@ int main(int argc, char **argv) {
       }
       const std::vector<std::uint8_t> image{std::istreambuf_iterator<char>(in),
                                             std::istreambuf_iterator<char>()};
-      text = ayther::parity::dump_native_session(image, pads, collector.get());
+      text = ayther::parity::dump_native_session(image, pads, collector.get(),
+                                                 rom);
     } else {
       text = ayther::parity::dump_session(core, rom, pads, collector.get());
     }

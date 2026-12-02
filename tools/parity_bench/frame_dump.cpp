@@ -258,8 +258,9 @@ std::optional<std::string> dump_session(const std::string &core_path,
 std::optional<std::string>
 dump_native_session(const std::vector<std::uint8_t> &rom,
                     const std::vector<std::uint16_t> &pads,
-                    IdentityCollector *ids) {
-  auto native = megadrive_native_config(rom, std::vector<std::uint8_t>(65536));
+                    IdentityCollector *ids, std::string_view rom_path_hint) {
+  auto native = megadrive_native_config(rom, std::vector<std::uint8_t>(65536),
+                                        rom_path_hint);
   if (!native) {
     std::fprintf(
         stderr,

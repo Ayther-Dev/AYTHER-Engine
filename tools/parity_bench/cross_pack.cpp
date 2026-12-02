@@ -146,8 +146,8 @@ open_session(const CrossSession &s, bool with_pack, std::string *error) {
   auto rom = read_bytes(s.rom_path);
   if (!rom)
     return fail("cannot read rom: " + s.rom_path);
-  auto native = megadrive_native_config(std::move(*rom),
-                                        std::vector<std::uint8_t>(65536));
+  auto native = megadrive_native_config(
+      std::move(*rom), std::vector<std::uint8_t>(65536), s.rom_path);
   if (!native)
     return fail("Tessera has no megadrive backend");
   config.provider = EmulationProvider::tessera_native;
