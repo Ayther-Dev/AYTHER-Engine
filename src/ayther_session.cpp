@@ -180,6 +180,7 @@ uint32_t content_crc32(std::span<const uint8_t> bytes) noexcept {
   }
   return ~crc;
 }
+
 } // namespace
 
 // Private state and cohesive runtime helpers live in a dedicated implementation
@@ -254,6 +255,7 @@ native_control_map(std::span<const std::uint8_t> config) {
   }
   return out;
 }
+
 } // namespace
 
 Result<std::unique_ptr<AytherSession>>
@@ -285,6 +287,31 @@ AytherSession::create(const Config &cfg, engine::NativeResult &native_result) {
   }
   std::unique_ptr<AytherSession> session(new AytherSession());
   Impl &im = *session->impl_;
+  const auto wire_qa_audio_observers = [&im]() noexcept {
+    if (im.qa_observer.on_fact) {
+      im.audio.set_hd_position_observer(&im, &Impl::observe_hd_position);
+      im.audio.set_hd_loop_observer(&im, &Impl::observe_hd_loop);
+      im.audio.set_hd_end_observer(&im, &Impl::observe_hd_end);
+      im.audio.set_hd_effect_observer(&im, &Impl::observe_hd_effect);
+      im.audio.set_original_audio_observer(&im, &Impl::observe_original_audio);
+      im.audio.set_frame_sample_observer(&im, &Impl::observe_frame_sample);
+      // Spec 002 (P-9): needs the PCM observer too, which defines the line.
+      im.audio.set_frame_output_observer(&im, &Impl::observe_frame_output);
+      im.audio.set_main_mix_submission_observer(
+          &im, &Impl::observe_main_mix_submission);
+      im.audio.set_auxiliary_submission_observer(
+          &im, &Impl::observe_auxiliary_submission);
+      im.audio.set_auxiliary_loss_observer(&im, &Impl::observe_auxiliary_loss);
+    }
+    if (im.qa_observer.on_pcm &&
+        (!im.audio_enabled ||
+         !im.audio.set_main_output_observer(&im, &Impl::observe_main_output)))
+      im.qa_main_output_complete.store(false, std::memory_order_relaxed);
+    if (!im.audio_enabled)
+      ayther::log::write(ayther::log::Severity::Error, "session",
+                         "audio_init_failed_continuing",
+                         "audio init failed — continuing muted");
+  };
   im.qa_observer = cfg.audio_observer;
   im.render_observer = cfg.render_observer;
   if (im.qa_observer.on_fact) {
@@ -371,10 +398,7 @@ AytherSession::create(const Config &cfg, engine::NativeResult &native_result) {
     // Non-fatal, as with libretro: no device means muted playback.
     if (cfg.enable_audio) {
       im.audio_enabled = im.audio.init(RuntimeOptions::process());
-      if (!im.audio_enabled)
-        ayther::log::write(ayther::log::Severity::Error, "session",
-                           "audio_init_failed_continuing",
-                           "audio init failed — continuing muted");
+      wire_qa_audio_observers();
     }
     return session;
   }
@@ -429,29 +453,7 @@ AytherSession::create(const Config &cfg, engine::NativeResult &native_result) {
   // HD audio output — non-fatal (a missing device just means muted playback).
   if (cfg.enable_audio) {
     im.audio_enabled = im.audio.init(options);
-    if (im.qa_observer.on_fact) {
-      im.audio.set_hd_position_observer(&im, &Impl::observe_hd_position);
-      im.audio.set_hd_loop_observer(&im, &Impl::observe_hd_loop);
-      im.audio.set_hd_end_observer(&im, &Impl::observe_hd_end);
-      im.audio.set_hd_effect_observer(&im, &Impl::observe_hd_effect);
-      im.audio.set_original_audio_observer(&im, &Impl::observe_original_audio);
-      im.audio.set_frame_sample_observer(&im, &Impl::observe_frame_sample);
-      // Spec 002 (P-9): needs the PCM observer too, which defines the line.
-      im.audio.set_frame_output_observer(&im, &Impl::observe_frame_output);
-      im.audio.set_main_mix_submission_observer(
-          &im, &Impl::observe_main_mix_submission);
-      im.audio.set_auxiliary_submission_observer(
-          &im, &Impl::observe_auxiliary_submission);
-      im.audio.set_auxiliary_loss_observer(&im, &Impl::observe_auxiliary_loss);
-    }
-    if (im.qa_observer.on_pcm &&
-        (!im.audio_enabled ||
-         !im.audio.set_main_output_observer(&im, &Impl::observe_main_output)))
-      im.qa_main_output_complete.store(false, std::memory_order_relaxed);
-    if (!im.audio_enabled)
-      ayther::log::write(ayther::log::Severity::Error, "session",
-                         "audio_init_failed_continuing",
-                         "audio init failed — continuing muted");
+    wire_qa_audio_observers();
     // : el camino UNIFICADO es el ÚNICO. Pasó los oráculos (1×1 vs
     // catch-up byte-idéntico) y el A/B de oído del 2026-08-10 (Golden Axe,
     // attract completo: 66 voces HD con skew de colocación 0 sostenido).
@@ -1139,6 +1141,7 @@ uint32_t collect_plane_tiles(const uint8_t *vram, size_t vsz, uint32_t base,
   }
   return n;
 }
+
 } // namespace
 
 const FrameView &AytherSession::produce_frame() {
@@ -10437,6 +10440,7 @@ const char *multilayer_motivo(int32_t st) {
     return "motivo desconocido";
   }
 }
+
 } // namespace
 
 AytherSession::Layers AytherSession::recompose_layers() {
