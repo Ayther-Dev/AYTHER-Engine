@@ -327,11 +327,6 @@ Json self_tests() {
             after_reset_view.native_original.pixels.empty() &&
             after_reset_view.native_original.pcm.empty(),
         "DRIVER_RESET_LEFT_DANGLING_FRAME_VIEW");
-  struct RejectRender final : native::render_observation::RenderObserver {
-    void on_render_frame(
-        const native::render_observation::RenderFrameView &) noexcept override {
-    }
-  } rejected_render;
   // Device audio is native since spec 008 TP-302.3 (the PCM resampled to the
   // player's 44.1 kHz): accepted, and non-fatal without a device.
   {
@@ -342,7 +337,7 @@ Json self_tests() {
               result.code == 0,
           "NATIVE_DEVICE_AUDIO_REJECTED");
   }
-  for (unsigned negative = 1; negative < 10; ++negative) {
+  for (unsigned negative = 1; negative < 7; ++negative) {
     auto rejected = session_config(configuration);
     switch (negative) {
     case 1:
@@ -360,19 +355,8 @@ Json self_tests() {
     case 5:
       rejected.native_config.backend_id = "unavailable.native.backend";
       break;
-    case 6:
-      rejected.provider = static_cast<ayther::EmulationProvider>(99);
-      break;
-    case 7:
-      rejected.audio_observer.on_fact =
-          +[](void *, const native::audio_observation::FactView &) noexcept {};
-      break;
-    case 8:
-      rejected.audio_observer.on_pcm =
-          +[](void *, const native::audio_observation::PcmView &) noexcept {};
-      break;
     default:
-      rejected.render_observer = &rejected_render;
+      rejected.provider = static_cast<ayther::EmulationProvider>(99);
       break;
     }
     native::NativeResult result;
@@ -380,9 +364,47 @@ Json self_tests() {
     check(!static_cast<bool>(created) && result.code < 0 &&
               !created.value.has_value(),
           "INCOMPATIBLE_FACADE_CONFIGURATION_ACCEPTED");
-    if (negative < 5 || negative >= 7)
+    if (negative < 5)
       check(result.code == (negative == 1 ? -1 : -6),
             "FACADE_CONFIGURATION_REJECTION_NOT_EXPLICIT");
+  }
+  {
+    struct ObserverSink final : native::render_observation::RenderObserver {
+      std::size_t facts{};
+      std::size_t pcm_blocks{};
+      std::size_t render_frames{};
+      void on_render_frame(const native::render_observation::RenderFrameView
+                               &) noexcept override {
+        ++render_frames;
+      }
+      static void
+      on_fact(void *ctx, const native::audio_observation::FactView &) noexcept {
+        ++static_cast<ObserverSink *>(ctx)->facts;
+      }
+      static void on_pcm(void *ctx,
+                         const native::audio_observation::PcmView &) noexcept {
+        ++static_cast<ObserverSink *>(ctx)->pcm_blocks;
+      }
+    } sink;
+
+    auto observed = session_config(configuration);
+    observed.enable_audio = true;
+    observed.audio_observer = {&sink, &ObserverSink::on_fact,
+                               &ObserverSink::on_pcm};
+    observed.render_observer = &sink;
+    native::NativeResult result;
+    auto created = ayther::AytherSession::create(observed, result);
+    check(static_cast<bool>(created) && result.code == 0,
+          "NATIVE_QA_OBSERVERS_REJECTED");
+    auto &obs_session = **created;
+    for (int f = 1; f <= 4; ++f) {
+      const auto &view = obs_session.step();
+      check(view.native_result.code == 0, "NATIVE_QA_OBSERVER_STEP_FAILED");
+      obs_session.publish_render_observation(nullptr);
+    }
+    check(sink.facts > 0, "NATIVE_QA_AUDIO_FACTS_EMPTY");
+    check(sink.render_frames == 4, "NATIVE_QA_RENDER_FRAMES_MISMATCH");
+    (void)obs_session.native_close();
   }
   auto incompatible = session_config(configuration);
   incompatible.native_config.config.back() ^= 1;

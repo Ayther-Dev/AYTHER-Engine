@@ -273,15 +273,14 @@ AytherSession::create(const Config &cfg, engine::NativeResult &native_result) {
   }
   if (cfg.provider == EmulationProvider::tessera_native) {
     // Legacy options with no native counterpart. Device audio is native
-    // since TP-302.3 (the PCM resampled to the player's 44.1 kHz).
+    // since TP-302.3 (the PCM resampled to the player's 44.1 kHz); QA audio and
+    // render observers share the unified session path (spec 012 F0 / RNF-10).
     if (!cfg.patch_path.empty() || !cfg.core_options.empty() ||
-        !cfg.rom_path.empty() || cfg.audio_observer.on_fact ||
-        cfg.audio_observer.on_pcm || cfg.render_observer) {
+        !cfg.rom_path.empty()) {
       native_result.code = static_cast<std::int32_t>(
           engine::NativeStatus::unsupported_capability);
       return Error{ErrorCode::Unsupported,
-                   "Tessera: patch, core options, ROM path and legacy "
-                   "observers are unavailable"};
+                   "Tessera: patch, core options and ROM path are unavailable"};
     }
   }
   std::unique_ptr<AytherSession> session(new AytherSession());
