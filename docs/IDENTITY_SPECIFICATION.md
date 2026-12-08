@@ -30,6 +30,13 @@ the `[identity] contract` key of the generated vectors;
 `tests/unit/identity_contract_kat_test.cpp` pins all three. The number changes only
 when an identity function changes, which invalidates published packs.
 
+A pack declares the contract it was baked with in the manifest's `[identity]
+contract`. Pack validation rejects a newer contract
+(`pack.identity_contract_too_new`); a pack that declares an older contract, or
+none, loads without a warning, and its identities that changed simply stop
+matching. Packs baked before audio-event revision 3 (2026-10-17) declare no
+contract and carry FM signatures that no longer match; they must be baked again.
+
 Identities are functions of machine state, not of the emulator that produced
 it. Both emulation providers feed the same hashers through the same
 observation surface:

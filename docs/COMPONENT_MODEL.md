@@ -103,7 +103,9 @@ Invariants:
 - residual events require explicit initial-active state;
 - channel masks reject unknown high bits;
 - pitch, velocity, and volume are derived playback data, not identity;
-- replacement failure preserves original audio when safe;
+- replacement failure preserves original audio when safe (known exception: a
+  Sequence blocked by its conditions still silences its original notes; see
+  [Known defects](PROJECT_STATUS.md#known-defects));
 - sample frames, scalar samples, emulation frames, and stream positions are
   distinct units and must never be interchanged implicitly.
 

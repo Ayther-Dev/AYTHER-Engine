@@ -1,6 +1,6 @@
 # Glossary
 
-**Last reviewed:** 2026-11-19
+**Last reviewed:** 2026-12-07
 
 | Term | Meaning |
 |---|---|
@@ -37,6 +37,17 @@
 | `.ay` pack | ZIP-based container for metadata and optional replacement content; never a ROM container |
 | asset identity | Deterministic key derived from observed graphics, audio, or contextual state |
 | substitution | Resolution of an identity to optional replacement content |
+| audio event | One note or sample that the game starts on a sound-chip channel, observed from chip writes ([Component model](COMPONENT_MODEL.md#audio-events)) |
+| audio signature | Identity of an audio event, hashed from the chip, the channel, and the instrument and pitch registers; a DAC sample hashes its opening bytes. Loudness is excluded |
+| instrument identity | Identity of an instrument's settings alone, without note, channel, pan, or volume |
+| match rule | How a pack entry selects events: exact signature (default), `instrument`, or `instrument_pitch` |
+| Sequence | Group of audio events authored in AYTHER Lab and replaced by one HD recording; a pack stores it as an `[[event]]` with a trigger `signature`, `members`, and a `duration` |
+| anchoring | Decision that a Sequence starts at a given frame, made by the rules in `audio_seq_anchor.h` |
+| window | Frames during which an anchored Sequence silences its member notes and plays its HD recording |
+| voice router | Engine stage that rebuilds the YM2612 and PSG output per channel and passes, scales, silences, or resynthesizes each voice |
+| audio bus | Volume group of an audio replacement: Music, Effects (`sfx`), or Voices |
+| continuity | Per-event playback policy of an HD replacement: category, repeat and transition policies, gain, loop region, and bus ([Audio continuity pack format](AUDIO_CONTINUITY_FORMAT.md)) |
+| audio condition | RAM condition (`[[event.condition]]`) that allows an audio replacement only while it holds |
 | manifest schema | Versioned structure of `manifest.toml`; highest implemented value is `2` |
 | integrity index | `integrity.toml` digest metadata covered by a pack signature |
 | trust registry | Explicit set of public keys, scopes, validity windows, and revocations a host accepts for packs |

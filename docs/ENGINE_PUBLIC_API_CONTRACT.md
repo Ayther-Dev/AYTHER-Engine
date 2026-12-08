@@ -54,9 +54,9 @@ cannot construct or use it.
 
 - There is no fallback between providers. A native failure is returned as an
   error; the session never retries with libretro.
-- With `tessera_native`, `patch_path`, `core_options`, `rom_path`,
-  `audio_observer`, and `render_observer` are rejected at creation with
-  `unsupported_capability`.
+- With `tessera_native`, `patch_path`, `core_options`, and `rom_path` are
+  rejected at creation with `unsupported_capability`; `audio_observer` and
+  `render_observer` are accepted.
 - In a build without Tessera, every `NativeEmulation` operation returns
   `NativeStatus::unsupported_capability`, so creating a native session fails
   the same way. An installed package records the choice in the CMake variable
@@ -227,13 +227,15 @@ implemented.
   channels. The binding does not validate them; producers and the bridge must.
 
 The catalog schema and what is observed are in
-[Audio observation](AUDIO_OBSERVATION.md). Audio observers are unavailable with
-the native provider.
+[Audio observation](AUDIO_OBSERVATION.md). Audio observers are accepted with
+both providers.
 
 ### HD audio state and frozen production
 
 These `AytherSession` operations support QA capture and checkpoint restore of
-HD audio without advancing the emulated game:
+HD audio without advancing the emulated game. `unserialize()` and
+`rewind_step()` do not call them; see the restore order in
+[Audio observation](AUDIO_OBSERVATION.md#restore).
 
 | Operation | Contract |
 |---|---|
