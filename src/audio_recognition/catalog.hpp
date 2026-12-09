@@ -93,6 +93,11 @@ struct CatalogPiece {
   uint32_t alternative_count = 0;
 };
 
+struct CorrespondencePoint {
+  uint64_t score_tick = 0;
+  uint64_t hd_sample_pos = 0;
+};
+
 struct TempoVariant {
   std::string id;
   uint64_t ratio_q32 = (1ULL << 32);
@@ -110,9 +115,11 @@ struct CatalogSequence {
   int16_t volume_eighth_db = 0;
   bool fixed = true;
   bool independent = false;
+  bool has_tempo_correspondence = true;
   NoVariantPolicy no_variant = NoVariantPolicy::hd_unsynced;
   uint32_t condition_count = 0;
   uint32_t correspondence_count = 0;
+  std::vector<CorrespondencePoint> correspondence_points;
   uint32_t tempo_variant_count = 0;
   std::vector<TempoVariant> tempo_variants;
   LaneKind lane = LaneKind::main_music;

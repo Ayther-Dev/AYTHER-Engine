@@ -1,0 +1,352 @@
+#include "audio_recognition/late_entry.hpp"
+
+#include "audio_recognition/completeness.hpp"
+#include "audio_recognition/note_match.hpp"
+
+#include <ayther/ayther_core_ffi.h>
+
+#include <algorithm>
+
+namespace ayther::audio_recognition {
+
+namespace {
+
+uint64_t ticks_to_samples(const GameTick ticks, const uint32_t sample_rate,
+                          const uint32_t fps_num,
+                          const uint32_t fps_den) noexcept {
+  if (fps_num == 0 || fps_den == 0 || sample_rate == 0) {
+    return 0;
+  }
+  const uint64_t num = ticks * static_cast<uint64_t>(sample_rate) *
+                       static_cast<uint64_t>(fps_den);
+  const uint64_t den = static_cast<uint64_t>(fps_num);
+  return (num + den / 2) / den;
+}
+
+} // namespace
+
+uint64_t compute_hd_sample_pos(
+    const uint64_t entry_point_samples, const GameTick score_tick,
+    const uint32_t sample_rate, const uint32_t capture_fps_num,
+    const uint32_t capture_fps_den,
+    const std::vector<CorrespondencePoint> &correspondence_points,
+    const uint64_t loop_duration_samples) noexcept {
+  uint64_t pos = 0;
+  if (!correspondence_points.empty()) {
+    const CorrespondencePoint *best = nullptr;
+    for (const auto &pt : correspondence_points) {
+      if (pt.score_tick <= score_tick &&
+          (best == nullptr || pt.score_tick > best->score_tick)) {
+        best = &pt;
+      }
+    }
+    if (best != nullptr) {
+      pos = best->hd_sample_pos +
+            ticks_to_samples(score_tick - best->score_tick, sample_rate,
+                             capture_fps_num, capture_fps_den);
+    } else {
+      pos = entry_point_samples + ticks_to_samples(score_tick, sample_rate,
+                                                   capture_fps_num,
+                                                   capture_fps_den);
+    }
+  } else {
+    pos = entry_point_samples + ticks_to_samples(score_tick, sample_rate,
+                                                 capture_fps_num,
+                                                 capture_fps_den);
+  }
+  if (loop_duration_samples > 0 && pos >= entry_point_samples) {
+    const uint64_t rel = pos - entry_point_samples;
+    pos = entry_point_samples + (rel % loop_duration_samples);
+  }
+  return pos;
+}
+
+LateEntryRecognizer::LateEntryRecognizer(const Catalog &catalog,
+                                         const uint32_t session_fps_num,
+                                         const uint32_t session_fps_den,
+                                         const uint32_t sample_rate,
+                                         const GameTick tolerance_ticks)
+    : catalog_(catalog), session_fps_num_(session_fps_num),
+      session_fps_den_(session_fps_den), sample_rate_(sample_rate),
+      tolerance_ticks_(tolerance_ticks) {
+  build_targets();
+}
+
+void LateEntryRecognizer::build_targets() {
+  targets_.clear();
+  for (const auto &piece : catalog_.pieces()) {
+    // RF-6.5: never apply late entry to effects or voices.
+    if (piece.lane != LaneKind::main_music &&
+        piece.lane != LaneKind::secondary_music) {
+      continue;
+    }
+    const auto *sc = catalog_.find_score(piece.score_id);
+    if (sc == nullptr || sc->notes.empty()) {
+      continue;
+    }
+    TargetEntry t;
+    t.owner_id = piece.id;
+    t.is_piece = true;
+    t.lane = piece.lane;
+    t.score = sc;
+    for (const auto &seq : catalog_.sequences()) {
+      if (seq.piece_id == piece.id && !seq.independent) {
+        t.entry_point_samples = seq.entry_point_samples;
+        t.has_tempo_correspondence = seq.has_tempo_correspondence;
+        t.correspondence_points = seq.correspondence_points;
+        t.variants = seq.tempo_variants;
+        break;
+      }
+    }
+    // RF-6.3: sequences without tempo correspondence do not use late entry.
+    if (!t.has_tempo_correspondence) {
+      continue;
+    }
+    targets_.push_back(std::move(t));
+  }
+
+  for (const auto &seq : catalog_.sequences()) {
+    if (!seq.independent || seq.lane != LaneKind::main_music ||
+        !seq.has_tempo_correspondence) {
+      continue;
+    }
+    const auto *sc = catalog_.find_score(seq.score_id);
+    if (sc == nullptr || sc->notes.empty()) {
+      continue;
+    }
+    TargetEntry t;
+    t.owner_id = seq.id;
+    t.is_piece = false;
+    t.lane = LaneKind::main_music;
+    t.score = sc;
+    t.entry_point_samples = seq.entry_point_samples;
+    t.has_tempo_correspondence = seq.has_tempo_correspondence;
+    t.correspondence_points = seq.correspondence_points;
+    t.variants = seq.tempo_variants;
+    targets_.push_back(std::move(t));
+  }
+}
+
+void LateEntryRecognizer::reset() {
+  hypotheses_.clear();
+  first_search_tick_.reset();
+  staggered_variants_active_ = false;
+}
+
+GameTick LateEntryRecognizer::window_ticks() const noexcept {
+  if (session_fps_num_ == 0 || session_fps_den_ == 0) {
+    return 120;
+  }
+  return std::max<GameTick>(1, (2ULL * session_fps_num_) / session_fps_den_);
+}
+
+bool LateEntryRecognizer::is_different_session_fps(
+    const CatalogScore &sc) const noexcept {
+  return sc.capture_fps_num * session_fps_den_ !=
+         session_fps_num_ * sc.capture_fps_den;
+}
+
+void LateEntryRecognizer::advance_hypotheses(const GameTick frame_tick) {
+  const GameTick win = window_ticks();
+  for (auto it = hypotheses_.begin(); it != hypotheses_.end();) {
+    const auto *sc = targets_[it->target_idx].score;
+    uint64_t step_q32 = it->tempo_ratio_q32;
+    if (sc->capture_fps_num > 0 && sc->capture_fps_den > 0 &&
+        session_fps_num_ > 0 && session_fps_den_ > 0 &&
+        (sc->capture_fps_num * session_fps_den_ !=
+         session_fps_num_ * sc->capture_fps_den)) {
+      const uint64_t fps_q32 = q32_ratio(
+          static_cast<uint64_t>(sc->capture_fps_num) * session_fps_den_,
+          static_cast<uint64_t>(sc->capture_fps_den) * session_fps_num_);
+      step_q32 = (fps_q32 >> 16) * (it->tempo_ratio_q32 >> 16);
+    }
+    it->cursor_frac_q32 += step_q32;
+    it->cursor_tick += (it->cursor_frac_q32 >> 32);
+    it->cursor_frac_q32 &= (kQ32One - 1ULL);
+
+    // Prune stale hypotheses that haven't matched within the 2 s sliding
+    // window (RF-6.2).
+    if (frame_tick > it->last_matched_frame_tick + win) {
+      it = hypotheses_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+LateEntryResult LateEntryRecognizer::process_frame(
+    const uint32_t /*frame*/, const GameTick frame_tick,
+    const std::vector<NoteEvent> &events, const LaneKind target_lane,
+    const bool search_pieces, const bool search_independents,
+    const uint32_t excused_channels_mask) {
+  LateEntryResult res;
+  if (target_lane != LaneKind::main_music &&
+      target_lane != LaneKind::secondary_music) {
+    return res;
+  }
+
+  if (!first_search_tick_.has_value()) {
+    first_search_tick_ = frame_tick;
+  }
+  const GameTick win = window_ticks();
+  if (!staggered_variants_active_ && frame_tick - *first_search_tick_ >= win) {
+    staggered_variants_active_ = true;
+  }
+
+  // Filter out events on excused/occupied channels (RF-8.4).
+  std::vector<NoteEvent> filtered_events;
+  filtered_events.reserve(events.size());
+  for (const auto &ev : events) {
+    if ((excused_channels_mask & ayther_chan_bit(ev.chip, ev.channel)) == 0u) {
+      filtered_events.push_back(ev);
+    }
+  }
+
+  // 1. Update existing hypotheses with incoming events.
+  for (auto &h : hypotheses_) {
+    const auto &t = targets_[h.target_idx];
+    for (const auto &ev : filtered_events) {
+      for (size_t ni = 0; ni < t.score->notes.size(); ++ni) {
+        if (h.note_matched[ni]) {
+          continue;
+        }
+        const auto &sn = t.score->notes[ni];
+        const GameTick diff = sn.start_tick >= h.cursor_tick
+                                  ? sn.start_tick - h.cursor_tick
+                                  : h.cursor_tick - sn.start_tick;
+        if (diff > tolerance_ticks_) {
+          continue;
+        }
+        const auto m = match_note(sn, ev);
+        if (m.matched) {
+          h.note_matched[ni] = true;
+          h.fulfilled_weight += m.weight;
+          if (h.last_matched_frame_tick != frame_tick) {
+            ++h.distinct_instants;
+            h.last_matched_frame_tick = frame_tick;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // 2. Seed new hypotheses from unmatched events.
+  for (const auto &ev : filtered_events) {
+    for (size_t ti = 0; ti < targets_.size(); ++ti) {
+      const auto &t = targets_[ti];
+      if (t.lane != target_lane) {
+        continue;
+      }
+      if (t.is_piece && !search_pieces) {
+        continue;
+      }
+      if (!t.is_piece && !search_independents) {
+        continue;
+      }
+
+      const bool simultaneous_variants =
+          staggered_variants_active_ || is_different_session_fps(*t.score);
+
+      for (size_t ni = 0; ni < t.score->notes.size(); ++ni) {
+        const auto &sn = t.score->notes[ni];
+        const auto m = match_note(sn, ev);
+        if (!m.matched) {
+          continue;
+        }
+
+        auto try_seed = [&](std::optional<size_t> var_idx,
+                            const uint64_t ratio_q32) {
+          const bool exists = std::any_of(
+              hypotheses_.begin(), hypotheses_.end(), [&](const Hypothesis &h) {
+                if (h.target_idx != ti || h.variant_index != var_idx) {
+                  return false;
+                }
+                const GameTick d = h.cursor_tick >= sn.start_tick
+                                       ? h.cursor_tick - sn.start_tick
+                                       : sn.start_tick - h.cursor_tick;
+                return d <= tolerance_ticks_;
+              });
+          if (exists) {
+            return;
+          }
+          Hypothesis h;
+          h.target_idx = ti;
+          h.variant_index = var_idx;
+          h.tempo_ratio_q32 = ratio_q32;
+          h.cursor_tick = sn.start_tick;
+          h.seeded_frame_tick = frame_tick;
+          h.last_matched_frame_tick = frame_tick;
+          h.fulfilled_weight = m.weight;
+          h.distinct_instants = 1;
+          h.note_matched.assign(t.score->notes.size(), false);
+          h.note_matched[ni] = true;
+          hypotheses_.push_back(std::move(h));
+        };
+
+        try_seed(std::nullopt, kQ32One);
+        if (simultaneous_variants) {
+          for (size_t vi = 0; vi < t.variants.size(); ++vi) {
+            try_seed(vi, t.variants[vi].ratio_q32);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Check for a clear, unambiguous winner (RF-6.2: >= 2 instants and
+  // strictly ahead of any runner-up, never deciding while repeated bars remain
+  // ambiguous).
+  res.active_hypotheses = hypotheses_.size();
+  if (!hypotheses_.empty()) {
+    size_t best_idx = 0;
+    size_t second_idx = hypotheses_.size();
+    for (size_t i = 1; i < hypotheses_.size(); ++i) {
+      if (std::tie(hypotheses_[i].fulfilled_weight,
+                   hypotheses_[i].distinct_instants) >
+          std::tie(hypotheses_[best_idx].fulfilled_weight,
+                   hypotheses_[best_idx].distinct_instants)) {
+        second_idx = best_idx;
+        best_idx = i;
+      } else if (second_idx == hypotheses_.size() ||
+                 std::tie(hypotheses_[i].fulfilled_weight,
+                          hypotheses_[i].distinct_instants) >
+                     std::tie(hypotheses_[second_idx].fulfilled_weight,
+                              hypotheses_[second_idx].distinct_instants)) {
+        second_idx = i;
+      }
+    }
+
+    const auto &best = hypotheses_[best_idx];
+    const bool enough_evidence = best.distinct_instants >= 2;
+    const bool unambiguous =
+        (second_idx == hypotheses_.size()) ||
+        (best.distinct_instants >=
+         hypotheses_[second_idx].distinct_instants + 2) ||
+        (best.fulfilled_weight > hypotheses_[second_idx].fulfilled_weight &&
+         best.distinct_instants >= 3);
+
+    if (enough_evidence && unambiguous) {
+      const auto &t = targets_[best.target_idx];
+      res.decided = true;
+      res.owner_id = t.owner_id;
+      res.is_piece = t.is_piece;
+      res.lane = t.lane;
+      res.score_tick = best.cursor_tick;
+      res.tempo_ratio_q32 = best.tempo_ratio_q32;
+      res.variant_index = best.variant_index;
+      res.fade_ms = 5;
+      res.hd_sample_pos = compute_hd_sample_pos(
+          t.entry_point_samples, best.cursor_tick, sample_rate_,
+          t.score->capture_fps_num, t.score->capture_fps_den,
+          t.correspondence_points);
+      hypotheses_.clear();
+      return res;
+    }
+  }
+
+  advance_hypotheses(frame_tick);
+  return res;
+}
+
+} // namespace ayther::audio_recognition

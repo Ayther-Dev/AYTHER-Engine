@@ -3,6 +3,8 @@ add_library(audio_recognition STATIC
     catalog.cpp
     completeness.cpp
     lanes.cpp
+    late_entry.cpp
+    memory.cpp
     note_match.cpp
     opening.cpp
     tempo.cpp
