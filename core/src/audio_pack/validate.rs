@@ -76,6 +76,39 @@ fn validate_correspondence_points(
     Ok(())
 }
 
+fn validate_conditions(
+    owner_kind: &str,
+    owner_id: &str,
+    conditions: &[super::Condition],
+) -> Result<(), AudioPackError> {
+    for cond in conditions {
+        let expr = cond.expression.trim();
+        if expr.is_empty()
+            || expr.contains(">>>")
+            || expr.contains("<<<")
+            || expr.matches('(').count() != expr.matches(')').count()
+        {
+            return Err(AudioPackError::new(
+                "INVALID_CONDITION",
+                format!(
+                    "{owner_kind} '{owner_id}' has malformed condition '{}'",
+                    cond.expression
+                ),
+            ));
+        }
+        if cond.weight == 0 || cond.weight > 8 {
+            return Err(AudioPackError::new(
+                "INVALID_CONDITION_WEIGHT",
+                format!(
+                    "{owner_kind} '{owner_id}' condition '{}' has weight {} outside 1..=8",
+                    cond.expression, cond.weight
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validates RNF-3 limits and cross-references across `pack` (RF-2.1, RF-2.3, RF-2.5, RF-14.4).
 pub fn validate_pack(
     pack: &AudioPack,
@@ -166,6 +199,9 @@ pub fn validate_pack(
                 ),
             ));
         }
+        for alt in &piece.alternatives {
+            validate_conditions("piece", &piece.id, &alt.conditions)?;
+        }
     }
 
     // 3. Unreplaced scores: score presence.
@@ -198,6 +234,7 @@ pub fn validate_pack(
             MAX_CONDITIONS_PER_SEQUENCE,
             "conditions_per_sequence",
         )?;
+        validate_conditions("sequence", &seq.id, &seq.conditions)?;
         check_limit(
             seq.correspondence_points.len(),
             MAX_CORRESPONDENCE_POINTS,

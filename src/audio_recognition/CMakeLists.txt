@@ -2,6 +2,7 @@ add_library(audio_recognition STATIC
     candidate_filter.cpp
     catalog.cpp
     completeness.cpp
+    conditions.cpp
     lanes.cpp
     late_entry.cpp
     memory.cpp
