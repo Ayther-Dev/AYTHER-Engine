@@ -5,6 +5,8 @@ add_library(audio_recognition STATIC
     lanes.cpp
     note_match.cpp
     opening.cpp
+    tempo.cpp
+    tracker.cpp
 )
 
 target_include_directories(audio_recognition PUBLIC

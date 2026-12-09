@@ -93,6 +93,12 @@ struct CatalogPiece {
   uint32_t alternative_count = 0;
 };
 
+struct TempoVariant {
+  std::string id;
+  uint64_t ratio_q32 = (1ULL << 32);
+  std::string hd_asset_path;
+};
+
 struct CatalogSequence {
   std::string id;
   std::string piece_id;
@@ -108,6 +114,7 @@ struct CatalogSequence {
   uint32_t condition_count = 0;
   uint32_t correspondence_count = 0;
   uint32_t tempo_variant_count = 0;
+  std::vector<TempoVariant> tempo_variants;
   LaneKind lane = LaneKind::main_music;
   uint8_t priority = 0;
   uint8_t max_copies = 32;
