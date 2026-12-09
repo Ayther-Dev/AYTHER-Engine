@@ -759,7 +759,7 @@ struct AytherSpriteOccurrence {
   int16_t screen_x;       ///< top-left X in screen pixels
   int16_t screen_y;       ///< top-left Y in screen pixels
   uint8_t link; ///< next-slot link, or parsed-list chain position (see above)
-  uint8_t palette; ///< VDP palette index 0–3
+  uint8_t palette;  ///< VDP palette index 0–3
   uint8_t priority; ///< VDP priority bit (0=low,1=high) — metasprite front/back
   uint8_t slot;     ///< SAT slot index 0–79 (Ayther hide-by-hash)
   uint8_t hflip;    ///< VDP h-flip (CU-AN-11: auto-mirror of the HD sheet)
@@ -1817,6 +1817,189 @@ int32_t ayther_game_profile_kind_of_id(const AytherGameProfile *p, uint64_t id);
 /// name's byte length (grow and retry if it exceeds cap-1), or 0.
 size_t ayther_game_profile_kind_name(const AytherGameProfile *p, size_t idx,
                                      char *buf, size_t cap);
+
+// ---------------------------------------------------------------------------
+// Audio Pack v2 (catalog.toml + scores.bin) — single catalog entry point
+// ---------------------------------------------------------------------------
+struct AytherAudioPack; // opaque — do not dereference
+
+struct AytherAudioPackPieceInfo {
+  char id[128];
+  char score_id[128];
+  uint8_t lane;
+  uint8_t priority;
+  uint8_t no_variant;
+  uint8_t _pad;
+  uint32_t crossfade_ms;
+  uint32_t part_count;
+  uint32_t alternative_count;
+};
+
+struct AytherAudioPackPartInfo {
+  uint32_t id;
+  uint8_t fixed;
+  uint8_t independent;
+  uint8_t _pad[2];
+  char name[128];
+};
+
+struct AytherAudioPackSequenceInfo {
+  char id[128];
+  char piece_id[128];
+  char score_id[128];
+  char hd_asset_path[256];
+  uint64_t entry_point_samples;
+  uint16_t fade_in_ms;
+  uint16_t fade_out_ms;
+  int16_t volume_eighth_db;
+  uint8_t fixed;
+  uint8_t independent;
+  uint8_t no_variant;
+  uint8_t _pad[3];
+  uint32_t condition_count;
+  uint32_t correspondence_count;
+  uint32_t tempo_variant_count;
+};
+
+struct AytherAudioPackScoreInfo {
+  char id[128];
+  uint32_t capture_fps_num;
+  uint32_t capture_fps_den;
+  uint32_t note_count;
+  uint32_t segment_count;
+  uint32_t traversal_count;
+  uint32_t loop_entry_segment_id;
+  uint32_t loop_start_segment_id;
+  uint32_t loop_end_segment_id;
+  uint8_t has_loop;
+  uint8_t _pad[3];
+};
+
+struct AytherAudioPackNoteInfo {
+  uint64_t signature;
+  uint64_t instrument;
+  uint64_t start_tick;
+  uint64_t end_tick;
+  uint32_t part_id;
+  int16_t intensity_eighth_db;
+  uint8_t chip;
+  uint8_t channel;
+  uint8_t channel_type;
+  uint8_t match_rule;
+  uint8_t pitch;
+  uint8_t variant_count;
+};
+
+struct AytherAudioPackNoteVariantInfo {
+  uint64_t signature;
+  uint64_t instrument;
+  uint8_t pitch;
+  uint8_t match_rule;
+  uint8_t _pad[6];
+};
+
+struct AytherAudioPackSegmentInfo {
+  uint32_t id;
+  uint32_t _pad;
+  uint64_t start_tick;
+  uint64_t end_tick;
+  char name[128];
+};
+
+AytherAudioPack *ayther_audio_pack_open(const char *catalog_toml,
+                                        bool has_legacy_audio_events,
+                                        const uint8_t *scores_bin,
+                                        size_t scores_len,
+                                        const char *locale_tag,
+                                        char *out_err_code, size_t err_code_cap,
+                                        char *out_err_msg, size_t err_msg_cap);
+void ayther_audio_pack_free(AytherAudioPack *pack);
+uint32_t ayther_audio_pack_warning_count(const AytherAudioPack *pack);
+size_t ayther_audio_pack_warning_at(const AytherAudioPack *pack, uint32_t idx,
+                                    char *out, size_t cap);
+uint8_t ayther_audio_pack_effects_limit(const AytherAudioPack *pack);
+size_t ayther_audio_pack_content_identity(const AytherAudioPack *pack,
+                                          char *out, size_t cap);
+size_t ayther_audio_pack_export_catalog_toml(const AytherAudioPack *pack,
+                                             char *out, size_t cap);
+uint32_t ayther_audio_pack_piece_count(const AytherAudioPack *pack);
+bool ayther_audio_pack_piece_at(const AytherAudioPack *pack, uint32_t idx,
+                                AytherAudioPackPieceInfo *out);
+bool ayther_audio_pack_piece_part_at(const AytherAudioPack *pack,
+                                     uint32_t piece_idx, uint32_t part_idx,
+                                     AytherAudioPackPartInfo *out);
+uint32_t ayther_audio_pack_sequence_count(const AytherAudioPack *pack);
+bool ayther_audio_pack_sequence_at(const AytherAudioPack *pack, uint32_t idx,
+                                   AytherAudioPackSequenceInfo *out);
+uint32_t ayther_audio_pack_score_count(const AytherAudioPack *pack);
+bool ayther_audio_pack_score_at(const AytherAudioPack *pack, uint32_t idx,
+                                AytherAudioPackScoreInfo *out);
+bool ayther_audio_pack_score_note_at(const AytherAudioPack *pack,
+                                     uint32_t score_idx, uint32_t note_idx,
+                                     AytherAudioPackNoteInfo *out);
+bool ayther_audio_pack_score_note_variant_at(
+    const AytherAudioPack *pack, uint32_t score_idx, uint32_t note_idx,
+    uint32_t variant_idx, AytherAudioPackNoteVariantInfo *out);
+bool ayther_audio_pack_score_segment_at(const AytherAudioPack *pack,
+                                        uint32_t score_idx, uint32_t seg_idx,
+                                        AytherAudioPackSegmentInfo *out);
+uint32_t ayther_audio_pack_score_traversal_at(
+    const AytherAudioPack *pack, uint32_t score_idx, uint32_t trav_idx,
+    uint32_t *out_trav_id, uint32_t *out_seg_ids, uint32_t cap);
+
+// ---------------------------------------------------------------------------
+// Note Stream v2 (M-2) — additive FFI alongside AytherAudioEvent
+// ---------------------------------------------------------------------------
+struct AytherAudioStreamDetectorV2; // opaque — do not dereference
+
+enum {
+  AYTHER_NOTE_V2_ON = 0,
+  AYTHER_NOTE_V2_CHANGE = 1,
+  AYTHER_NOTE_V2_OFF = 2,
+  AYTHER_NOTE_V2_TRUST_CHANGE = 3
+};
+
+struct AytherAudioNoteEventV2 {
+  uint64_t signature;
+  uint64_t instrument;
+  uint32_t frame;
+  uint32_t cycle;
+  uint8_t kind;
+  uint8_t chip;
+  uint8_t channel;
+  uint8_t pitch;
+  uint8_t initial_pitch;
+  uint8_t trusted;
+  int16_t intensity_eighth_db;
+  uint32_t _pad;
+};
+
+struct AytherChipSettingsSnapshot {
+  uint8_t fm_regs[512];
+  uint16_t psg_freq[4];
+  uint8_t psg_atten[4];
+  uint8_t dac_enabled;
+  uint8_t fm_trusted_mask;
+  uint8_t psg_trusted_mask;
+  uint8_t dac_trusted;
+};
+
+AytherAudioStreamDetectorV2 *ayther_audio_stream_v2_new(void);
+void ayther_audio_stream_v2_free(AytherAudioStreamDetectorV2 *d);
+void ayther_audio_stream_v2_reset(AytherAudioStreamDetectorV2 *d);
+void ayther_audio_stream_v2_set_pal(AytherAudioStreamDetectorV2 *d,
+                                    uint8_t pal);
+bool ayther_audio_stream_v2_seed_chip(AytherAudioStreamDetectorV2 *d,
+                                      const AytherChipSettingsSnapshot *snap);
+void ayther_audio_stream_v2_process_frame(AytherAudioStreamDetectorV2 *d,
+                                          uint32_t frame,
+                                          const AytherAudioWrite *writes,
+                                          uint32_t n);
+uint32_t ayther_audio_stream_v2_count(const AytherAudioStreamDetectorV2 *d);
+uint32_t ayther_audio_stream_v2_get(const AytherAudioStreamDetectorV2 *d,
+                                    AytherAudioNoteEventV2 *out_buf,
+                                    uint32_t cap);
+void ayther_audio_stream_v2_clear(AytherAudioStreamDetectorV2 *d);
 
 #ifdef __cplusplus
 } // extern "C"

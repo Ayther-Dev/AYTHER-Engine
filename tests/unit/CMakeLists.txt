@@ -14,6 +14,10 @@ foreach(_source IN ITEMS
         audio_fixture_smoke_test.cpp
         audio_golden_axe_rules_1_3_test.cpp
         audio_golden_axe_rules_4_6_test.cpp
+        audio_pack_ffi_test.cpp
+        audio_recognition_catalog_test.cpp
+        audio_stream_v2_ffi_test.cpp
+        audio_write_cycle_contract_test.cpp
         band_carry_test.cpp
         bg_capture_window_test.cpp
         capabilities_test.cpp
@@ -127,6 +131,23 @@ target_compile_definitions(ayther_audio_golden_axe_rules_1_3_test PRIVATE
 
 target_compile_definitions(ayther_audio_golden_axe_rules_4_6_test PRIVATE
     AYTHER_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
+
+add_dependencies(ayther_audio_pack_ffi_test
+    ayther_generate_rnf3_fixtures)
+target_compile_definitions(ayther_audio_pack_ffi_test PRIVATE
+    AYTHER_RNF3_FIXTURE_DIR="${AYTHER_RNF3_FIXTURE_DIR}")
+
+target_compile_definitions(ayther_audio_write_cycle_contract_test PRIVATE
+    AYTHER_TEST_CORE_PATH="$<TARGET_FILE:ayther_test_core>")
+add_dependencies(ayther_audio_write_cycle_contract_test ayther_test_core)
+
+target_link_libraries(ayther_audio_stream_v2_ffi_test PRIVATE
+    ayther_audio_fixture)
+
+add_dependencies(ayther_audio_recognition_catalog_test
+    ayther_generate_rnf3_fixtures)
+target_compile_definitions(ayther_audio_recognition_catalog_test PRIVATE
+    AYTHER_RNF3_FIXTURE_DIR="${AYTHER_RNF3_FIXTURE_DIR}")
 
 target_compile_definitions(ayther_music_pause_cycles_test PRIVATE
     AYTHER_RF18_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")

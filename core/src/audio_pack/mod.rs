@@ -1,13 +1,23 @@
 //! Audio pack v2 format types, binary score reader/writer, and catalog serializer.
 
+pub mod catalog;
 pub mod crc32c;
+pub mod ffi;
+pub mod l10n;
 pub mod rnf3_fixture;
 pub mod scores_bin;
 pub mod types;
+pub mod validate;
 pub mod writer;
 
+pub use catalog::{
+    CatalogParseOutcome, ENGINE_FINGERPRINT_CONTRACT, open_catalog_with_legacy_check,
+    parse_catalog_strict,
+};
+pub use l10n::{ALL_PACK_ERROR_CODES, PackLocale, localized_pack_message};
 pub use scores_bin::{read_scores_bin, write_scores_bin};
 pub use types::*;
+pub use validate::validate_pack;
 pub use writer::{
     SerializedAudioPack, read_audio_pack, read_catalog_toml, write_audio_pack, write_catalog_toml,
 };

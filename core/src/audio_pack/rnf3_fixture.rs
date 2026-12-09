@@ -122,11 +122,7 @@ pub fn build_rnf3_max_pack() -> AudioPack {
             } else {
                 Vec::new()
             },
-            tempo_variants: if i == 0 {
-                tempo_variants.clone()
-            } else {
-                Vec::new()
-            },
+            tempo_variants: tempo_variants.clone(),
         })
         .collect();
 

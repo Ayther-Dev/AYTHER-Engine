@@ -40,6 +40,7 @@ mod audio_catalog_tests;
 pub mod audio_event;
 pub mod audio_hasher;
 pub mod audio_pack;
+pub mod audio_stream_v2;
 pub mod background;
 pub mod cheat_code; // Player-facing Game Genie and PAR codes.
 pub mod conditions;
@@ -7877,6 +7878,160 @@ pub unsafe extern "C" fn ayther_tile_brightness_factor(
             std::slice::from_raw_parts(referencia, 32),
         )
         .unwrap_or(-1.0)
+    }
+}
+
+pub use audio_pack::ffi::{
+    AytherAudioPack, AytherAudioPackNoteInfo, AytherAudioPackNoteVariantInfo,
+    AytherAudioPackPartInfo, AytherAudioPackPieceInfo, AytherAudioPackScoreInfo,
+    AytherAudioPackSegmentInfo, AytherAudioPackSequenceInfo, ayther_audio_pack_content_identity,
+    ayther_audio_pack_effects_limit, ayther_audio_pack_export_catalog_toml, ayther_audio_pack_free,
+    ayther_audio_pack_open, ayther_audio_pack_piece_at, ayther_audio_pack_piece_count,
+    ayther_audio_pack_piece_part_at, ayther_audio_pack_score_at, ayther_audio_pack_score_count,
+    ayther_audio_pack_score_note_at, ayther_audio_pack_score_note_variant_at,
+    ayther_audio_pack_score_segment_at, ayther_audio_pack_score_traversal_at,
+    ayther_audio_pack_sequence_at, ayther_audio_pack_sequence_count, ayther_audio_pack_warning_at,
+    ayther_audio_pack_warning_count,
+};
+
+pub use audio_stream_v2::{AudioNoteEventV2, ChipSettingsSnapshot, NoteStreamDetectorV2};
+
+/// Creates a new v2 note stream detector (M-2).
+#[unsafe(no_mangle)]
+pub extern "C" fn ayther_audio_stream_v2_new() -> *mut NoteStreamDetectorV2 {
+    Box::into_raw(Box::new(NoteStreamDetectorV2::new()))
+}
+
+/// Frees a v2 note stream detector.
+///
+/// # Safety
+///
+/// `d` must be NULL or a live pointer returned by [`ayther_audio_stream_v2_new`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_free(d: *mut NoteStreamDetectorV2) {
+    if !d.is_null() {
+        // SAFETY: Pointer came from `Box::into_raw`.
+        drop(unsafe { Box::from_raw(d) });
+    }
+}
+
+/// Resets a v2 note stream detector.
+///
+/// # Safety
+///
+/// `d` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_reset(d: *mut NoteStreamDetectorV2) {
+    if !d.is_null() {
+        // SAFETY: Caller guarantees valid pointer.
+        unsafe { (*d).reset() };
+    }
+}
+
+/// Sets PAL (`1`) or NTSC (`0`) clock region on a v2 detector.
+///
+/// # Safety
+///
+/// `d` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_set_pal(d: *mut NoteStreamDetectorV2, pal: u8) {
+    if !d.is_null() {
+        // SAFETY: Caller guarantees valid pointer.
+        unsafe { (*d).set_pal(pal != 0) };
+    }
+}
+
+/// Seeds full chip settings (FM, PSG, DAC) on a v2 detector.
+///
+/// # Safety
+///
+/// `d` and `snap` must be valid when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_seed_chip(
+    d: *mut NoteStreamDetectorV2,
+    snap: *const ChipSettingsSnapshot,
+) -> bool {
+    if d.is_null() || snap.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    unsafe { (*d).seed_chip_settings(&*snap) };
+    true
+}
+
+/// Processes one frame of chip writes on a v2 detector.
+///
+/// # Safety
+///
+/// `d` must be valid; `writes` must be valid for `n` elements when `n > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_process_frame(
+    d: *mut NoteStreamDetectorV2,
+    frame: u32,
+    writes: *const audio_event::AudioWrite,
+    n: u32,
+) {
+    if d.is_null() {
+        return;
+    }
+    let slice = if n == 0 || writes.is_null() {
+        &[]
+    } else {
+        // SAFETY: Caller guarantees `writes` points to `n` valid elements.
+        unsafe { std::slice::from_raw_parts(writes, n as usize) }
+    };
+    // SAFETY: Caller guarantees valid detector pointer.
+    unsafe { (*d).process_frame(frame, slice) };
+}
+
+/// Returns the number of buffered v2 events.
+///
+/// # Safety
+///
+/// `d` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_count(d: *const NoteStreamDetectorV2) -> u32 {
+    if d.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees valid pointer.
+    unsafe { (*d).events().len() as u32 }
+}
+
+/// Copies up to `cap` v2 events into `out_buf` and returns the number written.
+///
+/// # Safety
+///
+/// `d` and `out_buf` must be valid for `cap` elements when `cap > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_get(
+    d: *const NoteStreamDetectorV2,
+    out_buf: *mut AudioNoteEventV2,
+    cap: u32,
+) -> u32 {
+    if d.is_null() || out_buf.is_null() || cap == 0 {
+        return 0;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let evs = unsafe { (*d).events() };
+    let n = evs.len().min(cap as usize);
+    // SAFETY: `out_buf` has capacity for at least `n` elements.
+    unsafe {
+        std::ptr::copy_nonoverlapping(evs.as_ptr(), out_buf, n);
+    }
+    n as u32
+}
+
+/// Clears buffered v2 events without resetting channel/trust state.
+///
+/// # Safety
+///
+/// `d` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_clear(d: *mut NoteStreamDetectorV2) {
+    if !d.is_null() {
+        // SAFETY: Caller guarantees valid pointer.
+        unsafe { (*d).clear_events() };
     }
 }
 
