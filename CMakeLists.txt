@@ -505,6 +505,10 @@ if(AYTHER_BUILD_ENGINE)
     add_subdirectory(
         "${PROJECT_SOURCE_DIR}/tools/ayther_core_probe"
         "${PROJECT_BINARY_DIR}/tools/ayther_core_probe")
+    add_subdirectory(
+        "${PROJECT_SOURCE_DIR}/tools/rnf2_baseline_bench"
+        "${PROJECT_BINARY_DIR}/tools/rnf2_baseline_bench"
+        EXCLUDE_FROM_ALL)
 endif()
 
 if(AYTHER_BUILD_TESTS)
