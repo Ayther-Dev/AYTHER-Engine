@@ -426,6 +426,9 @@ AudioContinuityCatalog parse_audio_continuity_toml(const std::string &text) {
       value.max_voices = policy.max_voices;
       value.exclusive_bus = policy.exclusive_bus;
       value.bus = bus;
+      if (const auto g = (*event)["gain"].value<double>()) {
+        value.gain_linear = static_cast<float>(*g);
+      }
       out.values.emplace(signature, std::move(value));
       continue;
     }

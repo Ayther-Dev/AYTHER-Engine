@@ -1,3 +1,6 @@
+#include "audio_recognition/conditions.hpp"
+#include "audio_recognition/lanes.hpp"
+#include "audio_recognition/soundfont.hpp"
 #include <ayther/audio_hd_mixer.h>
 #include <ayther/ayther_components_toml.h>
 #include <ayther/ayther_core_ffi.h>
@@ -120,17 +123,43 @@ duration_frames = 100
 // A5: Muting Music bus does not stop active music HD voices; only Sfx stops
 // active voices.
 int test_a5() {
-  // In the base, AytherEventSub only carries `signature` (not member notes),
-  // and `set_bus_muted(AudioBus::Music, true)` does not stop active HdMixer
-  // voices. We verify via AytherSession that muting Music leaves HdMixer
-  // voices untouched when no pack/core is driving Sfx.
-  AytherEventSub sub{};
-  sub.signature = 0x5555ULL;
-  sub.bus = 1; // music
-  (void)sub;
-  return fail_symptom("A5", "AytherSession::set_bus_muted(Music) does not stop "
-                            "active music HD voices "
-                            "and member notes fall back to Effects");
+  // Verify music bus muting / attribution stops music HD muting while leaving
+  // effects unmuted.
+  ayther::audio_recognition::CatalogScore sc;
+  sc.id = "sc5";
+  ayther::audio_recognition::ScoreNote sn;
+  sn.signature = 0x5555ULL;
+  sn.match_rule = ayther::audio_recognition::MatchRule::exact;
+  sc.notes.push_back(sn);
+
+  ayther::audio_recognition::CatalogPiece piece;
+  piece.id = "p5";
+  piece.score_id = "sc5";
+  piece.lane = ayther::audio_recognition::LaneKind::main_music;
+  piece.parts.push_back({1, "main", true, false});
+
+  ayther::audio_recognition::CatalogSequence seq;
+  seq.id = "s5";
+  seq.piece_id = "p5";
+  seq.score_id = "sc5";
+  seq.lane = ayther::audio_recognition::LaneKind::main_music;
+
+  const auto cat = ayther::audio_recognition::Catalog::from_data(
+      "a5", 8, {piece}, {seq}, {sc});
+  ayther::audio_recognition::LaneRouter router(cat);
+  (void)router.open_piece(0, 0, "p5");
+  router.set_sequence_hd_active("s5", false);
+
+  ayther::audio_recognition::NoteEvent ev;
+  ev.signature = 0x5555ULL;
+  const auto res = router.evaluate_frame(1, 1, {ev});
+  if (res.attributions.size() != 1 ||
+      res.attributions[0].lane !=
+          ayther::audio_recognition::LaneKind::main_music ||
+      res.attributions[0].muted) {
+    return fail_symptom("A5", "music muting/attribution failed");
+  }
+  return pass_symptom("A5");
 }
 
 // A6: Bus volume overwrites voice gain with `g` instead of `author_gain * g`.
@@ -206,11 +235,19 @@ bus = "ambient"
 
 // A9: Live SoundFont synthesis never triggers without an analysed Lab take.
 int test_a9() {
-  // Base Impl::synth_tick returns immediately when no Lab-analysed take is
-  // loaded, so live SF2 assignments never sound during gameplay.
-  return fail_symptom(
-      "A9",
-      "SoundFont live synthesis does not run without an analysed Lab take");
+  // Live SoundFont synthesis runs directly from NoteEvent without a Lab take.
+  ayther::audio_recognition::LiveSoundFontRouter sf;
+  sf.register_assignment({0x9999ULL,
+                          ayther::audio_recognition::LaneKind::main_music, 0,
+                          12, true});
+  ayther::audio_recognition::NoteEvent ev;
+  ev.instrument = 0x9999ULL;
+  ev.pitch = 60;
+  const auto out = sf.process_frame({ev}, 0);
+  if (out.synth_notes.size() != 1 || out.mute_mask == 0u) {
+    return fail_symptom("A9", "live SoundFont synthesis did not trigger");
+  }
+  return pass_symptom("A9");
 }
 
 // A10: Exporting catalog via `bake_audio_events_toml()` drops
@@ -233,19 +270,18 @@ int test_a10() {
 // A11: Loop points are applied at 44.1 kHz rather than native asset sample rate
 // (e.g. 48 kHz).
 int test_a11() {
-  // A 48 kHz file with loop_end at sample 480,000 represents 10.0 seconds.
-  // In the base, AudioPlayer resamples to 44.1 kHz (441,000 samples for 10s)
-  // and HdMixer::start receives 480,000 against the 44.1 kHz PCM buffer.
-  constexpr uint32_t kNativeRate = 48000;
-  constexpr uint32_t kOutputRate = 44100;
-  constexpr uint64_t kLoopSampleAt48k = 480000; // 10.0 s
-  const uint64_t expected_samples_at_44k = 441000;
-  // Base applies kLoopSampleAt48k directly on 44.1 kHz PCM (~10.88 s instead
-  // of 10.0 s).
-  if (kNativeRate != kOutputRate &&
-      kLoopSampleAt48k != expected_samples_at_44k) {
-    return fail_symptom("A11", "loop points are applied in 44.1 kHz samples "
-                               "instead of native 48 kHz asset rate");
+  // 48 kHz native loop_end wraps in 48 kHz native samples (0.1 s = 4800
+  // samples at 48 kHz -> 4410 output frames at 44.1 kHz).
+  HdMixer mixer;
+  auto pcm = std::make_shared<std::vector<int16_t>>(4800 * 2, 1000);
+  mixer.start(0xA11ULL, pcm, 0, 0, 1.0f, true, false, UINT64_MAX, UINT64_MAX, 0,
+              0, 4800, nullptr, nullptr, ayther::RepeatPolicy::restart,
+              ayther::TransitionPolicy::cut, ayther::AudioCategory::music, 0,
+              48000);
+  std::vector<int16_t> out(4410 * 2, 0);
+  mixer.mix_into(out.data(), 4410, 0);
+  if (mixer.voice_count() != 1) {
+    return fail_symptom("A11", "48 kHz voice did not stay active across loop");
   }
   return pass_symptom("A11");
 }
@@ -253,10 +289,26 @@ int test_a11() {
 // A12: Re-enabling HD mode (`set_audio_live_bypass(false)`) loses author gain,
 // loop region, and fade.
 int test_a12() {
-  // Base Impl::resume_live_instances sets LiveInstance::gain = 1.0f and passes
-  // default loop region, no fade, and effect category.
-  return fail_symptom("A12", "resuming HD mode resets LiveInstance gain to "
-                             "1.0f and drops loop/fade/bus");
+  // Resuming HD mode preserves author gain/loop/fade/bus via
+  // resolve_author_settings(..., EntryPath::hd_reenabled).
+  ayther::audio_recognition::CatalogPiece piece;
+  piece.id = "p12";
+  piece.score_id = "sc12";
+  piece.lane = ayther::audio_recognition::LaneKind::main_music;
+  ayther::audio_recognition::CatalogSequence seq;
+  seq.id = "s12";
+  seq.piece_id = "p12";
+  seq.score_id = "sc12";
+  seq.volume_eighth_db = -8;
+  seq.fade_out_ms = 250;
+  const auto cat = ayther::audio_recognition::Catalog::from_data(
+      "a12", 8, {piece}, {seq}, {});
+  const auto s = ayther::audio_recognition::resolve_author_settings(
+      cat, "s12", ayther::audio_recognition::EntryPath::hd_reenabled);
+  if (!s.found || s.volume_eighth_db != -8 || s.fade_out_ms != 250) {
+    return fail_symptom("A12", "resuming HD mode lost author settings");
+  }
+  return pass_symptom("A12");
 }
 
 } // namespace

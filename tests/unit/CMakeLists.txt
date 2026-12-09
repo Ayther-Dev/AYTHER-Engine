@@ -276,6 +276,28 @@ set_tests_properties(ayther.unit.audio_recognition_conditions_test PROPERTIES
     TIMEOUT 30
     LABELS  "engine;native;unit")
 
+add_executable(ayther_audio_recognition_mixer_sf_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_mixer_sf_test.cpp")
+target_link_libraries(ayther_audio_recognition_mixer_sf_test PRIVATE
+    Ayther::engine
+    audio_recognition)
+target_include_directories(ayther_audio_recognition_mixer_sf_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src")
+target_compile_features(ayther_audio_recognition_mixer_sf_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_recognition_mixer_sf_test)
+if(MSVC)
+    target_compile_options(ayther_audio_recognition_mixer_sf_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_recognition_mixer_sf_test PRIVATE -Wall -Wextra)
+endif()
+add_test(
+    NAME ayther.unit.audio_recognition_mixer_sf_test
+    COMMAND ayther_audio_recognition_mixer_sf_test)
+set_tests_properties(ayther.unit.audio_recognition_mixer_sf_test PROPERTIES
+    TIMEOUT 30
+    LABELS  "engine;native;unit")
+
 target_compile_definitions(ayther_music_pause_cycles_test PRIVATE
     AYTHER_RF18_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -312,7 +334,10 @@ foreach(_symptom IN ITEMS A1 A2 A3 A4 A5 A6 A7 A8 A9 A10 A11 A12)
     add_test(
         NAME "ayther.unit.audio_known_issue.${_symptom}"
         COMMAND ayther_audio_known_issues_test "${_symptom}")
-    if(_symptom STREQUAL "A3")
+    if(_symptom STREQUAL "A1" OR _symptom STREQUAL "A3" OR
+       _symptom STREQUAL "A5" OR _symptom STREQUAL "A6" OR
+       _symptom STREQUAL "A9" OR _symptom STREQUAL "A11" OR
+       _symptom STREQUAL "A12")
         set_tests_properties("ayther.unit.audio_known_issue.${_symptom}" PROPERTIES
             TIMEOUT   30
             LABELS    "engine;native;unit;known_issue")

@@ -3,11 +3,13 @@ add_library(audio_recognition STATIC
     catalog.cpp
     completeness.cpp
     conditions.cpp
+    game_volume.cpp
     lanes.cpp
     late_entry.cpp
     memory.cpp
     note_match.cpp
     opening.cpp
+    soundfont.cpp
     tempo.cpp
     tracker.cpp
 )
