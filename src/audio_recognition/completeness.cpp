@@ -1,0 +1,87 @@
+#include "audio_recognition/completeness.hpp"
+
+namespace ayther::audio_recognition {
+
+namespace {
+
+struct U128 {
+  uint64_t hi = 0;
+  uint64_t lo = 0;
+};
+
+U128 mul_u64(const uint64_t a, const uint64_t b) noexcept {
+  const uint64_t a_lo = a & 0xFFFFFFFFULL;
+  const uint64_t a_hi = a >> 32;
+  const uint64_t b_lo = b & 0xFFFFFFFFULL;
+  const uint64_t b_hi = b >> 32;
+
+  const uint64_t p00 = a_lo * b_lo;
+  const uint64_t p01 = a_lo * b_hi;
+  const uint64_t p10 = a_hi * b_lo;
+  const uint64_t p11 = a_hi * b_hi;
+
+  const uint64_t mid =
+      (p00 >> 32) + (p01 & 0xFFFFFFFFULL) + (p10 & 0xFFFFFFFFULL);
+  const uint64_t lo = (p00 & 0xFFFFFFFFULL) | (mid << 32);
+  const uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+  return U128{hi, lo};
+}
+
+int cmp_u128(const U128 &a, const U128 &b) noexcept {
+  if (a.hi != b.hi) {
+    return a.hi > b.hi ? 1 : -1;
+  }
+  if (a.lo != b.lo) {
+    return a.lo > b.lo ? 1 : -1;
+  }
+  return 0;
+}
+
+} // namespace
+
+int compare_completeness(const CandidateScore &a,
+                         const CandidateScore &b) noexcept {
+  if (a.total_weight == 0 && b.total_weight > 0) {
+    return -1;
+  }
+  if (b.total_weight == 0 && a.total_weight > 0) {
+    return 1;
+  }
+  if (a.total_weight > 0 && b.total_weight > 0) {
+    const U128 lhs = mul_u64(a.fulfilled_weight, b.total_weight);
+    const U128 rhs = mul_u64(b.fulfilled_weight, a.total_weight);
+    const int ratio_cmp = cmp_u128(lhs, rhs);
+    if (ratio_cmp != 0) {
+      return ratio_cmp;
+    }
+  }
+  if (a.fulfilled_weight != b.fulfilled_weight) {
+    return a.fulfilled_weight > b.fulfilled_weight ? 1 : -1;
+  }
+  if (a.in_resume_window != b.in_resume_window) {
+    return a.in_resume_window ? 1 : -1;
+  }
+  if (a.priority != b.priority) {
+    return a.priority > b.priority ? 1 : -1;
+  }
+  if (a.piece_id != b.piece_id) {
+    return a.piece_id < b.piece_id ? 1 : -1;
+  }
+  return 0;
+}
+
+bool has_minimum_evidence(const CandidateScore &c,
+                          const uint32_t opening_note_count) noexcept {
+  if (opening_note_count > 0 && opening_note_count < 4) {
+    return c.fulfilled_notes >= opening_note_count;
+  }
+  return c.fulfilled_notes >= 4 && c.distinct_instants >= 2;
+}
+
+bool has_required_margin(const CandidateScore &leader,
+                         const uint32_t opening_note_count) noexcept {
+  return leader.lead_instants >= 2 &&
+         has_minimum_evidence(leader, opening_note_count);
+}
+
+} // namespace ayther::audio_recognition

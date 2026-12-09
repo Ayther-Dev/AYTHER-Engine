@@ -1,0 +1,687 @@
+#include "audio_recognition/lanes.hpp"
+
+#include "audio_recognition/note_match.hpp"
+
+#include <ayther/ayther_core_ffi.h>
+
+#include <algorithm>
+#include <tuple>
+
+namespace ayther::audio_recognition {
+
+namespace {
+
+constexpr uint32_t kDefaultFadeOutMs = 100;
+constexpr uint32_t kRestartFadeMs = 60;
+
+bool same_decision_identity(const Decision &a, const Decision &b) noexcept {
+  return std::tie(a.kind, a.lane, a.piece_id, a.sequence_id, a.part_id,
+                  a.note_signature, a.chip, a.channel) ==
+         std::tie(b.kind, b.lane, b.piece_id, b.sequence_id, b.part_id,
+                  b.note_signature, b.chip, b.channel);
+}
+
+bool scores_overlap(const CatalogScore &part_score,
+                    const CatalogScore &indep_score,
+                    const GameTick tolerance_ticks) noexcept {
+  for (const auto &pn : part_score.notes) {
+    for (const auto &in : indep_score.notes) {
+      if (pn.chip != in.chip || pn.channel != in.channel) {
+        continue;
+      }
+      const GameTick diff = pn.start_tick >= in.start_tick
+                                ? pn.start_tick - in.start_tick
+                                : in.start_tick - pn.start_tick;
+      if (diff > tolerance_ticks) {
+        continue;
+      }
+      NoteEvent observed{};
+      observed.signature = in.signature;
+      observed.instrument = in.instrument;
+      observed.chip = in.chip;
+      observed.channel = in.channel;
+      observed.pitch = in.pitch;
+      observed.initial_pitch = in.pitch;
+      observed.tick = in.start_tick;
+      if (match_note(pn, observed).matched) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+std::vector<ActiveSequenceState> build_piece_parts(const Catalog &catalog,
+                                                   const CatalogPiece &piece,
+                                                   const uint32_t frame,
+                                                   const GameTick tick,
+                                                   uint32_t &next_instance_id) {
+  std::vector<ActiveSequenceState> parts;
+  for (const auto &seq : catalog.sequences()) {
+    if (seq.piece_id != piece.id || seq.independent) {
+      continue;
+    }
+    ActiveSequenceState st;
+    st.sequence_id = seq.id;
+    st.piece_id = piece.id;
+    st.lane = piece.lane;
+    st.started_frame = frame;
+    st.started_tick = tick;
+    st.priority = piece.priority;
+    st.max_copies = seq.max_copies;
+    st.hd_playing = !seq.hd_asset_path.empty() || !piece.parts.empty();
+    st.instance_id = next_instance_id++;
+    parts.push_back(std::move(st));
+  }
+  return parts;
+}
+
+size_t find_oldest_lowest_priority(
+    const std::vector<ActiveSequenceState> &items) noexcept {
+  size_t best = 0;
+  for (size_t i = 1; i < items.size(); ++i) {
+    if (items[i].priority < items[best].priority) {
+      best = i;
+    } else if (items[i].priority == items[best].priority &&
+               std::tie(items[i].started_frame, items[i].instance_id) <
+                   std::tie(items[best].started_frame,
+                            items[best].instance_id)) {
+      best = i;
+    }
+  }
+  return best;
+}
+
+} // namespace
+
+std::vector<Decision>
+arbitrate_frame_decisions(std::vector<Decision> decisions) {
+  std::vector<Decision> unique;
+  unique.reserve(decisions.size());
+  for (auto &d : decisions) {
+    const bool duplicate = std::any_of(
+        unique.begin(), unique.end(), [&](const Decision &existing) {
+          return same_decision_identity(existing, d);
+        });
+    if (!duplicate) {
+      unique.push_back(std::move(d));
+    }
+  }
+  std::stable_sort(unique.begin(), unique.end(),
+                   [](const Decision &a, const Decision &b) {
+                     return static_cast<uint8_t>(decision_tier(a.kind)) <
+                            static_cast<uint8_t>(decision_tier(b.kind));
+                   });
+  return unique;
+}
+
+LaneRouter::LaneRouter(const Catalog &catalog, const GameTick tolerance_ticks)
+    : catalog_(catalog), tolerance_ticks_(tolerance_ticks) {}
+
+void LaneRouter::reset() {
+  main_piece_.reset();
+  outgoing_main_crossfade_.reset();
+  secondary_piece_.reset();
+  independents_.clear();
+  effects_.clear();
+  voice_.reset();
+  next_instance_id_ = 1;
+}
+
+std::vector<Decision> LaneRouter::open_piece(const uint32_t frame,
+                                             const GameTick tick,
+                                             const std::string &piece_id,
+                                             const bool crossfade,
+                                             const uint32_t crossfade_ms) {
+  std::vector<Decision> out;
+  const auto *piece = catalog_.find_piece(piece_id);
+  if (piece == nullptr) {
+    return out;
+  }
+
+  ActivePieceState next_state;
+  next_state.piece_id = piece->id;
+  next_state.tracked = true;
+  next_state.started_frame = frame;
+  next_state.started_tick = tick;
+  next_state.active_parts =
+      build_piece_parts(catalog_, *piece, frame, tick, next_instance_id_);
+
+  if (piece->lane == LaneKind::secondary_music) {
+    if (secondary_piece_.has_value()) {
+      Decision close_prev;
+      close_prev.frame = frame;
+      close_prev.tick = tick;
+      close_prev.lane = LaneKind::secondary_music;
+      close_prev.piece_id = secondary_piece_->piece_id;
+      close_prev.kind = DecisionKind::close_interruption;
+      close_prev.reason = DecisionReason::lane_replacement;
+      out.push_back(std::move(close_prev));
+    }
+    secondary_piece_ = std::move(next_state);
+    Decision opened;
+    opened.frame = frame;
+    opened.tick = tick;
+    opened.lane = LaneKind::secondary_music;
+    opened.piece_id = piece->id;
+    opened.kind = DecisionKind::open_piece;
+    opened.reason = DecisionReason::opening_matched;
+    out.push_back(std::move(opened));
+    return arbitrate_frame_decisions(std::move(out));
+  }
+
+  // main_music lane (M-11, RF-1.2, RF-1.3).
+  if (main_piece_.has_value()) {
+    const bool is_restart = (main_piece_->piece_id == piece->id);
+    if (!is_restart && crossfade) {
+      outgoing_main_crossfade_ = std::move(*main_piece_);
+      outgoing_main_crossfade_->tracked = false;
+      outgoing_main_crossfade_->fading_out = true;
+      for (auto &part : outgoing_main_crossfade_->active_parts) {
+        part.fading_out = true;
+        part.fade_ms = crossfade_ms > 0 ? crossfade_ms : piece->crossfade_ms;
+      }
+      Decision xf;
+      xf.frame = frame;
+      xf.tick = tick;
+      xf.lane = LaneKind::main_music;
+      xf.piece_id = outgoing_main_crossfade_->piece_id;
+      xf.kind = DecisionKind::start_crossfade;
+      xf.reason = DecisionReason::lane_replacement;
+      xf.fade_ms = crossfade_ms > 0 ? crossfade_ms : piece->crossfade_ms;
+      out.push_back(std::move(xf));
+    }
+    Decision d;
+    d.frame = frame;
+    d.tick = tick;
+    d.lane = LaneKind::main_music;
+    d.piece_id = piece->id;
+    d.kind =
+        is_restart ? DecisionKind::restart_piece : DecisionKind::replace_piece;
+    d.reason = is_restart ? DecisionReason::self_restart
+                          : DecisionReason::lane_replacement;
+    out.push_back(std::move(d));
+  } else {
+    Decision d;
+    d.frame = frame;
+    d.tick = tick;
+    d.lane = LaneKind::main_music;
+    d.piece_id = piece->id;
+    d.kind = DecisionKind::open_piece;
+    d.reason = DecisionReason::opening_matched;
+    out.push_back(std::move(d));
+  }
+
+  main_piece_ = std::move(next_state);
+
+  // Close any active independent sequence covered by the new piece's parts
+  // (RF-1.9).
+  for (auto it = independents_.begin(); it != independents_.end();) {
+    const auto *seq = catalog_.find_sequence(it->sequence_id);
+    if (seq != nullptr && active_main_part_covers(*seq)) {
+      Decision close_indep;
+      close_indep.frame = frame;
+      close_indep.tick = tick;
+      close_indep.lane = LaneKind::main_music;
+      close_indep.sequence_id = it->sequence_id;
+      close_indep.kind = DecisionKind::close_independent;
+      close_indep.reason = DecisionReason::independent_covered_by_part;
+      close_indep.fade_ms = kDefaultFadeOutMs;
+      out.push_back(std::move(close_indep));
+      it = independents_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  return arbitrate_frame_decisions(std::move(out));
+}
+
+void LaneRouter::finish_main_crossfade() { outgoing_main_crossfade_.reset(); }
+
+void LaneRouter::close_piece(const LaneKind lane, const std::string &piece_id) {
+  if (lane == LaneKind::main_music && main_piece_.has_value() &&
+      main_piece_->piece_id == piece_id) {
+    main_piece_.reset();
+  } else if (lane == LaneKind::secondary_music &&
+             secondary_piece_.has_value() &&
+             secondary_piece_->piece_id == piece_id) {
+    secondary_piece_.reset();
+  }
+}
+
+std::vector<Decision>
+LaneRouter::open_independent(const uint32_t frame, const GameTick tick,
+                             const std::string &sequence_id) {
+  std::vector<Decision> out;
+  const auto *seq = catalog_.find_sequence(sequence_id);
+  if (seq == nullptr || !seq->independent ||
+      seq->lane != LaneKind::main_music) {
+    return out;
+  }
+
+  if (active_main_part_covers(*seq)) {
+    Decision d;
+    d.frame = frame;
+    d.tick = tick;
+    d.lane = LaneKind::main_music;
+    d.sequence_id = seq->id;
+    d.kind = DecisionKind::close_independent;
+    d.reason = DecisionReason::independent_covered_by_part;
+    d.fade_ms = kDefaultFadeOutMs;
+    out.push_back(std::move(d));
+    return out;
+  }
+
+  for (const auto &existing : independents_) {
+    if (existing.sequence_id == seq->id) {
+      return out;
+    }
+  }
+
+  ActiveSequenceState st;
+  st.sequence_id = seq->id;
+  st.lane = LaneKind::main_music;
+  st.started_frame = frame;
+  st.started_tick = tick;
+  st.hd_playing = true;
+  st.instance_id = next_instance_id_++;
+  independents_.push_back(std::move(st));
+
+  Decision d;
+  d.frame = frame;
+  d.tick = tick;
+  d.lane = LaneKind::main_music;
+  d.sequence_id = seq->id;
+  d.kind = DecisionKind::open_independent;
+  d.reason = DecisionReason::independent_coexists;
+  out.push_back(std::move(d));
+  return out;
+}
+
+std::vector<Decision> LaneRouter::open_effect(const uint32_t frame,
+                                              const GameTick tick,
+                                              const std::string &sequence_id) {
+  std::vector<Decision> out;
+  const auto *seq = catalog_.find_sequence(sequence_id);
+  if (seq == nullptr || seq->lane != LaneKind::effects) {
+    return out;
+  }
+
+  const uint8_t lane_limit =
+      std::clamp<uint8_t>(catalog_.effects_limit(), 1, 32);
+  const uint8_t max_copies =
+      std::clamp<uint8_t>(seq->max_copies, 1, lane_limit);
+
+  // Check per-sequence simultaneous copy limit first (RF-1.5).
+  size_t copy_count = 0;
+  size_t oldest_copy_idx = effects_.size();
+  for (size_t i = 0; i < effects_.size(); ++i) {
+    if (effects_[i].sequence_id == seq->id) {
+      ++copy_count;
+      if (oldest_copy_idx == effects_.size() ||
+          std::tie(effects_[i].started_frame, effects_[i].instance_id) <
+              std::tie(effects_[oldest_copy_idx].started_frame,
+                       effects_[oldest_copy_idx].instance_id)) {
+        oldest_copy_idx = i;
+      }
+    }
+  }
+
+  if (copy_count >= max_copies && oldest_copy_idx < effects_.size()) {
+    Decision cut;
+    cut.frame = frame;
+    cut.tick = tick;
+    cut.lane = LaneKind::effects;
+    cut.sequence_id = effects_[oldest_copy_idx].sequence_id;
+    cut.kind = DecisionKind::cut_effect_copy;
+    cut.reason = DecisionReason::effects_limit_reached;
+    cut.fade_ms = kRestartFadeMs;
+    out.push_back(std::move(cut));
+    effects_.erase(effects_.begin() +
+                   static_cast<std::ptrdiff_t>(oldest_copy_idx));
+  } else if (effects_.size() >= lane_limit) {
+    const size_t victim = find_oldest_lowest_priority(effects_);
+    if (seq->priority < effects_[victim].priority) {
+      Decision drop;
+      drop.frame = frame;
+      drop.tick = tick;
+      drop.lane = LaneKind::effects;
+      drop.sequence_id = seq->id;
+      drop.kind = DecisionKind::drop_effect;
+      drop.reason = DecisionReason::lower_priority_rejected;
+      out.push_back(std::move(drop));
+      return out;
+    }
+    Decision cut;
+    cut.frame = frame;
+    cut.tick = tick;
+    cut.lane = LaneKind::effects;
+    cut.sequence_id = effects_[victim].sequence_id;
+    cut.kind = DecisionKind::cut_effect_copy;
+    cut.reason = DecisionReason::effects_limit_reached;
+    cut.fade_ms = kRestartFadeMs;
+    out.push_back(std::move(cut));
+    effects_.erase(effects_.begin() + static_cast<std::ptrdiff_t>(victim));
+  }
+
+  ActiveSequenceState st;
+  st.sequence_id = seq->id;
+  st.piece_id = seq->piece_id;
+  st.lane = LaneKind::effects;
+  st.started_frame = frame;
+  st.started_tick = tick;
+  st.priority = seq->priority;
+  st.max_copies = max_copies;
+  st.hd_playing = true;
+  st.instance_id = next_instance_id_++;
+  effects_.push_back(std::move(st));
+
+  Decision opened;
+  opened.frame = frame;
+  opened.tick = tick;
+  opened.lane = LaneKind::effects;
+  opened.sequence_id = seq->id;
+  opened.kind = DecisionKind::open_effect;
+  opened.reason = DecisionReason::opening_matched;
+  out.push_back(std::move(opened));
+  return arbitrate_frame_decisions(std::move(out));
+}
+
+void LaneRouter::finish_effect(const uint32_t instance_id) {
+  effects_.erase(std::remove_if(effects_.begin(), effects_.end(),
+                                [instance_id](const ActiveSequenceState &s) {
+                                  return s.instance_id == instance_id;
+                                }),
+                 effects_.end());
+}
+
+std::vector<Decision> LaneRouter::open_voice(const uint32_t frame,
+                                             const GameTick tick,
+                                             const std::string &sequence_id) {
+  std::vector<Decision> out;
+  const auto *seq = catalog_.find_sequence(sequence_id);
+  if (seq == nullptr || seq->lane != LaneKind::voices) {
+    return out;
+  }
+
+  if (voice_.has_value()) {
+    if (seq->priority < voice_->priority) {
+      Decision reject;
+      reject.frame = frame;
+      reject.tick = tick;
+      reject.lane = LaneKind::voices;
+      reject.sequence_id = seq->id;
+      reject.kind = DecisionKind::reject_voice_lower_priority;
+      reject.reason = DecisionReason::lower_priority_rejected;
+      out.push_back(std::move(reject));
+      return out;
+    }
+    Decision repl;
+    repl.frame = frame;
+    repl.tick = tick;
+    repl.lane = LaneKind::voices;
+    repl.sequence_id = seq->id;
+    repl.kind = DecisionKind::replace_voice;
+    repl.reason = DecisionReason::higher_or_equal_priority;
+    repl.fade_ms = kRestartFadeMs;
+    out.push_back(std::move(repl));
+  } else {
+    Decision opened;
+    opened.frame = frame;
+    opened.tick = tick;
+    opened.lane = LaneKind::voices;
+    opened.sequence_id = seq->id;
+    opened.kind = DecisionKind::open_voice;
+    opened.reason = DecisionReason::opening_matched;
+    out.push_back(std::move(opened));
+  }
+
+  ActiveSequenceState st;
+  st.sequence_id = seq->id;
+  st.piece_id = seq->piece_id;
+  st.lane = LaneKind::voices;
+  st.started_frame = frame;
+  st.started_tick = tick;
+  st.priority = seq->priority;
+  st.max_copies = 1;
+  st.hd_playing = true;
+  st.instance_id = next_instance_id_++;
+  voice_ = std::move(st);
+
+  return arbitrate_frame_decisions(std::move(out));
+}
+
+void LaneRouter::finish_voice() { voice_.reset(); }
+
+void LaneRouter::set_sequence_hd_active(const std::string &sequence_id,
+                                        const bool hd_playing) {
+  auto update = [&](std::vector<ActiveSequenceState> &list) {
+    for (auto &s : list) {
+      if (s.sequence_id == sequence_id) {
+        s.hd_playing = hd_playing;
+      }
+    }
+  };
+  if (main_piece_.has_value()) {
+    update(main_piece_->active_parts);
+  }
+  if (secondary_piece_.has_value()) {
+    update(secondary_piece_->active_parts);
+  }
+  update(independents_);
+  update(effects_);
+  if (voice_.has_value() && voice_->sequence_id == sequence_id) {
+    voice_->hd_playing = hd_playing;
+  }
+}
+
+bool LaneRouter::active_main_part_covers(
+    const CatalogSequence &indep_seq) const {
+  if (!main_piece_.has_value()) {
+    return false;
+  }
+  const auto *indep_score = catalog_.find_score(indep_seq.score_id);
+  if (indep_score == nullptr) {
+    return false;
+  }
+  for (const auto &part_state : main_piece_->active_parts) {
+    const auto *part_seq = catalog_.find_sequence(part_state.sequence_id);
+    if (part_seq == nullptr) {
+      continue;
+    }
+    const auto *part_score = catalog_.find_score(part_seq->score_id);
+    if (part_score != nullptr &&
+        scores_overlap(*part_score, *indep_score, tolerance_ticks_)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool LaneRouter::score_matches_note(const std::string &score_id,
+                                    const NoteEvent &observed) const {
+  const auto *score = catalog_.find_score(score_id);
+  if (score == nullptr) {
+    return false;
+  }
+  for (const auto &expected : score->notes) {
+    if (match_note(expected, observed).matched) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool LaneRouter::sequence_mutes_note(const ActiveSequenceState &seq_state,
+                                     const NoteEvent &observed) const {
+  if (!seq_state.hd_playing && !seq_state.fading_out) {
+    return false;
+  }
+  const auto *seq = catalog_.find_sequence(seq_state.sequence_id);
+  if (seq == nullptr) {
+    return false;
+  }
+  return score_matches_note(seq->score_id, observed);
+}
+
+std::optional<std::pair<LaneKind, std::string>>
+LaneRouter::attribute_to_active(const NoteEvent &observed) const {
+  auto check_piece = [&](const std::optional<ActivePieceState> &p)
+      -> std::optional<std::pair<LaneKind, std::string>> {
+    if (!p.has_value() || !p->tracked) {
+      return std::nullopt;
+    }
+    const auto *piece = catalog_.find_piece(p->piece_id);
+    if (piece != nullptr && score_matches_note(piece->score_id, observed)) {
+      return std::make_pair(piece->lane, piece->id);
+    }
+    for (const auto &part : p->active_parts) {
+      const auto *seq = catalog_.find_sequence(part.sequence_id);
+      if (seq != nullptr && score_matches_note(seq->score_id, observed)) {
+        return std::make_pair(part.lane, p->piece_id);
+      }
+    }
+    return std::nullopt;
+  };
+
+  if (auto r = check_piece(main_piece_)) {
+    return r;
+  }
+  if (auto r = check_piece(secondary_piece_)) {
+    return r;
+  }
+  for (const auto &indep : independents_) {
+    const auto *seq = catalog_.find_sequence(indep.sequence_id);
+    if (seq != nullptr && score_matches_note(seq->score_id, observed)) {
+      return std::make_pair(LaneKind::main_music, indep.sequence_id);
+    }
+  }
+  for (const auto &eff : effects_) {
+    const auto *seq = catalog_.find_sequence(eff.sequence_id);
+    if (seq != nullptr && score_matches_note(seq->score_id, observed)) {
+      return std::make_pair(LaneKind::effects, eff.sequence_id);
+    }
+  }
+  if (voice_.has_value()) {
+    const auto *seq = catalog_.find_sequence(voice_->sequence_id);
+    if (seq != nullptr && score_matches_note(seq->score_id, observed)) {
+      return std::make_pair(LaneKind::voices, voice_->sequence_id);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<LaneKind>
+LaneRouter::unique_catalog_lane(const NoteEvent &observed) const {
+  std::optional<LaneKind> found;
+  for (const auto &piece : catalog_.pieces()) {
+    if (!score_matches_note(piece.score_id, observed)) {
+      continue;
+    }
+    if (!found.has_value()) {
+      found = piece.lane;
+    } else if (*found != piece.lane) {
+      return std::nullopt;
+    }
+  }
+  for (const auto &seq : catalog_.sequences()) {
+    if (!score_matches_note(seq.score_id, observed)) {
+      continue;
+    }
+    if (!found.has_value()) {
+      found = seq.lane;
+    } else if (*found != seq.lane) {
+      return std::nullopt;
+    }
+  }
+  return found;
+}
+
+FrameDecisions LaneRouter::evaluate_frame(
+    const uint32_t frame, const GameTick tick,
+    const std::vector<NoteEvent> &events, std::vector<Decision> frame_decisions,
+    const std::string &leading_candidate_piece_id,
+    const std::optional<LaneKind> leading_candidate_lane) const {
+  FrameDecisions result;
+  result.frame = frame;
+  result.tick = tick;
+  result.decisions = arbitrate_frame_decisions(std::move(frame_decisions));
+  result.attributions.reserve(events.size());
+
+  const CatalogPiece *incoming_main_piece =
+      main_piece_.has_value() ? catalog_.find_piece(main_piece_->piece_id)
+                              : nullptr;
+  const CatalogPiece *outgoing_main_piece =
+      outgoing_main_crossfade_.has_value()
+          ? catalog_.find_piece(outgoing_main_crossfade_->piece_id)
+          : nullptr;
+
+  for (const auto &ev : events) {
+    NoteAttribution attr;
+    attr.chip = ev.chip;
+    attr.channel = ev.channel;
+    attr.signature = ev.signature;
+
+    // 1. Attribution (RF-9.4, RF-9.5).
+    if (auto active_owner = attribute_to_active(ev)) {
+      attr.lane = active_owner->first;
+      attr.owner_piece_id = active_owner->second;
+    } else if (leading_candidate_lane.has_value()) {
+      attr.lane = *leading_candidate_lane;
+      attr.owner_piece_id = leading_candidate_piece_id;
+    } else if (auto unique_lane = unique_catalog_lane(ev)) {
+      attr.lane = *unique_lane;
+    } else {
+      attr.lane = LaneKind::effects;
+    }
+
+    // 2. Per-note muting (RF-1.7, RF-1.3).
+    bool muted = false;
+    auto check_list = [&](const std::vector<ActiveSequenceState> &list) {
+      for (const auto &s : list) {
+        if (sequence_mutes_note(s, ev)) {
+          muted = true;
+          return;
+        }
+      }
+    };
+
+    if (main_piece_.has_value()) {
+      check_list(main_piece_->active_parts);
+    }
+    if (!muted && secondary_piece_.has_value()) {
+      check_list(secondary_piece_->active_parts);
+    }
+    if (!muted) {
+      check_list(independents_);
+    }
+    if (!muted) {
+      check_list(effects_);
+    }
+    if (!muted && voice_.has_value() && sequence_mutes_note(*voice_, ev)) {
+      muted = true;
+    }
+    // Outgoing crossfade mutes notes matching outgoing piece and NOT incoming
+    // piece (RF-1.3).
+    if (!muted && outgoing_main_piece != nullptr &&
+        score_matches_note(outgoing_main_piece->score_id, ev)) {
+      const bool matches_incoming =
+          incoming_main_piece != nullptr &&
+          score_matches_note(incoming_main_piece->score_id, ev);
+      if (!matches_incoming) {
+        muted = true;
+      }
+    }
+
+    attr.muted = muted;
+    if (muted) {
+      result.mute_mask |= ayther_chan_bit(ev.chip, ev.channel);
+    }
+    result.attributions.push_back(std::move(attr));
+  }
+
+  return result;
+}
+
+} // namespace ayther::audio_recognition

@@ -71,6 +71,13 @@ Catalog Catalog::from_ffi(const AytherAudioPack *pack) {
     s.condition_count = info.condition_count;
     s.correspondence_count = info.correspondence_count;
     s.tempo_variant_count = info.tempo_variant_count;
+    if (!s.piece_id.empty()) {
+      if (const auto *piece = cat.find_piece(s.piece_id)) {
+        s.lane = piece->lane;
+        s.priority = piece->priority;
+      }
+    }
+    s.max_copies = cat.effects_limit_;
     cat.sequence_index_[s.id] = cat.sequences_.size();
     cat.sequences_.push_back(std::move(s));
   }
@@ -161,6 +168,33 @@ Catalog Catalog::from_ffi(const AytherAudioPack *pack) {
     cat.scores_.push_back(std::move(sc));
   }
 
+  return cat;
+}
+
+Catalog Catalog::from_data(std::string content_identity,
+                           const uint8_t effects_limit,
+                           std::vector<CatalogPiece> pieces,
+                           std::vector<CatalogSequence> sequences,
+                           std::vector<CatalogScore> scores) {
+  Catalog cat;
+  cat.content_identity_ = std::move(content_identity);
+  cat.effects_limit_ = effects_limit;
+  cat.pieces_ = std::move(pieces);
+  cat.sequences_ = std::move(sequences);
+  cat.scores_ = std::move(scores);
+  for (size_t i = 0; i < cat.pieces_.size(); ++i) {
+    cat.piece_index_[cat.pieces_[i].id] = i;
+    const uint8_t lane = static_cast<uint8_t>(cat.pieces_[i].lane);
+    if (lane < 4) {
+      cat.lane_piece_indices_[lane].push_back(i);
+    }
+  }
+  for (size_t i = 0; i < cat.sequences_.size(); ++i) {
+    cat.sequence_index_[cat.sequences_[i].id] = i;
+  }
+  for (size_t i = 0; i < cat.scores_.size(); ++i) {
+    cat.score_index_[cat.scores_[i].id] = i;
+  }
   return cat;
 }
 

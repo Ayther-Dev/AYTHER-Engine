@@ -149,6 +149,79 @@ add_dependencies(ayther_audio_recognition_catalog_test
 target_compile_definitions(ayther_audio_recognition_catalog_test PRIVATE
     AYTHER_RNF3_FIXTURE_DIR="${AYTHER_RNF3_FIXTURE_DIR}")
 
+# T-2.01: pure domain target compiles without Ayther::engine, session, mixer, or files.
+add_executable(ayther_audio_recognition_domain_types_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_domain_types_test.cpp")
+target_link_libraries(ayther_audio_recognition_domain_types_test PRIVATE
+    audio_recognition)
+target_compile_features(ayther_audio_recognition_domain_types_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_recognition_domain_types_test)
+if(MSVC)
+    target_compile_options(ayther_audio_recognition_domain_types_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_recognition_domain_types_test PRIVATE -Wall -Wextra)
+endif()
+add_test(
+    NAME ayther.unit.audio_recognition_domain_types_test
+    COMMAND ayther_audio_recognition_domain_types_test)
+set_tests_properties(ayther.unit.audio_recognition_domain_types_test PROPERTIES
+    TIMEOUT 30
+    LABELS  "engine;native;unit")
+
+add_executable(ayther_audio_recognition_filter_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_filter_test.cpp")
+target_link_libraries(ayther_audio_recognition_filter_test PRIVATE
+    audio_recognition)
+target_compile_features(ayther_audio_recognition_filter_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_recognition_filter_test)
+if(MSVC)
+    target_compile_options(ayther_audio_recognition_filter_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_recognition_filter_test PRIVATE -Wall -Wextra)
+endif()
+add_test(
+    NAME ayther.unit.audio_recognition_filter_test
+    COMMAND ayther_audio_recognition_filter_test)
+set_tests_properties(ayther.unit.audio_recognition_filter_test PROPERTIES
+    TIMEOUT 30
+    LABELS  "engine;native;unit")
+
+add_executable(ayther_audio_recognition_opening_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_opening_test.cpp")
+target_link_libraries(ayther_audio_recognition_opening_test PRIVATE
+    audio_recognition)
+target_compile_features(ayther_audio_recognition_opening_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_recognition_opening_test)
+if(MSVC)
+    target_compile_options(ayther_audio_recognition_opening_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_recognition_opening_test PRIVATE -Wall -Wextra)
+endif()
+add_test(
+    NAME ayther.unit.audio_recognition_opening_test
+    COMMAND ayther_audio_recognition_opening_test)
+set_tests_properties(ayther.unit.audio_recognition_opening_test PROPERTIES
+    TIMEOUT 30
+    LABELS  "engine;native;unit")
+
+add_executable(ayther_audio_recognition_lanes_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_lanes_test.cpp")
+target_link_libraries(ayther_audio_recognition_lanes_test PRIVATE
+    audio_recognition)
+target_compile_features(ayther_audio_recognition_lanes_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_recognition_lanes_test)
+if(MSVC)
+    target_compile_options(ayther_audio_recognition_lanes_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_recognition_lanes_test PRIVATE -Wall -Wextra)
+endif()
+add_test(
+    NAME ayther.unit.audio_recognition_lanes_test
+    COMMAND ayther_audio_recognition_lanes_test)
+set_tests_properties(ayther.unit.audio_recognition_lanes_test PROPERTIES
+    TIMEOUT 30
+    LABELS  "engine;native;unit")
+
 target_compile_definitions(ayther_music_pause_cycles_test PRIVATE
     AYTHER_RF18_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 

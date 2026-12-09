@@ -108,6 +108,9 @@ struct CatalogSequence {
   uint32_t condition_count = 0;
   uint32_t correspondence_count = 0;
   uint32_t tempo_variant_count = 0;
+  LaneKind lane = LaneKind::main_music;
+  uint8_t priority = 0;
+  uint8_t max_copies = 32;
 };
 
 /// In-memory immutable catalog built from the single Rust FFI
@@ -115,6 +118,10 @@ struct CatalogSequence {
 class Catalog {
 public:
   static Catalog from_ffi(const AytherAudioPack *pack);
+  static Catalog from_data(std::string content_identity, uint8_t effects_limit,
+                           std::vector<CatalogPiece> pieces,
+                           std::vector<CatalogSequence> sequences,
+                           std::vector<CatalogScore> scores);
 
   [[nodiscard]] const std::string &content_identity() const noexcept {
     return content_identity_;

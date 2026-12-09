@@ -1,0 +1,26 @@
+add_library(audio_recognition STATIC
+    candidate_filter.cpp
+    catalog.cpp
+    completeness.cpp
+    lanes.cpp
+    note_match.cpp
+    opening.cpp
+)
+
+target_include_directories(audio_recognition PUBLIC
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/include"
+)
+
+target_link_libraries(audio_recognition PUBLIC
+    Ayther::core
+)
+
+target_compile_features(audio_recognition PUBLIC cxx_std_20)
+ayther_instrument_target(audio_recognition)
+
+if(MSVC)
+    target_compile_options(audio_recognition PRIVATE /W4)
+else()
+    target_compile_options(audio_recognition PRIVATE -Wall -Wextra)
+endif()
