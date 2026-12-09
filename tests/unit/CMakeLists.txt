@@ -338,6 +338,24 @@ set_tests_properties(ayther.unit.audio_recognition_unified_test PROPERTIES
     TIMEOUT 30
     LABELS  "engine;native;unit")
 
+add_executable(ayther_audio_recognition_rnf3_loc_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_rnf3_loc_test.cpp")
+target_link_libraries(ayther_audio_recognition_rnf3_loc_test PRIVATE
+    audio_recognition)
+target_compile_features(ayther_audio_recognition_rnf3_loc_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_recognition_rnf3_loc_test)
+if(MSVC)
+    target_compile_options(ayther_audio_recognition_rnf3_loc_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_recognition_rnf3_loc_test PRIVATE -Wall -Wextra)
+endif()
+add_test(
+    NAME ayther.unit.audio_recognition_rnf3_loc_test
+    COMMAND ayther_audio_recognition_rnf3_loc_test)
+set_tests_properties(ayther.unit.audio_recognition_rnf3_loc_test PROPERTIES
+    TIMEOUT 30
+    LABELS  "engine;native;unit")
+
 target_compile_definitions(ayther_music_pause_cycles_test PRIVATE
     AYTHER_RF18_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 
