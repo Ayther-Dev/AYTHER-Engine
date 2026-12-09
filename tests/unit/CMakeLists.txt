@@ -5,7 +5,15 @@
 
 foreach(_source IN ITEMS
         animation_phase_test.cpp
+        audio_baseline_p1_test.cpp
         audio_bus_balance_test.cpp
+        audio_fixture_chip_writes_test.cpp
+        audio_fixture_determinism_test.cpp
+        audio_fixture_pack_builder_test.cpp
+        audio_fixture_rnf3_build_test.cpp
+        audio_fixture_smoke_test.cpp
+        audio_golden_axe_rules_1_3_test.cpp
+        audio_golden_axe_rules_4_6_test.cpp
         band_carry_test.cpp
         bg_capture_window_test.cpp
         capabilities_test.cpp
@@ -94,6 +102,32 @@ endforeach()
 target_compile_definitions(ayther_music_corpus_quality_test PRIVATE
     AYTHER_RF18_EVIDENCE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/rf18/evidence")
 
+target_link_libraries(ayther_audio_fixture_smoke_test PRIVATE
+    ayther_audio_fixture)
+
+target_link_libraries(ayther_audio_fixture_determinism_test PRIVATE
+    ayther_audio_fixture)
+
+target_link_libraries(ayther_audio_fixture_chip_writes_test PRIVATE
+    ayther_audio_fixture)
+
+target_link_libraries(ayther_audio_fixture_pack_builder_test PRIVATE
+    ayther_audio_fixture)
+
+target_link_libraries(ayther_audio_baseline_p1_test PRIVATE
+    ayther_audio_fixture)
+
+add_dependencies(ayther_audio_fixture_rnf3_build_test
+    ayther_generate_rnf3_fixtures)
+target_compile_definitions(ayther_audio_fixture_rnf3_build_test PRIVATE
+    AYTHER_RNF3_FIXTURE_DIR="${AYTHER_RNF3_FIXTURE_DIR}")
+
+target_compile_definitions(ayther_audio_golden_axe_rules_1_3_test PRIVATE
+    AYTHER_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
+
+target_compile_definitions(ayther_audio_golden_axe_rules_4_6_test PRIVATE
+    AYTHER_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
+
 target_compile_definitions(ayther_music_pause_cycles_test PRIVATE
     AYTHER_RF18_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -106,3 +140,32 @@ target_compile_definitions(ayther_capabilities_test PRIVATE
 set_tests_properties(ayther.unit.capabilities_test PROPERTIES
     ENVIRONMENT
         "DISPLAY=;WAYLAND_DISPLAY=;SDL_VIDEODRIVER=dummy;VK_ICD_FILENAMES=__ayther_missing_icd__")
+
+# Baseline known issues A1..A12 (spec 013, T-0.08 and T-0.09): expected to fail
+# on the current model until the new audio recognition model replaces it.
+add_executable(ayther_audio_known_issues_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_known_issues_test.cpp")
+target_link_libraries(ayther_audio_known_issues_test PRIVATE
+    Ayther::engine
+    Ayther::core
+    ayther_test_support)
+target_include_directories(ayther_audio_known_issues_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/include/ayther"
+    "${PROJECT_SOURCE_DIR}/src")
+target_compile_features(ayther_audio_known_issues_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_known_issues_test)
+if(MSVC)
+    target_compile_options(ayther_audio_known_issues_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_known_issues_test PRIVATE -Wall -Wextra)
+endif()
+
+foreach(_symptom IN ITEMS A1 A2 A3 A4 A5 A6 A7 A8 A9 A10 A11 A12)
+    add_test(
+        NAME "ayther.unit.audio_known_issue.${_symptom}"
+        COMMAND ayther_audio_known_issues_test "${_symptom}")
+    set_tests_properties("ayther.unit.audio_known_issue.${_symptom}" PROPERTIES
+        TIMEOUT   30
+        WILL_FAIL TRUE
+        LABELS    "engine;native;unit;known_issue")
+endforeach()

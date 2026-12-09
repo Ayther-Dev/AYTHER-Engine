@@ -39,6 +39,7 @@ pub mod archive_vfs;
 mod audio_catalog_tests;
 pub mod audio_event;
 pub mod audio_hasher;
+pub mod audio_pack;
 pub mod background;
 pub mod cheat_code; // Player-facing Game Genie and PAR codes.
 pub mod conditions;
@@ -7877,6 +7878,40 @@ pub unsafe extern "C" fn ayther_tile_brightness_factor(
         )
         .unwrap_or(-1.0)
     }
+}
+
+/// Generates an RNF-3 boundary audio pack (`audio/catalog.toml` and `audio/scores.bin`)
+/// under `out_dir` for build-time test fixtures.
+///
+/// # Safety
+///
+/// `out_dir` must be a valid, non-null, NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_write_rnf3_fixture(
+    out_dir: *const std::os::raw::c_char,
+) -> bool {
+    if out_dir.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `out_dir` is a valid NUL-terminated C string.
+    let Ok(dir_str) = (unsafe { std::ffi::CStr::from_ptr(out_dir) }).to_str() else {
+        return false;
+    };
+    let pack = audio_pack::rnf3_fixture::build_rnf3_max_pack();
+    let Ok(serialized) = audio_pack::write_audio_pack(&pack) else {
+        return false;
+    };
+    let audio_dir = std::path::Path::new(dir_str).join("audio");
+    if std::fs::create_dir_all(&audio_dir).is_err() {
+        return false;
+    }
+    if std::fs::write(audio_dir.join("catalog.toml"), serialized.catalog_toml).is_err() {
+        return false;
+    }
+    if std::fs::write(audio_dir.join("scores.bin"), serialized.scores_bin).is_err() {
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]

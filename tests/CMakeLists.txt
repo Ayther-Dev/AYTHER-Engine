@@ -303,6 +303,7 @@ set_tests_properties(ayther.quality.spec002_docs PROPERTIES
     TIMEOUT 30
     LABELS  "engine;native;quality")
 
+add_subdirectory(support/audio_fixture)
 add_subdirectory(unit)
 add_subdirectory(integration)
 add_subdirectory(audio_qa)

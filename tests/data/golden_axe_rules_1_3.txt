@@ -1,0 +1,40 @@
+# Golden Axe starting rules 1 to 3 — synthetic event lists (T-0.12, RNF-7)
+# No ROM material; signatures and frames model the documented behaviors in audio_seq_anchor.h.
+
+[case rule_1_greedy_step]
+# Trigger 0x9303 at 0, 30 (internal to span 60), 60 (real repetition), 200.
+seq 1 0x9303 100 60 1 1 0x9303,0xaaaa
+ev 0x9303 0 10
+ev 0x9303 30 40
+ev 0xaaaa 40 50
+ev 0x9303 60 70
+ev 0x9303 200 210
+expect 1 0,60,200
+
+[case rule_2_claim_intro_loop]
+# Intro (key 1, trigger 0x9303) opens at 0 with window [0, 50); Loop (key 2, trigger 0x6946) opens at 55.
+# Loop's bass 0x6946 recurs at 20 inside Intro's window -> claimed by Intro.
+# Intro's hi-hat 0x9303 recurs at 118 inside Loop's window -> claimed by Loop.
+seq 1 0x9303 50 50 1 1 0x9303,0x6946
+seq 2 0x6946 120 120 1 1 0x6946,0x9303
+ev 0x9303 0 10
+ev 0x6946 20 30
+ev 0x6946 55 65
+ev 0x9303 118 125
+expect 1 0
+expect 2 55
+
+[case rule_3_head_majority_without_trigger]
+# Loop (key 2) has trigger 0x6946 and head {0x6946, 0x1111, 0x2222, 0x3333}.
+# At frame 200 (third pass), bass uses a variant 0x9999 instead of 0x6946,
+# while 3 of 4 head signatures (>= ceil(4/2)) start together -> Loop anchors at 200.
+seq 2 0x6946 120 100 1 1 0x6946,0x1111,0x2222,0x3333 0x1111,0x2222,0x3333
+ev 0x6946 0 10
+ev 0x1111 0 10
+ev 0x2222 0 10
+ev 0x3333 0 10
+ev 0x9999 200 210
+ev 0x1111 200 210
+ev 0x2222 200 210
+ev 0x3333 200 210
+expect 2 0,200
