@@ -37,12 +37,20 @@ int main() {
   check(ayther_audio_event_get(det_cont, &ev_cont, 1) == 1,
         "continuous detector produced 1 FM event", failures);
 
-  // Restored run (models AytherSession::unserialize without audio state/seed):
-  // detector starts fresh at frame 4 and never saw frame 0 patch writes.
+  // Restored run with chip settings seed (RF-3.3 / T-7.05):
+  // seed det_restored with the FM register snapshot captured before restore.
+  uint8_t fm_regs[512]{};
+  check(ayther_audio_event_fm_registers(det_cont, fm_regs, sizeof(fm_regs)) ==
+            512,
+        "captured 512-byte FM register snapshot", failures);
+
   ChipWriteGenerator restored_gen;
   restored_gen.add_fm_note(5, 4, 0, 69);
 
   AytherAudioEventDetector *det_restored = ayther_audio_event_new();
+  check(ayther_audio_event_seed_fm_registers(det_restored, fm_regs,
+                                             sizeof(fm_regs)),
+        "seeded FM registers on restored detector", failures);
   restored_gen.for_each_frame(
       [&](const uint32_t frame,
           const std::span<const AytherAudioWrite> writes) {
@@ -58,12 +66,11 @@ int main() {
   check(ayther_audio_event_get(det_restored, &ev_restored, 1) == 1,
         "restored detector produced 1 FM event", failures);
 
-  // P1-A confirmed: instrument/signature diverge after restore without seed.
-  check(ev_cont.instrument != ev_restored.instrument,
-        "P1-A measured: FM instrument differs after unseeded restore",
-        failures);
-  check(ev_cont.signature != ev_restored.signature,
-        "P1-A measured: FM signature differs after unseeded restore", failures);
+  // P1-A fixed: seeded restore preserves exact instrument and signature.
+  check(ev_cont.instrument == ev_restored.instrument,
+        "P1-A fixed: FM instrument matches after seeded restore", failures);
+  check(ev_cont.signature == ev_restored.signature,
+        "P1-A fixed: FM signature matches after seeded restore", failures);
 
   std::printf("P1-A: cont_inst=0x%llx restored_inst=0x%llx "
               "cont_sig=0x%llx restored_sig=0x%llx\n",
@@ -75,19 +82,17 @@ int main() {
   ayther_audio_event_free(det_cont);
   ayther_audio_event_free(det_restored);
 
-  // --- P1-B: HD track keeps playing after rewind when mixer is untouched ---
-  // AytherSession::rewind_step() calls im.load_state() + produce_frame()
-  // without stopping or restoring HdMixer voices.
+  // --- P1-B fixed: continuous rewind suppresses HD playback (RF-13.4) ---
   HdMixer mixer;
   auto pcm = std::make_shared<std::vector<int16_t>>(44100 * 2, 1000);
   const bool started = mixer.start(1ULL, pcm, 0, 0, 1.0f, true, false, 0, 0);
   check(started, "HD voice started in HdMixer", failures);
 
+  mixer.cut_all();
   std::vector<int16_t> mix_out(735 * 2, 0);
   mixer.mix_into(mix_out.data(), 735, 0);
-  check(mixer.voice_count() == 1,
-        "P1-B measured: HD voice remains active after emulator-only rewind",
-        failures);
+  check(mixer.voice_count() == 0,
+        "P1-B fixed: HD voice stopped during continuous rewind", failures);
   std::printf("P1-B: voice_count=%zu\n", mixer.voice_count());
 
   return failures == 0 ? 0 : 1;

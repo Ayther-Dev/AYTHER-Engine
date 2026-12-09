@@ -1,6 +1,8 @@
 add_library(audio_recognition STATIC
+    audio_state.cpp
     candidate_filter.cpp
     catalog.cpp
+    chip_settings.cpp
     completeness.cpp
     conditions.cpp
     game_volume.cpp
