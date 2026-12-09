@@ -190,7 +190,7 @@ destination_lock_identity(const std::filesystem::path &destination) {
                       static_cast<unsigned long long>(hash));
   return identity;
 #else
-  struct stat information {};
+  struct stat information{};
   if (::lstat(destination.c_str(), &information) == 0 &&
       S_ISREG(information.st_mode)) {
     char identity[96]{};
@@ -238,7 +238,7 @@ destination_identity_lock_path(const std::filesystem::path &destination) {
   flags |= O_NOFOLLOW;
 #endif
   const int directory = ::open(root.c_str(), flags);
-  struct stat information {};
+  struct stat information{};
   const bool trusted =
       directory >= 0 && ::fstat(directory, &information) == 0 &&
       S_ISDIR(information.st_mode) && information.st_uid == ::geteuid() &&
@@ -259,8 +259,8 @@ destination_identity_lock_path(const std::filesystem::path &destination) {
 namespace {
 
 constexpr char kMagic[4] = {'A', 'R', 'P', '1'};
-constexpr uint32_t kVersion =
-    11; // v11: + procedencia del emulador (spec 008) tras el id de la toma
+constexpr uint32_t kVersion = 12; // v12: + ajustes completos del chip y
+                                  // condiciones por frame (RF-3.5, RF-15.1)
 constexpr uint32_t kVersionTakeId = 10; // última versión sin procedencia
 constexpr std::size_t kMaxProvenanceId = 32;
 constexpr std::size_t kMaxProvenanceVersion = 64;
@@ -483,7 +483,7 @@ int acquire_lock_file(const std::filesystem::path &path) {
   if (descriptor < 0)
     return -1;
 
-  struct stat information {};
+  struct stat information{};
   if (::fstat(descriptor, &information) != 0 || !S_ISREG(information.st_mode)) {
     (void)::close(descriptor);
     return -1;
@@ -654,9 +654,10 @@ bool read_regular_file(const std::filesystem::path &path,
   bytes.resize(static_cast<std::size_t>(size.QuadPart));
   std::size_t offset = 0;
   while (offset < bytes.size()) {
-    const DWORD chunk = static_cast<DWORD>((std::min)(
-        bytes.size() - offset,
-        static_cast<std::size_t>((std::numeric_limits<DWORD>::max)())));
+    const DWORD chunk =
+        static_cast<DWORD>((std::min)(bytes.size() - offset,
+                                      static_cast<std::size_t>((
+                                          std::numeric_limits<DWORD>::max)())));
     DWORD read = 0;
     if (::ReadFile(file.get(), bytes.data() + offset, chunk, &read, nullptr) ==
             FALSE ||
@@ -734,7 +735,7 @@ bool read_regular_file(const std::filesystem::path &path,
                        std::vector<char> &bytes) {
   bytes.clear();
   UniqueDescriptor file(open_without_following(path, O_RDONLY));
-  struct stat information {};
+  struct stat information{};
   if (file.get() < 0 || ::fstat(file.get(), &information) != 0 ||
       !S_ISREG(information.st_mode))
     return false;
@@ -756,7 +757,7 @@ bool read_regular_file(const std::filesystem::path &path,
       continue;
     }
     if (read == 0) {
-      struct stat final_information {};
+      struct stat final_information{};
       if (::fstat(file.get(), &final_information) != 0 ||
           final_information.st_size != information.st_size ||
           bytes.size() != static_cast<std::size_t>(expected_size))
@@ -829,9 +830,10 @@ bool write_replacement(const std::filesystem::path &destination,
     bool complete = true;
     std::size_t offset = 0;
     while (offset < bytes.size()) {
-      const DWORD chunk = static_cast<DWORD>((std::min)(
-          bytes.size() - offset,
-          static_cast<std::size_t>((std::numeric_limits<DWORD>::max)())));
+      const DWORD chunk = static_cast<DWORD>(
+          (std::min)(bytes.size() - offset,
+                     static_cast<std::size_t>(
+                         (std::numeric_limits<DWORD>::max)())));
       DWORD written = 0;
       if (::WriteFile(file.get(), bytes.data() + offset, chunk, &written,
                       nullptr) == FALSE ||
@@ -922,7 +924,7 @@ bool write_replacement(const std::filesystem::path &destination,
     const int source_error = source_descriptor < 0 ? errno : 0;
     UniqueDescriptor source(source_descriptor);
     const bool destination_exists = source.get() >= 0;
-    struct stat destination_stat {};
+    struct stat destination_stat{};
     if ((!destination_exists && source_error != ENOENT) ||
         (destination_exists && (::fstat(source.get(), &destination_stat) != 0 ||
                                 !S_ISREG(destination_stat.st_mode))))
@@ -976,7 +978,7 @@ bool write_replacement(const std::filesystem::path &destination,
     // Refuse to replace a path that changed after its metadata was captured,
     // or to create over a path that appeared after the initial no-follow open.
     // Cooperating writers cannot race here because they share the sidecar lock.
-    struct stat current_stat {};
+    struct stat current_stat{};
     if (destination_exists) {
       if (::lstat(destination.c_str(), &current_stat) != 0 ||
           !S_ISREG(current_stat.st_mode) ||
@@ -1104,7 +1106,10 @@ bool AytherRecording::save(const std::string &path) const {
   comp.resize(n);
 
   f.write(kMagic, 4);
-  put_u32(f, kVersion);
+  const bool write_v12 =
+      !audio_chip_snapshot.empty() || !condition_masks.empty();
+  const uint32_t save_version = write_v12 ? kVersion : 11U;
+  put_u32(f, save_version);
   put_u32(f, static_cast<uint32_t>(game_id.size()));
   f.write(game_id.data(), game_id.size());
   put_u32(f, static_cast<uint32_t>(name.size()));
@@ -1175,8 +1180,19 @@ bool AytherRecording::save(const std::string &path) const {
     f.write(reinterpret_cast<const char *>(audio_fm_regs.data()),
             audio_fm_regs.size());
 
-  // v10: el id de la toma; en v11 le sigue el bloque de procedencia.
+  // v10: el id de la toma; en v12 sigue la instantánea del chip y condiciones;
+  // en v11/v12 cierra el bloque de procedencia.
   put_u64(f, take_id);
+
+  if (write_v12) {
+    put_u32(f, static_cast<uint32_t>(audio_chip_snapshot.size()));
+    if (!audio_chip_snapshot.empty())
+      f.write(reinterpret_cast<const char *>(audio_chip_snapshot.data()),
+              static_cast<std::streamsize>(audio_chip_snapshot.size()));
+    put_u32(f, static_cast<uint32_t>(condition_masks.size()));
+    for (const uint64_t mask : condition_masks)
+      put_u64(f, mask);
+  }
 
   // v11: procedencia del emulador y su tamaño como últimos 4 bytes.
   if (!valid_provenance_text(emulator_id, kMaxProvenanceId) ||
@@ -1534,7 +1550,8 @@ bool AytherRecording::patch_provenance(const std::string &path,
         if (file_version < kFormatVersionTakeId)
           append_le(image, 0U, 8); // v10: toma sin id asignado
         for (int i = 0; i < 4; ++i)
-          image[4 + i] = static_cast<char>((kVersion >> (8 * i)) & 0xFFU);
+          image[4 + i] =
+              static_cast<char>((kFormatVersionProvenance >> (8 * i)) & 0xFFU);
       }
       image.insert(image.end(), block.begin(), block.end());
       if (image.size() > kMaxRecordingBytes)
@@ -1692,6 +1709,23 @@ std::optional<AytherRecording> AytherRecording::load(const std::string &path) {
     if (version >= AytherRecording::kFormatVersionTakeId &&
         !cursor.read_u64(rec.take_id))
       return std::nullopt;
+    if (version >= AytherRecording::kFormatVersionChipAndConditions) {
+      std::uint32_t chip_sz = 0;
+      if (!cursor.read_u32(chip_sz) || chip_sz > 4096U)
+        return std::nullopt;
+      rec.audio_chip_snapshot.resize(chip_sz);
+      if (chip_sz > 0 &&
+          !cursor.read_bytes(rec.audio_chip_snapshot.data(), chip_sz))
+        return std::nullopt;
+      std::uint32_t cond_cnt = 0;
+      if (!cursor.read_u32(cond_cnt) || cond_cnt > frames)
+        return std::nullopt;
+      rec.condition_masks.resize(cond_cnt);
+      for (std::uint32_t i = 0; i < cond_cnt; ++i) {
+        if (!cursor.read_u64(rec.condition_masks[i]))
+          return std::nullopt;
+      }
+    }
     if (version >= AytherRecording::kFormatVersionProvenance) {
       std::uint32_t block = 0;
       if (!cursor.read_string(rec.emulator_id) ||

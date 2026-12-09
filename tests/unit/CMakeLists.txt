@@ -316,6 +316,28 @@ set_tests_properties(ayther.unit.audio_recognition_state_chip_test PROPERTIES
     TIMEOUT 30
     LABELS  "engine;native;unit")
 
+add_executable(ayther_audio_recognition_unified_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_unified_test.cpp")
+target_link_libraries(ayther_audio_recognition_unified_test PRIVATE
+    Ayther::engine
+    audio_recognition)
+target_include_directories(ayther_audio_recognition_unified_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src")
+target_compile_features(ayther_audio_recognition_unified_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_recognition_unified_test)
+if(MSVC)
+    target_compile_options(ayther_audio_recognition_unified_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_recognition_unified_test PRIVATE -Wall -Wextra)
+endif()
+add_test(
+    NAME ayther.unit.audio_recognition_unified_test
+    COMMAND ayther_audio_recognition_unified_test)
+set_tests_properties(ayther.unit.audio_recognition_unified_test PROPERTIES
+    TIMEOUT 30
+    LABELS  "engine;native;unit")
+
 target_compile_definitions(ayther_music_pause_cycles_test PRIVATE
     AYTHER_RF18_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 

@@ -71,6 +71,11 @@ struct AytherRecording {
   uint32_t determinism_contract = 1;
   /// First format version that carries the provenance block.
   static constexpr uint32_t kFormatVersionProvenance = 11;
+  /// Full chip settings snapshot (FM, PSG, DAC) and per-frame condition
+  /// bitmasks (.arp v12, RF-3.5, RF-15.1).
+  std::vector<uint8_t> audio_chip_snapshot;
+  std::vector<uint64_t> condition_masks;
+  static constexpr uint32_t kFormatVersionChipAndConditions = 12;
   std::vector<uint16_t> inputs; ///< port-0 RetroPad bitmask per frame
   std::vector<FrameStat> stats; ///< per-frame occurrence summary (R7b)
   uint32_t trim_in = 0;         ///< non-destructive in-mark  (frame)

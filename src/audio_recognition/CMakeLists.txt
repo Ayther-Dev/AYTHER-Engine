@@ -10,7 +10,10 @@ add_library(audio_recognition STATIC
     late_entry.cpp
     memory.cpp
     note_match.cpp
+    observation.cpp
     opening.cpp
+    pipeline.cpp
+    recognition_engine_api.cpp
     soundfont.cpp
     tempo.cpp
     tracker.cpp
