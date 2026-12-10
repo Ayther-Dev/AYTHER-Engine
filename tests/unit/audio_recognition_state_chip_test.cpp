@@ -7,6 +7,16 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__has_feature)
+#define AYTHER_ASAN_OR_UBSAN                                                   \
+  (__has_feature(address_sanitizer) ||                                         \
+   __has_feature(undefined_behavior_sanitizer))
+#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__)
+#define AYTHER_ASAN_OR_UBSAN 1
+#else
+#define AYTHER_ASAN_OR_UBSAN 0
+#endif
+
 #define TEST_CHECK(cond)                                                       \
   do {                                                                         \
     if (!(cond)) {                                                             \
@@ -200,7 +210,9 @@ void test_session_lifecycle_and_ci_smoke() {
   std::printf("T-7.07 AudioStateV2 capture: %zu bytes in %lld us\n", buf.size(),
               static_cast<long long>(us));
   TEST_CHECK(ok && buf.size() <= kMaxAudioStateBytes);
+#if !AYTHER_ASAN_OR_UBSAN
   TEST_CHECK(us < 500);
+#endif
 }
 
 } // namespace
