@@ -2,6 +2,7 @@
 #include "audio_recognition/note_match.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace ayther::audio_recognition {
 
@@ -58,11 +59,13 @@ OpeningRecognizer::process_frame(const uint32_t frame,
       }
     }
 
+    std::unordered_set<size_t> active_pieces;
+    active_pieces.reserve(windows_.size() + fres.candidate_piece_indices.size());
+    for (const auto &w : windows_) {
+      active_pieces.insert(w.piece_index);
+    }
     for (const size_t pi : fres.candidate_piece_indices) {
-      const bool already = std::any_of(
-          windows_.begin(), windows_.end(),
-          [pi](const PendingWindow &w) { return w.piece_index == pi; });
-      if (already) {
+      if (!active_pieces.insert(pi).second) {
         continue;
       }
       const auto &piece = catalog_.pieces()[pi];

@@ -7,6 +7,9 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace ayther::audio_recognition {
@@ -81,7 +84,25 @@ private:
     uint64_t fulfilled_weight = 0;
     uint32_t distinct_instants = 0;
     GameTick last_matched_frame_tick = 0;
-    std::vector<bool> note_matched;
+    std::unordered_set<size_t> matched_notes;
+  };
+
+  struct NoteRef {
+    size_t target_idx = 0;
+    size_t note_idx = 0;
+  };
+  struct InstrumentKey {
+    uint64_t instrument = 0;
+    uint8_t chip = 0;
+    bool operator==(const InstrumentKey &other) const noexcept {
+      return instrument == other.instrument && chip == other.chip;
+    }
+  };
+  struct InstrumentKeyHash {
+    size_t operator()(const InstrumentKey &k) const noexcept {
+      return std::hash<uint64_t>{}(k.instrument) ^
+             (static_cast<size_t>(k.chip) * 0x9e3779b97f4a7c15ULL);
+    }
   };
 
   void build_targets();
@@ -97,6 +118,9 @@ private:
   GameTick tolerance_ticks_ = 2;
 
   std::vector<TargetEntry> targets_;
+  std::unordered_map<uint64_t, std::vector<NoteRef>> by_signature_;
+  std::unordered_map<InstrumentKey, std::vector<NoteRef>, InstrumentKeyHash>
+      by_instrument_;
   std::vector<Hypothesis> hypotheses_;
   std::optional<GameTick> first_search_tick_;
   bool staggered_variants_active_ = false;

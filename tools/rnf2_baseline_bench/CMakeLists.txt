@@ -9,6 +9,7 @@ target_link_libraries(rnf2_baseline_bench PRIVATE
 
 target_include_directories(rnf2_baseline_bench PRIVATE
     "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src"
 )
 
 target_compile_features(rnf2_baseline_bench PRIVATE cxx_std_20)

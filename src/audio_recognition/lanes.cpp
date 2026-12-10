@@ -116,7 +116,55 @@ arbitrate_frame_decisions(std::vector<Decision> decisions) {
 }
 
 LaneRouter::LaneRouter(const Catalog &catalog, const GameTick tolerance_ticks)
-    : catalog_(catalog), tolerance_ticks_(tolerance_ticks) {}
+    : catalog_(catalog), tolerance_ticks_(tolerance_ticks) {
+  build_lane_index();
+}
+
+void LaneRouter::build_lane_index() {
+  const auto &scores = catalog_.scores();
+  score_lane_mask_.assign(scores.size(), 0u);
+  std::unordered_map<std::string, size_t> id_to_idx;
+  id_to_idx.reserve(scores.size());
+  for (size_t i = 0; i < scores.size(); ++i) {
+    id_to_idx.emplace(scores[i].id, i);
+  }
+  auto mark_lane = [&](const std::string &score_id, const LaneKind lane) {
+    if (const auto it = id_to_idx.find(score_id); it != id_to_idx.end()) {
+      score_lane_mask_[it->second] |=
+          static_cast<uint8_t>(1u << static_cast<uint8_t>(lane));
+    }
+  };
+  for (const auto &piece : catalog_.pieces()) {
+    mark_lane(piece.score_id, piece.lane);
+  }
+  for (const auto &seq : catalog_.sequences()) {
+    mark_lane(seq.score_id, seq.lane);
+  }
+  auto add_unique = [](std::vector<size_t> &vec, const size_t si) {
+    if (vec.empty() || vec.back() != si) {
+      vec.push_back(si);
+    }
+  };
+  for (size_t si = 0; si < scores.size(); ++si) {
+    if (score_lane_mask_[si] == 0u) {
+      continue;
+    }
+    for (const auto &note : scores[si].notes) {
+      if (note.match_rule == MatchRule::exact) {
+        add_unique(sig_to_scores_[note.signature], si);
+      } else {
+        add_unique(inst_to_scores_[{note.instrument, note.chip}], si);
+      }
+      for (const auto &var : note.variants) {
+        if (var.match_rule == MatchRule::exact) {
+          add_unique(sig_to_scores_[var.signature], si);
+        } else {
+          add_unique(inst_to_scores_[{var.instrument, note.chip}], si);
+        }
+      }
+    }
+  }
+}
 
 void LaneRouter::reset() {
   main_piece_.reset();
@@ -574,28 +622,51 @@ LaneRouter::attribute_to_active(const NoteEvent &observed) const {
 
 std::optional<LaneKind>
 LaneRouter::unique_catalog_lane(const NoteEvent &observed) const {
-  std::optional<LaneKind> found;
-  for (const auto &piece : catalog_.pieces()) {
-    if (!score_matches_note(piece.score_id, observed)) {
-      continue;
+  uint8_t combined_mask = 0u;
+  auto check_score = [&](const size_t si) -> bool {
+    const uint8_t s_mask = score_lane_mask_[si];
+    if (s_mask == 0u || (combined_mask | s_mask) == combined_mask) {
+      return true;
     }
-    if (!found.has_value()) {
-      found = piece.lane;
-    } else if (*found != piece.lane) {
-      return std::nullopt;
+    const auto &sc = catalog_.scores()[si];
+    for (const auto &sn : sc.notes) {
+      if (match_note(sn, observed).matched) {
+        combined_mask |= s_mask;
+        // Multiple distinct lanes -> not unique.
+        if ((combined_mask & (combined_mask - 1u)) != 0u) {
+          return false;
+        }
+        break;
+      }
+    }
+    return true;
+  };
+  if (const auto it = sig_to_scores_.find(observed.signature);
+      it != sig_to_scores_.end()) {
+    for (const size_t si : it->second) {
+      if (!check_score(si)) {
+        return std::nullopt;
+      }
     }
   }
-  for (const auto &seq : catalog_.sequences()) {
-    if (!score_matches_note(seq.score_id, observed)) {
-      continue;
-    }
-    if (!found.has_value()) {
-      found = seq.lane;
-    } else if (*found != seq.lane) {
-      return std::nullopt;
+  if (const auto it =
+          inst_to_scores_.find({observed.instrument, observed.chip});
+      it != inst_to_scores_.end()) {
+    for (const size_t si : it->second) {
+      if (!check_score(si)) {
+        return std::nullopt;
+      }
     }
   }
-  return found;
+  if (combined_mask == 0u) {
+    return std::nullopt;
+  }
+  for (uint8_t l = 0; l < 4; ++l) {
+    if (combined_mask == (1u << l)) {
+      return static_cast<LaneKind>(l);
+    }
+  }
+  return std::nullopt;
 }
 
 FrameDecisions LaneRouter::evaluate_frame(

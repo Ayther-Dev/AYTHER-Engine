@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ayther::audio_recognition {
@@ -173,9 +174,28 @@ private:
   attribute_to_active(const NoteEvent &observed) const;
   [[nodiscard]] std::optional<LaneKind>
   unique_catalog_lane(const NoteEvent &observed) const;
+  void build_lane_index();
+
+  struct InstrumentKey {
+    uint64_t instrument = 0;
+    uint8_t chip = 0;
+    bool operator==(const InstrumentKey &other) const noexcept {
+      return instrument == other.instrument && chip == other.chip;
+    }
+  };
+  struct InstrumentKeyHash {
+    size_t operator()(const InstrumentKey &k) const noexcept {
+      return std::hash<uint64_t>{}(k.instrument) ^
+             (static_cast<size_t>(k.chip) * 0x9e3779b97f4a7c15ULL);
+    }
+  };
 
   const Catalog &catalog_;
   GameTick tolerance_ticks_ = 2;
+  std::vector<uint8_t> score_lane_mask_;
+  std::unordered_map<uint64_t, std::vector<size_t>> sig_to_scores_;
+  std::unordered_map<InstrumentKey, std::vector<size_t>, InstrumentKeyHash>
+      inst_to_scores_;
   std::optional<ActivePieceState> main_piece_;
   std::optional<ActivePieceState> outgoing_main_crossfade_;
   std::optional<ActivePieceState> secondary_piece_;

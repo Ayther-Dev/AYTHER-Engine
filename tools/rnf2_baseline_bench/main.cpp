@@ -1,4 +1,9 @@
+#include "audio_recognition/audio_state.hpp"
+#include "audio_recognition/catalog.hpp"
+#include "audio_recognition/pipeline.hpp"
+
 #include <ayther/audio_hd_mixer.h>
+#include <ayther/ayther_core_ffi.h>
 #include <ayther/ayther_recording.h>
 #include <ayther/ayther_session.h>
 
@@ -17,8 +22,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -66,6 +73,295 @@ size_t current_working_set_bytes() {
   return 0;
 }
 
+std::vector<uint8_t> build_minimal_sf2() {
+  constexpr uint32_t kSr = 44100;
+  constexpr size_t kSamples = 1024;
+  std::vector<uint8_t> smpl;
+  smpl.reserve((kSamples + 46) * 2);
+  for (size_t i = 0; i < kSamples; ++i) {
+    const float t = static_cast<float>(i) / static_cast<float>(kSr);
+    const auto v = static_cast<int16_t>(std::sin(t * 440.0f * 6.2831853f) * 16000.0f);
+    smpl.push_back(static_cast<uint8_t>(v & 0xFF));
+    smpl.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+  }
+  smpl.resize(smpl.size() + 46 * 2, 0);
+
+  auto push_u16 = [](std::vector<uint8_t> &dst, uint16_t v) {
+    dst.push_back(static_cast<uint8_t>(v & 0xFF));
+    dst.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+  };
+  auto push_u32 = [](std::vector<uint8_t> &dst, uint32_t v) {
+    dst.push_back(static_cast<uint8_t>(v & 0xFF));
+    dst.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    dst.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    dst.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+  };
+  auto push_name20 = [](std::vector<uint8_t> &dst, const char *s) {
+    const size_t base = dst.size();
+    dst.resize(base + 20, 0);
+    std::memcpy(dst.data() + base, s, std::min<size_t>(std::strlen(s), 19));
+  };
+  auto chunk = [&](const char id[4], const std::vector<uint8_t> &body) {
+    std::vector<uint8_t> out;
+    out.reserve(8 + body.size() + 1);
+    out.insert(out.end(), id, id + 4);
+    push_u32(out, static_cast<uint32_t>(body.size()));
+    out.insert(out.end(), body.begin(), body.end());
+    if (body.size() % 2 == 1)
+      out.push_back(0);
+    return out;
+  };
+  auto append = [](std::vector<uint8_t> &dst, const std::vector<uint8_t> &src) {
+    dst.insert(dst.end(), src.begin(), src.end());
+  };
+
+  std::vector<uint8_t> info{'I', 'N', 'F', 'O'};
+  append(info, chunk("ifil", {2, 0, 1, 0}));
+  append(info, chunk("isng", {'E', 'M', 'U', '8', '0', '0', '0', 0}));
+  append(info, chunk("INAM", {'A', 'y', 't', 'h', 'e', 'r', 0}));
+
+  std::vector<uint8_t> sdta{'s', 'd', 't', 'a'};
+  append(sdta, chunk("smpl", smpl));
+
+  std::vector<uint8_t> phdr;
+  for (int i = 0; i < 2; ++i) {
+    push_name20(phdr, i == 0 ? "Test" : "EOP");
+    push_u16(phdr, 0);
+    push_u16(phdr, 0);
+    push_u16(phdr, static_cast<uint16_t>(i));
+    push_u32(phdr, 0);
+    push_u32(phdr, 0);
+    push_u32(phdr, 0);
+  }
+  std::vector<uint8_t> pbag;
+  for (uint16_t g : {uint16_t{0}, uint16_t{1}}) {
+    push_u16(pbag, g);
+    push_u16(pbag, 0);
+  }
+  std::vector<uint8_t> pmod(10, 0);
+  std::vector<uint8_t> pgen;
+  push_u16(pgen, 41);
+  push_u16(pgen, 0);
+  pgen.resize(pgen.size() + 4, 0);
+
+  std::vector<uint8_t> inst;
+  for (int i = 0; i < 2; ++i) {
+    push_name20(inst, i == 0 ? "Test" : "EOI");
+    push_u16(inst, static_cast<uint16_t>(i));
+  }
+  std::vector<uint8_t> ibag;
+  for (uint16_t g : {uint16_t{0}, uint16_t{2}}) {
+    push_u16(ibag, g);
+    push_u16(ibag, 0);
+  }
+  std::vector<uint8_t> imod(10, 0);
+  std::vector<uint8_t> igen;
+  push_u16(igen, 43);
+  push_u16(igen, 0x7F00);
+  push_u16(igen, 53);
+  push_u16(igen, 0);
+  igen.resize(igen.size() + 4, 0);
+
+  std::vector<uint8_t> shdr;
+  for (int i = 0; i < 2; ++i) {
+    push_name20(shdr, i == 0 ? "TestSample" : "EOS");
+    push_u32(shdr, 0);
+    push_u32(shdr, i == 0 ? static_cast<uint32_t>(kSamples) : 0u);
+    push_u32(shdr, 0);
+    push_u32(shdr, i == 0 ? static_cast<uint32_t>(kSamples) : 0u);
+    push_u32(shdr, i == 0 ? kSr : 0u);
+    shdr.push_back(i == 0 ? 60 : 0);
+    shdr.push_back(0);
+    push_u16(shdr, 0);
+    push_u16(shdr, i == 0 ? 1 : 0);
+  }
+
+  std::vector<uint8_t> pdta{'p', 'd', 't', 'a'};
+  append(pdta, chunk("phdr", phdr));
+  append(pdta, chunk("pbag", pbag));
+  append(pdta, chunk("pmod", pmod));
+  append(pdta, chunk("pgen", pgen));
+  append(pdta, chunk("inst", inst));
+  append(pdta, chunk("ibag", ibag));
+  append(pdta, chunk("imod", imod));
+  append(pdta, chunk("igen", igen));
+  append(pdta, chunk("shdr", shdr));
+
+  std::vector<uint8_t> body{'s', 'f', 'b', 'k'};
+  append(body, chunk("LIST", info));
+  append(body, chunk("LIST", sdta));
+  append(body, chunk("LIST", pdta));
+  return chunk("RIFF", body);
+}
+
+int run_rnf3_bench() {
+  using namespace ayther::audio_recognition;
+
+  const size_t rss_start = current_working_set_bytes();
+
+  // 1. Catalog in RNF-3 limits: 4,096 pieces, 4,096 sequences, 1,000,000 notes
+  //    (with 128 pieces sharing signature 0xBEEF to stress 128 active candidates).
+  std::vector<CatalogPiece> pieces;
+  std::vector<CatalogSequence> sequences;
+  std::vector<CatalogScore> scores;
+  pieces.reserve(4096);
+  sequences.reserve(4096);
+  scores.reserve(256);
+
+  constexpr size_t kScoreCount = 256;
+  constexpr size_t kNotesPerScore = 1000000 / kScoreCount;
+  for (size_t s = 0; s < kScoreCount; ++s) {
+    CatalogScore sc;
+    sc.id = "sc_" + std::to_string(s);
+    const size_t n_notes = kNotesPerScore + (s == 0 ? (1000000 - kNotesPerScore * kScoreCount) : 0);
+    sc.notes.reserve(n_notes);
+    for (size_t n = 0; n < n_notes; ++n) {
+      ScoreNote sn;
+      sn.signature = (n == 0 && s < 128) ? 0xBEEFULL : (0x100000ULL + s * 10000ULL + n);
+      sn.instrument = (n == 0 && s < 128) ? 0xAA00ULL : (0x200000ULL + s);
+      sn.start_tick = static_cast<uint64_t>(n) * 16ULL;
+      sn.end_tick = sn.start_tick + 12ULL;
+      sn.pitch = static_cast<uint8_t>(48 + (n % 36));
+      sn.match_rule = MatchRule::exact;
+      sc.notes.push_back(sn);
+    }
+    scores.push_back(std::move(sc));
+  }
+  for (size_t i = 0; i < 4096; ++i) {
+    CatalogPiece p;
+    p.id = "p_" + std::to_string(i);
+    p.score_id = "sc_" + std::to_string(i % kScoreCount);
+    p.lane = (i < 128) ? LaneKind::main_music : LaneKind::effects;
+    p.priority = static_cast<uint8_t>(i & 0xFF);
+    pieces.push_back(std::move(p));
+
+    CatalogSequence sq;
+    sq.id = "seq_" + std::to_string(i);
+    sq.piece_id = "p_" + std::to_string(i);
+    sq.score_id = "sc_" + std::to_string(i % kScoreCount);
+    sq.hd_asset_path = "assets/hd_" + std::to_string(i);
+    sq.lane = (i < 128) ? LaneKind::main_music : LaneKind::effects;
+    sequences.push_back(std::move(sq));
+  }
+
+  const auto t_cat0 = Clock::now();
+  Catalog cat = Catalog::from_data("rnf3-max", 32, std::move(pieces),
+                                   std::move(sequences), std::move(scores));
+  RecognitionPipeline pipe(cat, 60, 1, 48000, 2);
+  const auto t_cat1 = Clock::now();
+  const size_t rss_after_cat = current_working_set_bytes();
+
+  // 2. Per-frame recognition & tracking with 128 active candidates + conditions.
+  NoteEvent ev;
+  ev.signature = 0xBEEFULL;
+  ev.instrument = 0xAA00ULL;
+  ev.pitch = 60;
+  ev.initial_pitch = 60;
+  ev.trusted = true;
+  ConditionValues conds{{"boss", true}, {"phase2", false}, {"water", true}};
+
+  std::vector<double> frame_ms;
+  frame_ms.reserve(1000);
+  for (uint32_t f = 0; f < 1000; ++f) {
+    std::vector<NoteEvent> events;
+    if (f % 16 == 0)
+      events.push_back(ev);
+    const auto t0 = Clock::now();
+    const auto res = pipe.process_frame(f, static_cast<GameTick>(f) * 1ULL, events, conds);
+    const auto t1 = Clock::now();
+    (void)res.game_volume_factor;
+    frame_ms.push_back(to_ms(t1 - t0));
+  }
+  const size_t rss_after_pipe = current_working_set_bytes();
+  const Stats fs = compute_stats(frame_ms);
+
+  // 3. AudioStateV2 capture & restore (32 HD voices + tracked entries).
+  AudioStateV2 st;
+  st.pack_content_identity = "rnf3-max";
+  st.reconstructed_frame = 500;
+  st.chip_settings.fm_trusted_mask = 0x3F;
+  st.chip_settings.psg_trusted_mask = 0x0F;
+  st.chip_settings.dac_trusted = 1;
+  for (uint32_t i = 0; i < 32; ++i) {
+    st.mixer_voices.push_back(
+        {i + 1, "assets/hd_" + std::to_string(i), i * 1000ULL, 44100, 0});
+  }
+  for (uint32_t i = 0; i < 4; ++i) {
+    st.tracked.push_back(
+        {"p_" + std::to_string(i), true, LaneKind::main_music, 500, "",
+         std::nullopt, kQ32One, 0, {1, 2}});
+  }
+  std::vector<uint8_t> state_bytes;
+  std::vector<double> cap_ms;
+  std::vector<double> res_ms;
+  cap_ms.reserve(1000);
+  res_ms.reserve(1000);
+  size_t state_size = 0;
+  for (int i = 0; i < 1000; ++i) {
+    const auto c0 = Clock::now();
+    (void)serialize_audio_state_v2(st, state_bytes);
+    const auto c1 = Clock::now();
+    state_size = state_bytes.size();
+    cap_ms.push_back(to_ms(c1 - c0));
+
+    AudioStateV2 restored;
+    const auto r0 = Clock::now();
+    const auto rr = restore_audio_state_transactional(
+        state_bytes.data(), state_bytes.size(), "rnf3-max", restored, nullptr,
+        nullptr);
+    const auto r1 = Clock::now();
+    (void)rr;
+    res_ms.push_back(to_ms(r1 - r0));
+  }
+  const Stats cs = compute_stats(cap_ms);
+  const Stats rs = compute_stats(res_ms);
+
+  // 4. 32 HD voices + 32 SF2 voices simultaneous mix per frame (735 samples @ 44.1 kHz).
+  HdMixer mixer;
+  auto pcm = std::make_shared<std::vector<int16_t>>(44100 * 2, 500);
+  for (uint64_t k = 1; k <= 32; ++k) {
+    mixer.start(k, pcm, 0, 0, 0.25f, true, false, 0, 0);
+  }
+  const auto sf2_bytes = build_minimal_sf2();
+  AytherSf2 *sf2 = ayther_sf2_new(sf2_bytes.data(), sf2_bytes.size(), 44100);
+  if (sf2) {
+    for (int v = 0; v < 32; ++v) {
+      ayther_sf2_note_on(sf2, v % 16, 48 + (v % 24), 100);
+    }
+  }
+  std::vector<int16_t> mix_buf(735 * 2, 0);
+  std::vector<float> sf2_buf(735 * 2, 0.0f);
+  std::vector<double> mix_sf2_ms;
+  mix_sf2_ms.reserve(1000);
+  for (uint64_t iter = 0; iter < 1000; ++iter) {
+    const auto m0 = Clock::now();
+    mixer.mix_into(mix_buf.data(), 735, iter * 735);
+    if (sf2) {
+      ayther_sf2_render(sf2, sf2_buf.data(), 735);
+    }
+    const auto m1 = Clock::now();
+    mix_sf2_ms.push_back(to_ms(m1 - m0));
+  }
+  const bool sf2_ok = sf2 != nullptr;
+  if (sf2) {
+    ayther_sf2_free(sf2);
+  }
+  const Stats ms = compute_stats(mix_sf2_ms);
+
+  std::printf("RNF3_CATALOG_PREP_MS=%.3f RSS_START_KIB=%zu RSS_CAT_KIB=%zu RSS_PIPE_KIB=%zu\n",
+              to_ms(t_cat1 - t_cat0), rss_start / 1024, rss_after_cat / 1024,
+              rss_after_pipe / 1024);
+  std::printf("RNF3_PIPELINE_FRAME_MS p50=%.4f p95=%.4f p99=%.4f max=%.4f\n",
+              fs.p50, fs.p95, fs.p99, fs.max);
+  std::printf("RNF3_AUDIO_STATE_BYTES=%zu CAPTURE_MS p95=%.4f p99=%.4f max=%.4f\n",
+              state_size, cs.p95, cs.p99, cs.max);
+  std::printf("RNF3_AUDIO_STATE_RESTORE_MS p95=%.4f p99=%.4f max=%.4f\n",
+              rs.p95, rs.p99, rs.max);
+  std::printf("RNF3_MIX_32HD_32SF2_MS sf2_ok=%d p50=%.4f p95=%.4f p99=%.4f max=%.4f\n",
+              sf2_ok ? 1 : 0, ms.p50, ms.p95, ms.p99, ms.max);
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -75,9 +371,13 @@ int main(int argc, char **argv) {
   std::string trust_path;
   std::vector<std::string> take_paths;
 
+  bool rnf3_bench = false;
+
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    if (arg == "--core" && i + 1 < argc) {
+    if (arg == "--rnf3-bench") {
+      rnf3_bench = true;
+    } else if (arg == "--core" && i + 1 < argc) {
       core_path = argv[++i];
     } else if (arg == "--rom" && i + 1 < argc) {
       rom_path = argv[++i];
@@ -88,6 +388,10 @@ int main(int argc, char **argv) {
     } else if (arg == "--take" && i + 1 < argc) {
       take_paths.emplace_back(argv[++i]);
     }
+  }
+
+  if (rnf3_bench) {
+    return run_rnf3_bench();
   }
 
   if (core_path.empty() || rom_path.empty() || pack_path.empty() ||
