@@ -46,7 +46,7 @@
 | window | Frames during which an anchored Sequence silences its member notes and plays its HD recording |
 | voice router | Engine stage that rebuilds the YM2612 and PSG output per channel and passes, scales, silences, or resynthesizes each voice |
 | audio bus | Volume group of an audio replacement: Music, Effects (`sfx`), or Voices |
-| continuity | Per-event playback policy of an HD replacement: category, repeat and transition policies, gain, loop region, and bus ([Audio continuity pack format](AUDIO_CONTINUITY_FORMAT.md)) |
+| continuity | Per-piece/sequence playback policy of an HD replacement: lane, priority, fade, volume, and entry point ([Audio recognition](AUDIO_RECOGNITION.md)) |
 | audio condition | RAM condition (`[[event.condition]]`) that allows an audio replacement only while it holds |
 | manifest schema | Versioned structure of `manifest.toml`; highest implemented value is `2` |
 | integrity index | `integrity.toml` digest metadata covered by a pack signature |

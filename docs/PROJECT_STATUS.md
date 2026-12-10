@@ -78,9 +78,8 @@ procedure is in [Build, test, and release](BUILD_TEST_RELEASE.md).
   a native session rejects them with `unsupported_capability`. The
   `audio_observer` and `render_observer` callbacks work with both providers.
 - The continuity fields `transition_policy`, `entry_point`, the fade durations,
-  the priorities, `max_voices`, and `exclusive_bus`: validated but not applied
-  at playback
-  ([Audio continuity pack format](AUDIO_CONTINUITY_FORMAT.md#what-playback-applies)).
+  the priorities, `max_voices`, and `exclusive_bus`: superseded by
+  [Audio recognition](AUDIO_RECOGNITION.md).
 - SoundFont instruments from a pack's `instruments.toml` during live play: the
   session loads them, but synthesis runs only over the analyzed events of a
   take, so AYTHER Runtime and Play CE never play them.
@@ -95,9 +94,7 @@ legacy `gain` of a Sequence is ignored, a Sequence without a type plays as an
 effect, a condition that blocks a Sequence silences the original music, the
 Music and Effects controls sort most of the game's own music as effects, and
 muting Music or Voices lets the HD voices already playing on that bus run until
-their Sequence ends. The field-level limits are listed in
-[What playback applies](AUDIO_CONTINUITY_FORMAT.md#what-playback-applies) and
-[Related event fields](AUDIO_CONTINUITY_FORMAT.md#related-event-fields).
+their Sequence ends. See [Audio recognition](AUDIO_RECOGNITION.md) for the current model.
 
 ### Outside this repository
 

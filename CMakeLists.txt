@@ -183,7 +183,6 @@ add_library(ayther_engine STATIC EXCLUDE_FROM_ALL
     src/capabilities.cpp
     src/core_probe.cpp
     src/ayther_animation.cpp
-    src/ayther_audio_events.cpp
     src/ayther_background_export.cpp
     src/ayther_components_toml.cpp
     src/ayther_config.cpp

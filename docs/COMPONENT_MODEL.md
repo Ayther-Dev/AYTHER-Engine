@@ -110,8 +110,8 @@ Invariants:
   distinct units and must never be interchanged implicitly.
 
 The live detector produces the same voices and FM/PSG signatures on both
-providers. Pack-level continuity fields are specified in
-[Audio continuity pack format](AUDIO_CONTINUITY_FORMAT.md).
+providers. The current audio recognition and pack format are specified in
+[Audio recognition](AUDIO_RECOGNITION.md).
 
 ## Backgrounds
 

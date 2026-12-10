@@ -98,8 +98,6 @@ bool restores_without_stepping(const std::filesystem::path &rom_path) {
   expected.detector = detector_state(static_cast<std::uint32_t>(frame));
   expected.previous_active_signatures = {0x1100, 0x2200};
   expected.windows = {
-      {obs::AudioHdWindowKind::sequence, 0x31, 0x31, 0, frame + 8, frame + 8,
-       0x03},
       {obs::AudioHdWindowKind::live_sequence, 0x42, 0, 0, frame + 12, frame,
        0x40},
   };

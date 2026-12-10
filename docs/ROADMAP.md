@@ -39,8 +39,7 @@ native package follows the same release controls as the regular packages.
 ## 3. Close the audio replacement gaps
 
 The defects are listed in [Known defects](PROJECT_STATUS.md#known-defects) and
-[What playback applies](AUDIO_CONTINUITY_FORMAT.md#what-playback-applies). In
-order:
+[Audio recognition](AUDIO_RECOGNITION.md). In order:
 
 - Make every authored setting reach playback the same way: apply the legacy
   `gain` when an entry has no `gain_linear`, bake the category AYTHER Lab

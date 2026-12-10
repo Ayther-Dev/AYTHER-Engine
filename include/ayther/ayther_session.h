@@ -48,7 +48,6 @@
 #include "audio_asset_level.h" // AudioAssetLevel (measured level of an asset)
 #include "audio_match_rule.h"  // AudioMatchRule (F3: match rules)
 #include "ayther_animation.h"  // AnimationPlayer / AnimHdFrame / HdPose (C-S2)
-#include "ayther_audio_events.h" // AudioEventSubstitution / AudioEventAssignment (C-A2)
 #include "ayther_core_ffi.h" // AytherTileSub, AytherSpriteSub, *Occurrence (POD)
 #include "ayther_layers.h"   // AytherLayerContent (the pack's Acetates)
 #include "ayther_mode3.h" // Mode3Resolver / EntityInstance (Mode 3, RAM anchoring)
@@ -1574,20 +1573,6 @@ public:
   /// it cannot be read/decoded. It needs no audio device.
   uint32_t audio_asset_frames(const char *path) const;
 
-  // -- audio_events.toml persistence (C-A5) ---------------------------------
-  // It serialises the signature→asset assignments (+ the channel mask of the
-  // detected events, for the runtime) to TOML text; and reloads them. The Lab
-  // writes the text into the .ay / project and reads it back on load. The
-  // events themselves are not saved (they are re-derivable by re-analysing the
-  // take, deterministically).
-  std::string audio_events_toml() const;
-  void load_audio_events_toml(const char *text);
-  /// Loads the assignments from the current pack's `audio_events.toml`
-  /// (runtime). The Lab uses the PROJECT's TOML; the runtime uses the PACK's —
-  /// which is why this is explicit (it is not done in set_pack, so the
-  /// project's are not trampled).
-  void load_audio_events_from_pack();
-
   // -- Recording + replay (R7) -----------------------------------------------
   // record_start() snapshots the current state as the take's initial frame and
   // logs each subsequent step()'s port-0 input. take_recording() moves out the
@@ -2480,15 +2465,6 @@ public:
   /// Events detected by the last resolve_audio_events (so the Lab can
   /// list/assign). Cleared on the next resolve.
   const AytherAudioEvent *audio_events(size_t *count) const noexcept;
-  /// Assigns an HD asset (WAV/OGG/FLAC from the pack) to an event SIGNATURE;
-  /// "" unassigns. It persists across takes; it re-resolves the windows
-  /// immediately.
-  void assign_audio_event(uint64_t signature, const std::string &asset,
-                          bool looping);
-  std::vector<AudioEventAssignment> audio_event_assignments() const;
-  /// Resolved windows (assigned event → range + asset), for the timeline UI.
-  /// Valid until the next resolve/assign.
-  const AytherAudioEventSub *audio_event_subs(size_t *count) const noexcept;
 
   // -- Backgrounds (Components): plane stitcher + per-layer export -----------
   // While capture is ON, produce_frame accumulates the visible cells of planes
@@ -2816,7 +2792,6 @@ private:
                           size_t max_samples = 0,
                           const std::vector<uint64_t> *member_sigs = nullptr,
                           bool dynamic_mute = false);
-  void load_audio_events_toml_impl(const char *text, bool from_pack);
   struct Impl; ///< pimpl: owns the unique_handle<>s + runner + audio
   std::unique_ptr<Impl> impl_;
 };

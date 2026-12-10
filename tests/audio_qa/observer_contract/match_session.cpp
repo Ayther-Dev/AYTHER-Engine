@@ -504,19 +504,10 @@ Result run(unsigned mode) {
   for (std::uint32_t i = 0; i < count; ++i)
     session.assign_audio_event(active[i].signature, "");
   (void)session.step();
-  const std::string catalog =
-      "[[event]]\nsignature='1'\nasset='observer.wav'\nduration=8\nmatch='"
-      "instrument'\ninstrument='0x" +
-      [](std::uint64_t value) {
-        std::array<char, 17> bytes{};
-        (void)std::snprintf(bytes.data(), bytes.size(), "%016llx",
-                            static_cast<unsigned long long>(value));
-        return std::string{bytes.data()};
-      }(active[0].instrument) +
-      "'\n";
-  session.load_audio_events_toml(catalog.c_str());
 #if !defined(QA_SEQUENCE_SESSION)
   session.assign_audio_event(active[0].signature, wav_path.string().c_str());
+  session.set_audio_event_match_rule(active[0].signature,
+                                       ayther::AudioMatchRule::kInstrument);
 #endif
   const ayther::AytherSession::InstrumentAssign instrument{
       active[0].instrument, "missing-observer.sf2", 0, 0, 0, 1.0F};
@@ -550,10 +541,11 @@ Result run(unsigned mode) {
     (void)session.step();
 #if !defined(QA_SEQUENCE_SESSION)
     if (i == 2 || i == 4) {
-      session.load_audio_events_toml(catalog.c_str());
       session.assign_audio_event(active[0].signature,
                                  i == 2 ? wav_path.string().c_str()
                                         : replacement_path.string().c_str());
+      session.set_audio_event_match_rule(active[0].signature,
+                                           ayther::AudioMatchRule::kInstrument);
     }
 #endif
   }
@@ -632,14 +624,14 @@ Result run(unsigned mode) {
       sink.main_output_frames.load(std::memory_order_relaxed) > 0;
 #else
   constexpr std::array<std::size_t, Sink::use_names.size()> expected_uses{
-      32, 24, 2, 30, 10, 18, 42, 10};
-  constexpr std::size_t expected_queries = 168;
-  constexpr std::size_t expected_exact = 54, expected_broad = 56,
-                        expected_absent = 114;
-  constexpr std::size_t expected_candidate_decisions = 56;
+      32, 0, 2, 30, 10, 18, 42, 10};
+  constexpr std::size_t expected_queries = 144;
+  constexpr std::size_t expected_exact = 44, expected_broad = 0,
+                        expected_absent = 100;
+  constexpr std::size_t expected_candidate_decisions = 0;
   const bool playback_valid =
-      sink.playback_requests == 24 && sink.playback_starts == 5 &&
-      sink.playback_maintains == 9 && sink.playback_restarts == 9 &&
+      sink.playback_requests == 14 && sink.playback_starts == 3 &&
+      sink.playback_maintains == 9 && sink.playback_restarts == 1 &&
       sink.playback_replacements == 1 &&
       sink.playback_effects == sink.playback_requests &&
       sink.position_spans > 0 && sink.mix_participants == sink.position_spans &&
@@ -655,7 +647,7 @@ Result run(unsigned mode) {
        sink.absent == expected_absent && sink.replay == 30 &&
        sink.sequence == expected_uses[1] &&
        sink.candidate_decisions == expected_candidate_decisions &&
-       sink.selections == expected_queries && sink.no_matches == 58 &&
+       sink.selections == expected_queries && sink.no_matches == 100 &&
        playback_valid && sink.use_counts == expected_uses);
 #if defined(QA_SEQUENCE_SESSION)
   result.valid =

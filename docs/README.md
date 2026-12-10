@@ -38,7 +38,7 @@ guides or contracts owned by AYTHER Runtime, Lab, Play CE, Web, or Tessera.
 |---|---|---|
 | [Component model](COMPONENT_MODEL.md) | Engine and tooling developers | Grouping, contextual resolution, animation, audio events, backgrounds, and RAM anchoring |
 | [Pack identity specification](IDENTITY_SPECIFICATION.md) | Pack tooling authors and integrators | Bit-exact identity algorithms, known-answer tests, and reimplementation hazards |
-| [Audio continuity pack format](AUDIO_CONTINUITY_FORMAT.md) | Pack authors and Engine consumers | `audio_events.toml` schema, units, validation, rejection policy, and which fields playback applies |
+| [Audio recognition](AUDIO_RECOGNITION.md) | Pack authors and Engine consumers | `audio_recognition.toml` model, completeness, margin, RNF-3 limits, and RF-1..RF-16 traceability |
 | [Audio observation](AUDIO_OBSERVATION.md) | Runtime and QA integrators | Audio QA observer contract |
 | [Render observation](RENDER_OBSERVATION.md) | Runtime and QA integrators | Contract C3: per-frame occurrences, replacements, reasons, and draw outcome |
 | [Visual state](VISUAL_STATE.md) | Runtime and replay integrators | Contract C4: export, restore order, sections, and restore codes |

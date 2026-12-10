@@ -242,19 +242,6 @@ int main(int argc, char** argv) {
                         mask_ok ? "ok" : "FAIL", (unsigned long long)best, bestn,
                         frames_masked, frames_in_win, mismatches, starts);
 
-            // -- C-A5: round-trip de audio_events.toml ------------------------
-            const std::string toml = sess->audio_events_toml();
-            const bool toml_has = toml.find("[[event]]") != std::string::npos
-                               && toml.find("test_hd.ogg") != std::string::npos;
-            sess->clear_audio_event_assignments();
-            const bool cleared = sess->audio_event_assignment_count() == 0;
-            sess->load_audio_events_toml(toml.c_str());
-            const bool reloaded = sess->audio_event_assignment_count() == 1;
-            const bool persist_ok = toml_has && cleared && reloaded;
-            std::printf("[%s] event-sub persist (C-A5): toml=%zuB has=%d cleared=%d reloaded=%d\n",
-                        persist_ok ? "ok" : "FAIL", toml.size(), toml_has, cleared, reloaded);
-            sess->clear_audio_event_assignments();
-
             // -- C-A4 handoff: exportar el audio base del evento a WAV ---------
             uint32_t es = 0, ee = 0; bool ef = false;
             for (uint32_t i = 0; i < ne1 && !ef; ++i)
