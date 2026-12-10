@@ -229,15 +229,14 @@ TrackerStepResult ScoreTracker::process_frame(
   std::vector<bool> part_matched(parts_.size(), false);
   std::vector<NoteEvent> unmatched_events;
 
-  const GameTick min_tick = cursor_tick_ > tolerance_ticks_
-                                ? cursor_tick_ - tolerance_ticks_
-                                : 0;
+  const GameTick min_tick =
+      cursor_tick_ > tolerance_ticks_ ? cursor_tick_ - tolerance_ticks_ : 0;
   const GameTick max_tick = cursor_tick_ + tolerance_ticks_;
-  const auto it_begin = std::lower_bound(
-      score_->notes.begin(), score_->notes.end(), min_tick,
-      [](const ScoreNote &sn, const GameTick tick) {
-        return sn.start_tick < tick;
-      });
+  const auto it_begin =
+      std::lower_bound(score_->notes.begin(), score_->notes.end(), min_tick,
+                       [](const ScoreNote &sn, const GameTick tick) {
+                         return sn.start_tick < tick;
+                       });
   const size_t start_ni =
       static_cast<size_t>(std::distance(score_->notes.begin(), it_begin));
 

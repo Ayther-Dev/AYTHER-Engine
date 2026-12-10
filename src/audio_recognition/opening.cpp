@@ -60,7 +60,8 @@ OpeningRecognizer::process_frame(const uint32_t frame,
     }
 
     std::unordered_set<size_t> active_pieces;
-    active_pieces.reserve(windows_.size() + fres.candidate_piece_indices.size());
+    active_pieces.reserve(windows_.size() +
+                          fres.candidate_piece_indices.size());
     for (const auto &w : windows_) {
       active_pieces.insert(w.piece_index);
     }

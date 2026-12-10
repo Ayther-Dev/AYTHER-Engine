@@ -248,15 +248,14 @@ LateEntryResult LateEntryRecognizer::process_frame(
   for (auto &h : hypotheses_) {
     const auto &t = targets_[h.target_idx];
     const auto &notes = t.score->notes;
-    const GameTick min_tick = h.cursor_tick > tolerance_ticks_
-                                  ? h.cursor_tick - tolerance_ticks_
-                                  : 0;
+    const GameTick min_tick =
+        h.cursor_tick > tolerance_ticks_ ? h.cursor_tick - tolerance_ticks_ : 0;
     const GameTick max_tick = h.cursor_tick + tolerance_ticks_;
-    auto it_begin = std::lower_bound(
-        notes.begin(), notes.end(), min_tick,
-        [](const ScoreNote &sn, const GameTick tick) {
-          return sn.start_tick < tick;
-        });
+    auto it_begin =
+        std::lower_bound(notes.begin(), notes.end(), min_tick,
+                         [](const ScoreNote &sn, const GameTick tick) {
+                           return sn.start_tick < tick;
+                         });
     const size_t start_ni =
         static_cast<size_t>(std::distance(notes.begin(), it_begin));
     for (const auto &ev : filtered_events) {
@@ -351,11 +350,11 @@ LateEntryResult LateEntryRecognizer::process_frame(
       }
     };
 
-    auto it_sig = std::lower_bound(
-        by_signature_.begin(), by_signature_.end(), ev.signature,
-        [](const FlatSigRef &r, const uint64_t sig) {
-          return r.signature < sig;
-        });
+    auto it_sig = std::lower_bound(by_signature_.begin(), by_signature_.end(),
+                                   ev.signature,
+                                   [](const FlatSigRef &r, const uint64_t sig) {
+                                     return r.signature < sig;
+                                   });
     for (; it_sig != by_signature_.end() && it_sig->signature == ev.signature;
          ++it_sig) {
       process_ref({it_sig->target_idx, it_sig->note_idx});

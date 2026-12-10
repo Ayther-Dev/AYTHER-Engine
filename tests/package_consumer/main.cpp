@@ -69,7 +69,8 @@ int main(int argc, char **argv) {
   static_assert(!std::is_copy_constructible_v<ayther::engine::PackWatcher>);
 
   auto *const detector_v2 = ayther_audio_stream_v2_new();
-  if (detector_v2 == nullptr || ayther_audio_stream_v2_count(detector_v2) != 0U) {
+  if (detector_v2 == nullptr ||
+      ayther_audio_stream_v2_count(detector_v2) != 0U) {
     if (detector_v2 != nullptr) {
       ayther_audio_stream_v2_free(detector_v2);
     }

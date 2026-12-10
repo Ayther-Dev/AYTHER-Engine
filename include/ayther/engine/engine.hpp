@@ -11,9 +11,9 @@
 #include <ayther/engine/audio_initial_snapshot.hpp>
 #include <ayther/engine/audio_observation_close.hpp>
 #include <ayther/engine/audio_observation_overflow.hpp>
+#include <ayther/engine/audio_observation_v2.hpp>
 #include <ayther/engine/audio_observation_worker.hpp>
 #include <ayther/engine/audio_observer.hpp>
-#include <ayther/engine/audio_observation_v2.hpp>
 #include <ayther/engine/audio_pcm_queue.hpp>
 #include <ayther/engine/audio_production_limit.hpp>
 #include <ayther/engine/audio_recognition.hpp>

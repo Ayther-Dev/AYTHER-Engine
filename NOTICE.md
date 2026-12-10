@@ -74,9 +74,9 @@
 | `same-file` | 1.0.6 | Unlicense/MIT |
 | `scratch` | 1.0.9 | MIT OR Apache-2.0 |
 | `semver` | 1.0.28 | MIT OR Apache-2.0 |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
+| `serde` | 1.0.228 | MIT OR Apache-2.0 |
+| `serde_core` | 1.0.228 | MIT OR Apache-2.0 |
+| `serde_derive` | 1.0.228 | MIT OR Apache-2.0 |
 | `serde_spanned` | 0.6.9 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
 | `sha2` | 0.11.3 | MIT OR Apache-2.0 |

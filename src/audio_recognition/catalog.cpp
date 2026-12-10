@@ -202,14 +202,16 @@ Catalog Catalog::from_data(std::string content_identity,
 
 void Catalog::resolve_cross_indices() {
   for (auto &p : pieces_) {
-    if (const auto it = score_index_.find(p.score_id); it != score_index_.end()) {
+    if (const auto it = score_index_.find(p.score_id);
+        it != score_index_.end()) {
       p.score_index = it->second;
     }
     p.sequence_indices.clear();
   }
   for (size_t si = 0; si < sequences_.size(); ++si) {
     auto &s = sequences_[si];
-    if (const auto it = score_index_.find(s.score_id); it != score_index_.end()) {
+    if (const auto it = score_index_.find(s.score_id);
+        it != score_index_.end()) {
       s.score_index = it->second;
     }
     if (!s.independent && !s.piece_id.empty()) {

@@ -594,16 +594,16 @@ bool LaneRouter::score_matches_note(const std::string &score_id,
   if (has_sig) {
     return true;
   }
-  const auto has_inst = std::binary_search(
-      inst_to_scores_.begin(), inst_to_scores_.end(),
-      FlatInstScore{observed.instrument, usi, observed.chip},
-      [](const FlatInstScore &a, const FlatInstScore &b) {
-        if (a.instrument != b.instrument)
-          return a.instrument < b.instrument;
-        if (a.chip != b.chip)
-          return a.chip < b.chip;
-        return a.score_idx < b.score_idx;
-      });
+  const auto has_inst =
+      std::binary_search(inst_to_scores_.begin(), inst_to_scores_.end(),
+                         FlatInstScore{observed.instrument, usi, observed.chip},
+                         [](const FlatInstScore &a, const FlatInstScore &b) {
+                           if (a.instrument != b.instrument)
+                             return a.instrument < b.instrument;
+                           if (a.chip != b.chip)
+                             return a.chip < b.chip;
+                           return a.score_idx < b.score_idx;
+                         });
   if (!has_inst) {
     return false;
   }

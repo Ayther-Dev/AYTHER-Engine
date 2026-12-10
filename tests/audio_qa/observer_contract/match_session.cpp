@@ -507,7 +507,7 @@ Result run(unsigned mode) {
 #if !defined(QA_SEQUENCE_SESSION)
   session.assign_audio_event(active[0].signature, wav_path.string().c_str());
   session.set_audio_event_match_rule(active[0].signature,
-                                       ayther::AudioMatchRule::kInstrument);
+                                     ayther::AudioMatchRule::kInstrument);
 #endif
   const ayther::AytherSession::InstrumentAssign instrument{
       active[0].instrument, "missing-observer.sf2", 0, 0, 0, 1.0F};
@@ -545,7 +545,7 @@ Result run(unsigned mode) {
                                  i == 2 ? wav_path.string().c_str()
                                         : replacement_path.string().c_str());
       session.set_audio_event_match_rule(active[0].signature,
-                                           ayther::AudioMatchRule::kInstrument);
+                                         ayther::AudioMatchRule::kInstrument);
     }
 #endif
   }

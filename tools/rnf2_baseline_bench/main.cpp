@@ -81,7 +81,8 @@ std::vector<uint8_t> build_minimal_sf2() {
   smpl.reserve((kSamples + 46) * 2);
   for (size_t i = 0; i < kSamples; ++i) {
     const float t = static_cast<float>(i) / static_cast<float>(kSr);
-    const auto v = static_cast<int16_t>(std::sin(t * 440.0f * 6.2831853f) * 16000.0f);
+    const auto v =
+        static_cast<int16_t>(std::sin(t * 440.0f * 6.2831853f) * 16000.0f);
     smpl.push_back(static_cast<uint8_t>(v & 0xFF));
     smpl.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
   }
@@ -201,7 +202,8 @@ int run_rnf3_bench(const std::string &sf2_path) {
   const size_t rss_start = current_working_set_bytes();
 
   // 1. Catalog in RNF-3 limits: 4,096 pieces, 4,096 sequences, 1,000,000 notes
-  //    (with 128 pieces sharing signature 0xBEEF to stress 128 active candidates).
+  //    (with 128 pieces sharing signature 0xBEEF to stress 128 active
+  //    candidates).
   std::vector<CatalogPiece> pieces;
   std::vector<CatalogSequence> sequences;
   std::vector<CatalogScore> scores;
@@ -214,11 +216,14 @@ int run_rnf3_bench(const std::string &sf2_path) {
   for (size_t s = 0; s < kScoreCount; ++s) {
     CatalogScore sc;
     sc.id = "sc_" + std::to_string(s);
-    const size_t n_notes = kNotesPerScore + (s == 0 ? (1000000 - kNotesPerScore * kScoreCount) : 0);
+    const size_t n_notes =
+        kNotesPerScore +
+        (s == 0 ? (1000000 - kNotesPerScore * kScoreCount) : 0);
     sc.notes.reserve(n_notes);
     for (size_t n = 0; n < n_notes; ++n) {
       ScoreNote sn;
-      sn.signature = (n == 0 && s < 128) ? 0xBEEFULL : (0x100000ULL + s * 10000ULL + n);
+      sn.signature =
+          (n == 0 && s < 128) ? 0xBEEFULL : (0x100000ULL + s * 10000ULL + n);
       sn.instrument = (n == 0 && s < 128) ? 0xAA00ULL : (0x200000ULL + s);
       sn.start_tick = static_cast<uint64_t>(n) * 16ULL;
       sn.end_tick = sn.start_tick + 12ULL;
@@ -252,7 +257,8 @@ int run_rnf3_bench(const std::string &sf2_path) {
   const auto t_cat1 = Clock::now();
   const size_t rss_after_cat = current_working_set_bytes();
 
-  // 2. Per-frame recognition & tracking with 128 active candidates + conditions.
+  // 2. Per-frame recognition & tracking with 128 active candidates +
+  // conditions.
   NoteEvent ev;
   ev.signature = 0xBEEFULL;
   ev.instrument = 0xAA00ULL;
@@ -268,7 +274,8 @@ int run_rnf3_bench(const std::string &sf2_path) {
     if (f % 16 == 0)
       events.push_back(ev);
     const auto t0 = Clock::now();
-    const auto res = pipe.process_frame(f, static_cast<GameTick>(f) * 1ULL, events, conds);
+    const auto res =
+        pipe.process_frame(f, static_cast<GameTick>(f) * 1ULL, events, conds);
     const auto t1 = Clock::now();
     (void)res.game_volume_factor;
     frame_ms.push_back(to_ms(t1 - t0));
@@ -288,9 +295,15 @@ int run_rnf3_bench(const std::string &sf2_path) {
         {i + 1, "assets/hd_" + std::to_string(i), i * 1000ULL, 44100, 0});
   }
   for (uint32_t i = 0; i < 4; ++i) {
-    st.tracked.push_back(
-        {"p_" + std::to_string(i), true, LaneKind::main_music, 500, "",
-         std::nullopt, kQ32One, 0, {1, 2}});
+    st.tracked.push_back({"p_" + std::to_string(i),
+                          true,
+                          LaneKind::main_music,
+                          500,
+                          "",
+                          std::nullopt,
+                          kQ32One,
+                          0,
+                          {1, 2}});
   }
   std::vector<uint8_t> state_bytes;
   std::vector<double> cap_ms;
@@ -317,7 +330,8 @@ int run_rnf3_bench(const std::string &sf2_path) {
   const Stats cs = compute_stats(cap_ms);
   const Stats rs = compute_stats(res_ms);
 
-  // 4. 32 HD voices + 32 SF2 voices simultaneous mix per frame (735 samples @ 44.1 kHz).
+  // 4. 32 HD voices + 32 SF2 voices simultaneous mix per frame (735 samples
+  // @ 44.1 kHz).
   HdMixer mixer;
   auto pcm = std::make_shared<std::vector<int16_t>>(44100 * 2, 500);
   for (uint64_t k = 1; k <= 32; ++k) {
@@ -364,17 +378,20 @@ int run_rnf3_bench(const std::string &sf2_path) {
   }
   const Stats ms = compute_stats(mix_sf2_ms);
 
-  std::printf("RNF3_CATALOG_PREP_MS=%.3f RSS_START_KIB=%zu RSS_CAT_KIB=%zu RSS_PIPE_KIB=%zu\n",
+  std::printf("RNF3_CATALOG_PREP_MS=%.3f RSS_START_KIB=%zu RSS_CAT_KIB=%zu "
+              "RSS_PIPE_KIB=%zu\n",
               to_ms(t_cat1 - t_cat0), rss_start / 1024, rss_after_cat / 1024,
               rss_after_pipe / 1024);
   std::printf("RNF3_PIPELINE_FRAME_MS p50=%.4f p95=%.4f p99=%.4f max=%.4f\n",
               fs.p50, fs.p95, fs.p99, fs.max);
-  std::printf("RNF3_AUDIO_STATE_BYTES=%zu CAPTURE_MS p95=%.4f p99=%.4f max=%.4f\n",
-              state_size, cs.p95, cs.p99, cs.max);
+  std::printf(
+      "RNF3_AUDIO_STATE_BYTES=%zu CAPTURE_MS p95=%.4f p99=%.4f max=%.4f\n",
+      state_size, cs.p95, cs.p99, cs.max);
   std::printf("RNF3_AUDIO_STATE_RESTORE_MS p95=%.4f p99=%.4f max=%.4f\n",
               rs.p95, rs.p99, rs.max);
-  std::printf("RNF3_MIX_32HD_32SF2_MS sf2_ok=%d p50=%.4f p95=%.4f p99=%.4f max=%.4f\n",
-              sf2_ok ? 1 : 0, ms.p50, ms.p95, ms.p99, ms.max);
+  std::printf(
+      "RNF3_MIX_32HD_32SF2_MS sf2_ok=%d p50=%.4f p95=%.4f p99=%.4f max=%.4f\n",
+      sf2_ok ? 1 : 0, ms.p50, ms.p95, ms.p99, ms.max);
   return 0;
 }
 

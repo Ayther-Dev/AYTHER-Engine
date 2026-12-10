@@ -33,8 +33,8 @@ int test_a1() {
   seq.score_id = "sc1";
   seq.hd_asset_path = "audio/boss.ogg";
   seq.volume_eighth_db = -96; // -12 dB (~0.251 linear)
-  const auto cat = ayther::audio_recognition::Catalog::from_data(
-      "id1", 8, {}, {seq}, {});
+  const auto cat =
+      ayther::audio_recognition::Catalog::from_data("id1", 8, {}, {seq}, {});
   const auto *found = cat.find_sequence("seq1");
   if (!found || found->volume_eighth_db != -96) {
     return fail_symptom("A1", "CatalogSequence lost authored volume_eighth_db");
@@ -48,8 +48,8 @@ int test_a2() {
   piece.id = "p2";
   piece.score_id = "sc2";
   piece.lane = ayther::audio_recognition::LaneKind::main_music;
-  const auto cat = ayther::audio_recognition::Catalog::from_data(
-      "id2", 8, {piece}, {}, {});
+  const auto cat =
+      ayther::audio_recognition::Catalog::from_data("id2", 8, {piece}, {}, {});
   const auto *found = cat.find_piece("p2");
   if (!found ||
       found->lane != ayther::audio_recognition::LaneKind::main_music) {
@@ -76,15 +76,16 @@ int test_a4() {
   sn.instrument = 0xAAAAULL;
   sn.match_rule = ayther::audio_recognition::MatchRule::instrument_only;
   sn.variants.push_back(
-      {0x4445ULL, 0xAAAAULL, 60, ayther::audio_recognition::MatchRule::instrument_only});
+      {0x4445ULL, 0xAAAAULL, 60,
+       ayther::audio_recognition::MatchRule::instrument_only});
   sc.notes.push_back(sn);
   ayther::audio_recognition::CatalogSequence seq;
   seq.id = "seq4";
   seq.piece_id = "p4";
   seq.score_id = "sc4";
   seq.volume_eighth_db = -48;
-  const auto cat = ayther::audio_recognition::Catalog::from_data(
-      "id4", 8, {}, {seq}, {sc});
+  const auto cat =
+      ayther::audio_recognition::Catalog::from_data("id4", 8, {}, {seq}, {sc});
   const auto *found = cat.find_sequence("seq4");
   if (!found || found->volume_eighth_db != -48) {
     return fail_symptom("A4", "variant sequence lost authored volume");
@@ -166,7 +167,8 @@ int test_a7() {
               nullptr, ayther::RepeatPolicy::continue_playback,
               ayther::TransitionPolicy::cut, ayther::AudioCategory::music);
   if (mixer.voice_count() > 1) {
-    return fail_symptom("A7", "exclusive music category allowed multiple voices");
+    return fail_symptom("A7",
+                        "exclusive music category allowed multiple voices");
   }
   return pass_symptom("A7");
 }
@@ -177,8 +179,8 @@ int test_a8() {
   piece.id = "p8";
   piece.score_id = "sc8";
   piece.lane = ayther::audio_recognition::LaneKind::secondary_music;
-  const auto cat = ayther::audio_recognition::Catalog::from_data(
-      "id8", 8, {piece}, {}, {});
+  const auto cat =
+      ayther::audio_recognition::Catalog::from_data("id8", 8, {piece}, {}, {});
   const auto *found = cat.find_piece("p8");
   if (!found ||
       found->lane != ayther::audio_recognition::LaneKind::secondary_music) {
@@ -216,8 +218,8 @@ int test_a10() {
   seq.fade_out_ms = 200;
   seq.entry_point_samples = 4800;
   seq.lane = ayther::audio_recognition::LaneKind::main_music;
-  const auto cat = ayther::audio_recognition::Catalog::from_data(
-      "id10", 8, {}, {seq}, {});
+  const auto cat =
+      ayther::audio_recognition::Catalog::from_data("id10", 8, {}, {seq}, {});
   const auto *found = cat.find_sequence("seq10");
   if (!found || found->volume_eighth_db != -24 || found->fade_in_ms != 50 ||
       found->fade_out_ms != 200 || found->entry_point_samples != 4800 ||
