@@ -198,7 +198,7 @@ void test_session_lifecycle_and_ci_smoke() {
   const auto us =
       std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
   std::printf("T-7.07 AudioStateV2 capture: %zu bytes in %lld us\n", buf.size(),
-              us);
+              static_cast<long long>(us));
   TEST_CHECK(ok && buf.size() <= kMaxAudioStateBytes);
   TEST_CHECK(us < 500);
 }
