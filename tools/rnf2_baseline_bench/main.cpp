@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -194,7 +195,7 @@ std::vector<uint8_t> build_minimal_sf2() {
   return chunk("RIFF", body);
 }
 
-int run_rnf3_bench() {
+int run_rnf3_bench(const std::string &sf2_path) {
   using namespace ayther::audio_recognition;
 
   const size_t rss_start = current_working_set_bytes();
@@ -322,9 +323,24 @@ int run_rnf3_bench() {
   for (uint64_t k = 1; k <= 32; ++k) {
     mixer.start(k, pcm, 0, 0, 0.25f, true, false, 0, 0);
   }
-  const auto sf2_bytes = build_minimal_sf2();
+  std::vector<uint8_t> sf2_bytes;
+  if (!sf2_path.empty()) {
+    std::ifstream ifs(sf2_path, std::ios::binary | std::ios::ate);
+    if (ifs) {
+      const auto sz = ifs.tellg();
+      if (sz > 0) {
+        sf2_bytes.resize(static_cast<size_t>(sz));
+        ifs.seekg(0, std::ios::beg);
+        ifs.read(reinterpret_cast<char *>(sf2_bytes.data()), sz);
+      }
+    }
+  }
+  if (sf2_bytes.empty()) {
+    sf2_bytes = build_minimal_sf2();
+  }
   AytherSf2 *sf2 = ayther_sf2_new(sf2_bytes.data(), sf2_bytes.size(), 44100);
   if (sf2) {
+    ayther_sf2_program(sf2, 0, 26);
     for (int v = 0; v < 32; ++v) {
       ayther_sf2_note_on(sf2, v % 16, 48 + (v % 24), 100);
     }
@@ -372,11 +388,14 @@ int main(int argc, char **argv) {
   std::vector<std::string> take_paths;
 
   bool rnf3_bench = false;
+  std::string sf2_path;
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--rnf3-bench") {
       rnf3_bench = true;
+    } else if (arg == "--sf2" && i + 1 < argc) {
+      sf2_path = argv[++i];
     } else if (arg == "--core" && i + 1 < argc) {
       core_path = argv[++i];
     } else if (arg == "--rom" && i + 1 < argc) {
@@ -391,7 +410,7 @@ int main(int argc, char **argv) {
   }
 
   if (rnf3_bench) {
-    return run_rnf3_bench();
+    return run_rnf3_bench(sf2_path);
   }
 
   if (core_path.empty() || rom_path.empty() || pack_path.empty() ||
