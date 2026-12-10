@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-foreach(_required IN ITEMS QA_WORKSPACE_ROOT QA_MATCH_SESSION
-                           QA_SEQUENCE_SESSION)
+foreach(_required IN ITEMS QA_WORKSPACE_ROOT QA_MATCH_SESSION)
   if(NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
     message(FATAL_ERROR "Missing required variable: ${_required}")
   endif()
@@ -18,7 +17,7 @@ if(NOT index_hash STREQUAL
   message(FATAL_ERROR "The independent frozen oracle index changed")
 endif()
 
-foreach(executable IN ITEMS QA_MATCH_SESSION QA_SEQUENCE_SESSION)
+foreach(executable IN ITEMS QA_MATCH_SESSION)
   execute_process(COMMAND "${CMAKE_COMMAND}" -E env SDL_AUDIO_DRIVER=dummy
                           "${${executable}}"
                   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)

@@ -531,7 +531,7 @@ struct AytherSession::Impl {
   void
   add_sequence_origin(const audio_qa::SequenceInputSource &origin) noexcept {
     if (qa_sequence_origins)
-      qa_sequence_origins->append(origin);
+      qa_sequence_origins->add(origin);
   }
   std::string_view sequence_origin_status() const noexcept {
     if (!qa_observer.on_fact)
@@ -543,7 +543,7 @@ struct AytherSession::Impl {
   std::span<const audio_qa::SequenceInputSource>
   sequence_origins() const noexcept {
     return qa_sequence_origins
-               ? qa_sequence_origins->view()
+               ? qa_sequence_origins->rows()
                : std::span<const audio_qa::SequenceInputSource>{};
   }
   bool qa_detector_complete = true;
@@ -744,7 +744,6 @@ struct AytherSession::Impl {
   // resuelven sobre los eventos de la toma (resolve_audio_events); el bloque
   // de audio de produce_frame consulta mute_at/triggers_at por frame. El
   // cache de eventos permite re-resolver al (des)asignar sin re-detectar.
-  AudioEventSubstitution audio_evt;
   std::vector<AytherAudioEvent> audio_events_cache;
 
   // Animaciones C-S2 (Componentes): playback HD en fase. resolve() corre en
@@ -1393,12 +1392,6 @@ struct AytherSession::Impl {
     return AudioBus::Sfx;
   }
   AudioPlaybackPolicy playback_policy_of(uint64_t sig) const {
-    if (const auto it = audio_event_continuity.find(sig);
-        it != audio_event_continuity.end()) {
-      const auto &value = it->second;
-      return {value.category, value.repeat, value.transition, value.max_voices,
-              value.exclusive_bus};
-    }
     switch (bus_of_signature(sig)) {
     case AudioBus::Music:
       return default_audio_playback_policy(AudioCategory::music);
@@ -1500,7 +1493,6 @@ struct AytherSession::Impl {
   std::vector<AytherAudioEvent>
       audio_events; // eventos detectados por el último analyze_audio_events
   void audio_events_changed() {
-    seq_anchor_for_n = SIZE_MAX;
     synth_oneshot_for_n = SIZE_MAX;
     synth_oneshot_cache.clear();
   }
@@ -1546,15 +1538,9 @@ struct AytherSession::Impl {
   /// aplicaba ese valor fijo, asi que un pack sin el dato suena igual.
   std::unordered_map<uint64_t, float> audio_event_gain;
   float gain_of(uint64_t sig) const {
-    if (const auto it = audio_event_continuity.find(sig);
-        it != audio_event_continuity.end())
-      return it->second.gain_linear;
     const auto it = audio_event_gain.find(sig);
     return it == audio_event_gain.end() ? 1.0f : it->second;
   }
-  /// RF-17.7 schema 1. Preserva el objeto completo aunque algunos campos se
-  /// consuman en fases posteriores (fundidos, prioridades y entry point).
-  std::unordered_map<uint64_t, AudioContinuityConfig> audio_event_continuity;
   /// : gate de condiciones — vive en el CORE (el mismo evaluador que
   /// usan los tiles). NULL cuando el pack no trae ninguna condicion, que es
   /// el caso normal: asi no se consulta nada por frame.
@@ -1598,47 +1584,6 @@ struct AytherSession::Impl {
   /// anclaje por firma (segmentación: una ocurrencia interna no re-ancla).
   std::unordered_map<uint64_t, std::vector<uint64_t>> audio_event_head;
   std::unordered_map<uint64_t, uint64_t> audio_event_seq_next;
-  /// : las entradas de SECUENCIA del catálogo como las ve el anclaje.
-  std::vector<SeqAnchorSub> audio_event_seq_view() const {
-    std::vector<SeqAnchorSub> v;
-    for (const auto &[sig, dur] : audio_event_duration) {
-      if (!dur)
-        continue;
-      SeqAnchorSub a;
-      a.key = sig;
-      a.trigger_signature = sig;
-      a.duration_frames = dur;
-      // El paso del pack. Ausente = 0 = la política segmenta por la
-      // ventana; hasta que el pack pudo transportarlo, ÉSE era el único
-      // comportamiento posible acá y el camino vivo era el único que
-      // llevaba un paso de verdad.
-      const auto sp = audio_event_span.find(sig);
-      if (sp != audio_event_span.end())
-        a.span_frames = sp->second;
-      const auto as = audio_event_assign.find(sig);
-      a.enabled = as != audio_event_assign.end() && !as->second.empty();
-      const auto lp = audio_event_looping.find(sig);
-      a.looping = lp != audio_event_looping.end() && lp->second;
-      const auto ms = audio_event_members.find(sig);
-      if (ms != audio_event_members.end())
-        a.signatures = ms->second;
-      const auto hd = audio_event_head.find(sig);
-      if (hd != audio_event_head.end())
-        a.head = hd->second;
-      {
-        // Rule 6 runs between exclusive Sequences (music / ambience) only.
-        const auto category = playback_policy_of(sig).category;
-        a.exclusive = category == AudioCategory::music ||
-                      category == AudioCategory::ambient;
-      }
-      v.push_back(std::move(a));
-    }
-    std::sort(v.begin(), v.end(),
-              [](const SeqAnchorSub &x, const SeqAnchorSub &y) {
-                return x.key < y.key;
-              });
-    return v;
-  }
   //  F3: regla de match por asignación (opt-in; ausente = exacta legacy)
   // + índice instrumento→asignaciones para resolver una voz en O(1). El
   // índice se RECONSTRUYE al mutar asignaciones/reglas (nunca por frame).
@@ -1771,27 +1716,6 @@ struct AytherSession::Impl {
     qa_match_complete = qa_match_complete && observation.complete();
     return resolved;
   }
-  struct SeqWindow {
-    uint64_t end;
-    uint32_t mask;
-    uint64_t sig;
-    uint64_t start = 0;
-    /// : instruments of the members this window has seen. A member that
-    /// fades keeps its timbre and changes its signature (the signature hashes
-    /// the carrier TL); an event with one of these instruments is the member
-    /// at another volume — muted, never a replacement.
-    std::vector<uint64_t> member_instruments;
-  };
-  std::vector<SeqWindow> audio_seq_windows;
-  /// : anclas de TODAS las subs de Secuencia, calculadas en UNA pasada
-  /// conjunta sobre audio_events (ver seq_anchor_table). Cache por (cantidad
-  /// de eventos, generación de subs): el set de subs se re-manda cada frame
-  /// pero sólo cambia de generación cuando cambia de verdad.
-  std::unordered_map<uint64_t, std::vector<uint32_t>> seq_anchor_cache;
-  std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>>
-      seq_anchor_window_cache;
-  size_t seq_anchor_for_n = SIZE_MAX;
-  uint64_t seq_anchor_for_gen = UINT64_MAX;
   uint64_t audio_seq_subs_gen = 0;
   // EM-1: cámara en espacio de NIVEL — unwrap secuencial del scroll por
   // plano (A/B). Discontinuidad de frame (seek/scrub/catch-up) re-ancla.
@@ -2370,26 +2294,6 @@ struct AytherSession::Impl {
     }
   }
 
-  /// : range-mute del catálogo del pack, transaccional — reemplaza al
-  /// mute_at plano de AudioEventSubstitution. El frame se descarta solo si
-  /// alguna sustitución que lo cubre está silenciada por el artista
-  /// (intención) o tiene su asset del pack LISTO y sin fallo de arranque:
-  /// un asset roto en el pack ya no deja su ventana en silencio.
-  bool pack_evt_mute_at(uint64_t f) {
-    const AytherAudioEventSub *s = audio_evt.subs();
-    const uint32_t n = audio_evt.sub_count();
-    for (uint32_t i = 0; i < n; ++i) {
-      if (f < s[i].start_frame || f > s[i].end_frame)
-        continue;
-      if (signature_muted(s[i].signature, 0))
-        return true;
-      if (!hd_failed_keys.count(s[i].signature) && pack &&
-          audio.asset_ready_pack(pack.get(), s[i].asset_path))
-        return true;
-    }
-    return false;
-  }
-
   /// ¿Este evento YA tiene quien lo reemplace? Si lo tiene, su voz original
   /// no debe sonar — y ésa es toda la diferencia entre el modelo viejo y éste:
   /// antes había que ACERTAR una ventana de mute, ahora la voz simplemente no
@@ -2491,24 +2395,6 @@ struct AytherSession::Impl {
       if (const auto it = audio_event_assign.find(asig);
           it != audio_event_assign.end() && hd_can_sound(asig, it->second))
         return true;
-    // Ventanas per-firma vivas (packs: [[event]] con duration/members).
-    for (const auto &w : audio_seq_windows) {
-      if (frame_index > w.end)
-        continue;
-      const auto wit = audio_event_assign.find(w.sig);
-      if (wit == audio_event_assign.end() || !hd_can_sound(w.sig, wit->second))
-        continue; //
-      const auto mit = audio_event_members.find(w.sig);
-      if (mit == audio_event_members.end() || mit->second.empty()) {
-        // Packs viejos sin members: range-mute de la máscara.
-        if (w.mask & chan_bit(ctx.chip, ctx.channel))
-          return true;
-      } else if (sig == w.sig ||
-                 std::find(mit->second.begin(), mit->second.end(), sig) !=
-                     mit->second.end()) {
-        return true;
-      }
-    }
     // Ventanas de Secuencia de autoría (Lab): miembro exacto, disparadora,
     // o el timbre del disparador bajo regla ( F3 — la voz variante de
     // la transición calla junto con las exactas).
@@ -3922,83 +3808,8 @@ struct AytherSession::Impl {
   /// reiniciaba el HD ~1 s después del arranque (reporte 2026-07-23). Una
   /// repetición REAL (tras el fin de la ventana) sí re-ancla y re-dispara.
   /// audio_events va en orden de frame (el detector procesa secuencial).
-  bool seq_sub_anchor(const AudioSeqSub &sq, uint32_t f, uint32_t *anchor) {
-    (void)seq_anchors_of(sq);
-    const auto it = seq_anchor_window_cache.find(sq.key);
-    if (it == seq_anchor_window_cache.end())
-      return false;
-    bool found = false;
-    for (const auto &[a, end] : it->second) {
-      if (a > f)
-        break; // orden ascendente
-      if (f < end) {
-        found = true; // el ancla MÁS RECIENTE que cubre f gana
-        *anchor = a;
-      }
-    }
-    return found;
-  }
-
-  /// : anclas de TODAS las subs en UNA pasada conjunta (segmentación
-  /// greedy + RECLAMO entre Secuencias + prioridad en el empate) — el
-  /// algoritmo vive en audio_seq_anchor.h (puro, con su oráculo). Caso
-  /// real (reporte 2026-08-21, Golden Axe): «The Battle - Intro» y «- Loop»
-  /// comparten 26 firmas y sonaban las dos a la vez.
-  /// : las subs de Secuencia como las ve el anclaje (replay y vivo).
-  std::vector<SeqAnchorSub> seq_anchor_view() const {
-    std::vector<SeqAnchorSub> subs;
-    subs.reserve(audio_seq_subs.size());
-    for (const auto &s : audio_seq_subs) {
-      SeqAnchorSub v;
-      v.key = s.key;
-      v.trigger_signature = s.trigger_signature;
-      v.duration_frames = s.duration_frames;
-      v.span_frames = s.span_frames;
-      v.enabled = !s.asset.empty() || s.muted;
-      v.signatures = s.signatures;
-      v.head = s.head_signatures;
-      {
-        const auto category = playback_policy_of(s.trigger_signature).category;
-        v.exclusive = category == AudioCategory::music ||
-                      category == AudioCategory::ambient;
-      }
-      v.looping = s.looping;
-      subs.push_back(std::move(v));
-    }
-    return subs;
-  }
-  const std::vector<uint32_t> &seq_anchors_of(const AudioSeqSub &sq) {
-    if (seq_anchor_for_n != audio_events.size() ||
-        seq_anchor_for_gen != audio_seq_subs_gen) {
-      seq_anchor_for_n = audio_events.size();
-      seq_anchor_for_gen = audio_seq_subs_gen;
-      const std::vector<SeqAnchorSub> subs = seq_anchor_view();
-      audio_qa::SequenceObservation trace(qa_observer, qa_identities,
-                                          {frame_index,
-                                           audio_qa::SequenceUse::replay_table,
-                                           qa_analysis_outputs});
-      const auto finish = [&](const SeqAnchorResolutionView &value) noexcept {
-        (void)trace(value);
-      };
-      seq_anchor_window_cache = seq_anchor_table_decided_with_ends(
-          audio_events.size(),
-          [&](size_t i) { return audio_events[i].signature; },
-          [&](size_t i) { return audio_events[i].start_frame; },
-          [&](size_t i) { return audio_events[i].end_frame; }, subs,
-          [&](const SeqAnchorFrameView &frame) noexcept { trace.begin(frame); },
-          trace, trace, finish);
-      seq_anchor_cache.clear();
-      for (const auto &[key, wins] : seq_anchor_window_cache) {
-        auto &starts = seq_anchor_cache[key];
-        starts.reserve(wins.size());
-        for (const auto &[a, _end] : wins)
-          starts.push_back(a);
-      }
-      qa_sequence_complete = qa_sequence_complete && trace.complete();
-    }
-    static const std::vector<uint32_t> kNone;
-    const auto it = seq_anchor_cache.find(sq.key);
-    return it == seq_anchor_cache.end() ? kNone : it->second;
+  bool seq_sub_anchor(const AudioSeqSub &, uint32_t, uint32_t *) {
+    return false;
   }
 
   /// Prioridad ASSET > SF2 > original (reporte 2026-07-31): ¿en el frame f
@@ -4343,8 +4154,6 @@ struct AytherSession::Impl {
     };
     if (const std::string t = read_text("animations.toml"); !t.empty())
       parse_animations_toml(t, anim);
-    if (const std::string t = read_text("audio_events.toml"); !t.empty())
-      parse_audio_events_toml(t, audio_evt);
 
     //  EM-8.2: el gate del ENSANCHADO. Lo compila el CORE (camino A,
     // igual que el de audio): un segundo evaluador del dialecto de

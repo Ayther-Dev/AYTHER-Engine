@@ -27,7 +27,6 @@
 // Sin ROM, sin core, sin GPU: writer y parser son funciones puras.
 // ---------------------------------------------------------------------------
 #include "ayther_animation.h"
-#include "ayther_audio_events.h"
 #include "ayther_components_toml.h"
 
 #include <cstdio>
@@ -37,16 +36,13 @@
 #include <string>
 #include <vector>
 
-// ayther_components_toml.cpp también aloja los parsers de animations.toml y
-// audio_events.toml, que llaman a estos dos métodos —y sólo a estos dos— de
-// otras TUs del motor. Se resuelven acá con cuerpos vacíos para que el test
-// quede PURO: linkear ayther_engine entero por dos símbolos arrastraría SDL y
-// Vulkan a una prueba que sólo mira texto. Ninguno de los dos se ejecuta: este
-// test no toca esas dos familias.
+// ayther_components_toml.cpp también aloja el parser de animations.toml,
+// que llama a este método de otra TU del motor. Se resuelve acá con cuerpo
+// vacío para que el test quede PURO: linkear ayther_engine entero arrastraría
+// SDL y Vulkan a una prueba que sólo mira texto.
 namespace ayther {
 void AnimationPlayer::define(uint64_t, const std::string &, const HdPose *,
                              uint32_t, int) {}
-void AudioEventSubstitution::assign(uint64_t, const std::string &, bool) {}
 } // namespace ayther
 
 namespace {
@@ -601,115 +597,6 @@ int main() {
           "se lee");
     check(parse_audio_event_loops("[[event\n").empty(),
           "loop: documento roto = vacio, sin crash");
-  }
-
-  // -- RF-17.7 / QA-278: continuidad schema 1 y compatibilidad legacy ----
-  {
-    const std::string modern =
-        "[[event]]\nsignature = \"0x00000000dddd0001\"\nasset = "
-        "\"ambient.ogg\"\n"
-        "continuity_schema = 1\ncategory = \"ambient\"\n"
-        "repeat_policy = \"restart\"\ntransition_policy = \"fade\"\n"
-        "entry_point = 6000\nfade_in_duration_ns = 500000000\n"
-        "fade_out_duration_ns = 750000000\ngain_linear = 0.375\n"
-        "sequence_priority = -3\nbus_priority = 9\nmax_voices = 4\n"
-        "exclusive_bus = false\nbus = \"cave_ambience\"\n";
-    const auto parsed = parse_audio_continuity_toml(modern);
-    check(parsed.ok && !parsed.used_legacy_defaults &&
-              parsed.values.size() == 1,
-          "continuidad: schema 1 se negocia y carga");
-    const auto &c = parsed.values.at(0xdddd0001ull);
-    check(c.category == AudioCategory::ambient &&
-              c.repeat == RepeatPolicy::restart &&
-              c.transition == TransitionPolicy::fade,
-          "continuidad: aplica categoria, repeticion y transicion explicitas");
-    check(c.entry_point == 6000 && c.fade_in_ns == 500000000 &&
-              c.fade_out_ns == 750000000 && c.gain_linear == 0.375F,
-          "continuidad: aplica posicion, fundidos y ganancia sin cambiar "
-          "unidades");
-    check(c.sequence_priority == -3 && c.bus_priority == 9 &&
-              c.max_voices == 4 && !c.exclusive_bus && c.bus == "cave_ambience",
-          "continuidad: aplica prioridades, voces, exclusividad y bus");
-
-    const auto legacy = parse_audio_continuity_toml(
-        "[[event]]\nsignature = \"0x00000000dddd0002\"\n"
-        "asset = \"legacy.ogg\"\nbus = \"music\"\n");
-    check(legacy.ok && legacy.used_legacy_defaults && legacy.values.size() == 1,
-          "continuidad: un pack antiguo activa compatibilidad explicita");
-    const auto &old = legacy.values.at(0xdddd0002ull);
-    check(old.category == AudioCategory::music &&
-              old.repeat == RepeatPolicy::continue_playback &&
-              old.transition == TransitionPolicy::cut && old.max_voices == 1 &&
-              old.exclusive_bus,
-          "continuidad: legacy deriva exactamente los defaults T02 por "
-          "categoria");
-
-    const auto future = parse_audio_continuity_toml(
-        "[[event]]\nsignature = \"0x00000000dddd0003\"\nasset = \"x.ogg\"\n"
-        "continuity_schema = 2\ncategory = \"music\"\n");
-    check(!future.ok && future.values.empty() &&
-              future.diagnostic.find("continuity_schema") != std::string::npos,
-          "continuidad: una version futura se rechaza con diagnostico");
-
-    const auto invalid_loop = parse_audio_continuity_toml(
-        "[[event]]\nsignature = \"0x00000000dddd0010\"\nasset = \"x.ogg\"\n"
-        "continuity_schema = 1\ncategory = \"music\"\n"
-        "repeat_policy = \"continue\"\ntransition_policy = \"cut\"\n"
-        "loop_begin = 900\nloop_end = 100\nbus = \"music\"\n");
-    check(!invalid_loop.ok && invalid_loop.values.empty() &&
-              invalid_loop.diagnostic.find("0x00000000dddd0010") !=
-                  std::string::npos &&
-              invalid_loop.diagnostic.find("loop_end") != std::string::npos &&
-              invalid_loop.diagnostic.find("100") != std::string::npos &&
-              invalid_loop.diagnostic.find("> 900") != std::string::npos,
-          "continuidad: loop invertido identifica secuencia, campo, valor y "
-          "rango");
-
-    const auto invalid_fade = parse_audio_continuity_toml(
-        "[[event]]\nsignature = \"0x00000000dddd0011\"\nasset = \"x.ogg\"\n"
-        "continuity_schema = 1\ncategory = \"effect\"\n"
-        "repeat_policy = \"overlap\"\ntransition_policy = \"cut\"\n"
-        "fade_in_duration_ns = 1\nbus = \"effects\"\n");
-    check(!invalid_fade.ok &&
-              invalid_fade.diagnostic.find("fade_in_duration_ns") !=
-                  std::string::npos &&
-              invalid_fade.diagnostic.find("transition_policy=fade") !=
-                  std::string::npos,
-          "continuidad: un fundido incompatible no se normaliza en silencio");
-
-    const auto invalid_gain = parse_audio_continuity_toml(
-        "[[event]]\nsignature = \"0x00000000dddd0012\"\nasset = \"x.ogg\"\n"
-        "continuity_schema = 1\ncategory = \"voice\"\n"
-        "repeat_policy = \"restart\"\ntransition_policy = \"cut\"\n"
-        "gain_linear = 4.25\nbus = \"voice\"\n");
-    check(!invalid_gain.ok &&
-              invalid_gain.diagnostic.find("gain_linear") !=
-                  std::string::npos &&
-              invalid_gain.diagnostic.find("4.25") != std::string::npos &&
-              invalid_gain.diagnostic.find("[0, 4]") != std::string::npos,
-          "continuidad: ganancia fuera de rango informa valor y rango");
-
-    const auto fixture_path =
-        std::filesystem::path(AYTHER_RF18_SCHEMA1_FIXTURE);
-    std::ifstream fixture_file(fixture_path, std::ios::binary);
-    const std::string fixture((std::istreambuf_iterator<char>(fixture_file)),
-                              std::istreambuf_iterator<char>());
-    const auto shared = parse_audio_continuity_toml(fixture);
-    check(shared.ok && shared.values.size() == 1,
-          "QA-280: Engine consume el fixture schema 1 compartido");
-    if (shared.ok && shared.values.size() == 1) {
-      const auto &f = shared.values.begin()->second;
-      check(
-          f.category == AudioCategory::ambient &&
-              f.repeat == RepeatPolicy::restart &&
-              f.transition == TransitionPolicy::fade && f.loop_begin == 44100 &&
-              f.loop_end == 88200 && f.entry_point == 6000 &&
-              f.fade_in_ns == 500000000 && f.fade_out_ns == 750000000 &&
-              f.gain_linear == 0.375F && f.sequence_priority == -3 &&
-              f.bus_priority == 9 && f.max_voices == 4 && !f.exclusive_bus &&
-              f.bus == "cave_ambience",
-          "QA-280: fixture compartido coincide semanticamente campo por campo");
-    }
   }
 
   std::printf(g_fail ? "\n=== FAIL (%d) ===\n" : "\n=== OK ===\n", g_fail);

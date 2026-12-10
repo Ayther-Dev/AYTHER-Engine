@@ -298,6 +298,12 @@ not leave partially trusted state active after a fatal parse error. Schema and
 compatibility policy are owned by the core; native parsing does not invent a
 newer public contract.
 
+`AytherSession::audio_events_toml()` is not a round trip of a loaded
+`audio_events.toml`: it writes each entry's `signature`, `asset`, and match rule,
+with `channels` recomputed from the analyzed take (0 without one), and drops
+durations, members, gains, loops, fades, tails, continuity, conditions, and
+buses.
+
 ## Header groups
 
 This table covers the source tree. The installed subset is listed in the

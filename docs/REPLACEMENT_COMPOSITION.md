@@ -23,7 +23,7 @@ Both serve the same observation ABI (parsed sprites, raster journal,
 provider produce the same per-frame substitutions on the other
 (`parity_bench --cross-pack`). The only provider-dependent input is the sprite
 line limit of R5. The render observation that reports these rules is
-available on libretro only; see [Render observation](RENDER_OBSERVATION.md).
+available on both providers; see [Render observation](RENDER_OBSERVATION.md).
 
 ## Rules
 

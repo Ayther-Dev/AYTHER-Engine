@@ -39,6 +39,8 @@ pub mod archive_vfs;
 mod audio_catalog_tests;
 pub mod audio_event;
 pub mod audio_hasher;
+pub mod audio_pack;
+pub mod audio_stream_v2;
 pub mod background;
 pub mod cheat_code; // Player-facing Game Genie and PAR codes.
 pub mod conditions;
@@ -7879,6 +7881,194 @@ pub unsafe extern "C" fn ayther_tile_brightness_factor(
     }
 }
 
+pub use audio_pack::ffi::{
+    AytherAudioPack, AytherAudioPackNoteInfo, AytherAudioPackNoteVariantInfo,
+    AytherAudioPackPartInfo, AytherAudioPackPieceInfo, AytherAudioPackScoreInfo,
+    AytherAudioPackSegmentInfo, AytherAudioPackSequenceInfo, ayther_audio_pack_content_identity,
+    ayther_audio_pack_effects_limit, ayther_audio_pack_export_catalog_toml, ayther_audio_pack_free,
+    ayther_audio_pack_open, ayther_audio_pack_piece_at, ayther_audio_pack_piece_count,
+    ayther_audio_pack_piece_part_at, ayther_audio_pack_score_at, ayther_audio_pack_score_count,
+    ayther_audio_pack_score_note_at, ayther_audio_pack_score_note_variant_at,
+    ayther_audio_pack_score_segment_at, ayther_audio_pack_score_traversal_at,
+    ayther_audio_pack_sequence_at, ayther_audio_pack_sequence_count, ayther_audio_pack_warning_at,
+    ayther_audio_pack_warning_count,
+};
+
+pub use audio_stream_v2::{AudioNoteEventV2, ChipSettingsSnapshot, NoteStreamDetectorV2};
+
+/// Creates a new v2 note stream detector (M-2).
+#[unsafe(no_mangle)]
+pub extern "C" fn ayther_audio_stream_v2_new() -> *mut NoteStreamDetectorV2 {
+    Box::into_raw(Box::new(NoteStreamDetectorV2::new()))
+}
+
+/// Frees a v2 note stream detector.
+///
+/// # Safety
+///
+/// `d` must be NULL or a live pointer returned by [`ayther_audio_stream_v2_new`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_free(d: *mut NoteStreamDetectorV2) {
+    if !d.is_null() {
+        // SAFETY: Pointer came from `Box::into_raw`.
+        drop(unsafe { Box::from_raw(d) });
+    }
+}
+
+/// Resets a v2 note stream detector.
+///
+/// # Safety
+///
+/// `d` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_reset(d: *mut NoteStreamDetectorV2) {
+    if !d.is_null() {
+        // SAFETY: Caller guarantees valid pointer.
+        unsafe { (*d).reset() };
+    }
+}
+
+/// Sets PAL (`1`) or NTSC (`0`) clock region on a v2 detector.
+///
+/// # Safety
+///
+/// `d` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_set_pal(d: *mut NoteStreamDetectorV2, pal: u8) {
+    if !d.is_null() {
+        // SAFETY: Caller guarantees valid pointer.
+        unsafe { (*d).set_pal(pal != 0) };
+    }
+}
+
+/// Seeds full chip settings (FM, PSG, DAC) on a v2 detector.
+///
+/// # Safety
+///
+/// `d` and `snap` must be valid when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_seed_chip(
+    d: *mut NoteStreamDetectorV2,
+    snap: *const ChipSettingsSnapshot,
+) -> bool {
+    if d.is_null() || snap.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    unsafe { (*d).seed_chip_settings(&*snap) };
+    true
+}
+
+/// Processes one frame of chip writes on a v2 detector.
+///
+/// # Safety
+///
+/// `d` must be valid; `writes` must be valid for `n` elements when `n > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_process_frame(
+    d: *mut NoteStreamDetectorV2,
+    frame: u32,
+    writes: *const audio_event::AudioWrite,
+    n: u32,
+) {
+    if d.is_null() {
+        return;
+    }
+    let slice = if n == 0 || writes.is_null() {
+        &[]
+    } else {
+        // SAFETY: Caller guarantees `writes` points to `n` valid elements.
+        unsafe { std::slice::from_raw_parts(writes, n as usize) }
+    };
+    // SAFETY: Caller guarantees valid detector pointer.
+    unsafe { (*d).process_frame(frame, slice) };
+}
+
+/// Returns the number of buffered v2 events.
+///
+/// # Safety
+///
+/// `d` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_count(d: *const NoteStreamDetectorV2) -> u32 {
+    if d.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees valid pointer.
+    unsafe { (*d).events().len() as u32 }
+}
+
+/// Copies up to `cap` v2 events into `out_buf` and returns the number written.
+///
+/// # Safety
+///
+/// `d` and `out_buf` must be valid for `cap` elements when `cap > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_get(
+    d: *const NoteStreamDetectorV2,
+    out_buf: *mut AudioNoteEventV2,
+    cap: u32,
+) -> u32 {
+    if d.is_null() || out_buf.is_null() || cap == 0 {
+        return 0;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let evs = unsafe { (*d).events() };
+    let n = evs.len().min(cap as usize);
+    // SAFETY: `out_buf` has capacity for at least `n` elements.
+    unsafe {
+        std::ptr::copy_nonoverlapping(evs.as_ptr(), out_buf, n);
+    }
+    n as u32
+}
+
+/// Clears buffered v2 events without resetting channel/trust state.
+///
+/// # Safety
+///
+/// `d` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_clear(d: *mut NoteStreamDetectorV2) {
+    if !d.is_null() {
+        // SAFETY: Caller guarantees valid pointer.
+        unsafe { (*d).clear_events() };
+    }
+}
+
+/// Generates an RNF-3 boundary audio pack (`audio/catalog.toml` and `audio/scores.bin`)
+/// under `out_dir` for build-time test fixtures.
+///
+/// # Safety
+///
+/// `out_dir` must be a valid, non-null, NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_write_rnf3_fixture(
+    out_dir: *const std::os::raw::c_char,
+) -> bool {
+    if out_dir.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `out_dir` is a valid NUL-terminated C string.
+    let Ok(dir_str) = (unsafe { std::ffi::CStr::from_ptr(out_dir) }).to_str() else {
+        return false;
+    };
+    let pack = audio_pack::rnf3_fixture::build_rnf3_max_pack();
+    let Ok(serialized) = audio_pack::write_audio_pack(&pack) else {
+        return false;
+    };
+    let audio_dir = std::path::Path::new(dir_str).join("audio");
+    if std::fs::create_dir_all(&audio_dir).is_err() {
+        return false;
+    }
+    if std::fs::write(audio_dir.join("catalog.toml"), serialized.catalog_toml).is_err() {
+        return false;
+    }
+    if std::fs::write(audio_dir.join("scores.bin"), serialized.scores_bin).is_err() {
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod visual_state_ffi_tests {
     use super::*;
@@ -7965,5 +8155,116 @@ mod sprite_pattern_hash_ffi_tests {
             assert_eq!(ayther_sprite_pattern_hash(bytes.as_ptr(), 0), 0);
             assert_eq!(ayther_sprite_pattern_hash(bytes.as_ptr(), 33), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_stream_v2_ffi_tests {
+    use super::*;
+    use crate::audio_event::AudioWrite;
+
+    #[test]
+    fn audio_stream_v2_ffi_round_trip_and_null_guards() {
+        // SAFETY: Null pointers are explicitly handled by the FFI entry points.
+        unsafe {
+            ayther_audio_stream_v2_free(std::ptr::null_mut());
+            ayther_audio_stream_v2_reset(std::ptr::null_mut());
+            ayther_audio_stream_v2_set_pal(std::ptr::null_mut(), 1);
+            ayther_audio_stream_v2_seed_chip(std::ptr::null_mut(), std::ptr::null());
+            ayther_audio_stream_v2_process_frame(std::ptr::null_mut(), 0, std::ptr::null(), 0);
+            assert_eq!(ayther_audio_stream_v2_count(std::ptr::null()), 0);
+            assert_eq!(
+                ayther_audio_stream_v2_get(std::ptr::null(), std::ptr::null_mut(), 0),
+                0
+            );
+            ayther_audio_stream_v2_clear(std::ptr::null_mut());
+        }
+
+        let detector = ayther_audio_stream_v2_new();
+        assert!(!detector.is_null());
+
+        // SAFETY: `detector` is live and owned by this test until `ayther_audio_stream_v2_free`.
+        unsafe {
+            ayther_audio_stream_v2_set_pal(detector, 1);
+            ayther_audio_stream_v2_seed_chip(detector, std::ptr::null());
+
+            let snap = ChipSettingsSnapshot {
+                fm_trusted_mask: 0x01,
+                psg_trusted_mask: 0x01,
+                ..Default::default()
+            };
+            ayther_audio_stream_v2_seed_chip(detector, &snap);
+
+            // Empty frame writes still deliver the 2 trust_change events from seeding.
+            ayther_audio_stream_v2_process_frame(detector, 0, std::ptr::null(), 0);
+            assert_eq!(ayther_audio_stream_v2_count(detector), 2);
+            ayther_audio_stream_v2_clear(detector);
+
+            // Trigger a PSG note-on (channel 0 tone + attenuation 0).
+            let writes = [
+                AudioWrite {
+                    cycle: 100,
+                    addr: 0,
+                    data: 0x80 | 0x0A,
+                    chip: audio_event::CHIP_PSG,
+                },
+                AudioWrite {
+                    cycle: 110,
+                    addr: 0,
+                    data: 0x02,
+                    chip: audio_event::CHIP_PSG,
+                },
+                AudioWrite {
+                    cycle: 120,
+                    addr: 0,
+                    data: 0x90,
+                    chip: audio_event::CHIP_PSG,
+                },
+            ];
+            ayther_audio_stream_v2_process_frame(detector, 1, writes.as_ptr(), writes.len() as u32);
+            let produced = ayther_audio_stream_v2_count(detector);
+            assert!(produced >= 1);
+
+            let mut ev = vec![
+                std::mem::MaybeUninit::<AudioNoteEventV2>::zeroed().assume_init();
+                produced as usize
+            ];
+            assert_eq!(
+                ayther_audio_stream_v2_get(detector, ev.as_mut_ptr(), produced),
+                produced
+            );
+            assert_eq!(ayther_audio_stream_v2_get(detector, ev.as_mut_ptr(), 0), 0);
+            assert_eq!(
+                ayther_audio_stream_v2_get(detector, std::ptr::null_mut(), produced),
+                0
+            );
+
+            ayther_audio_stream_v2_clear(detector);
+            assert_eq!(ayther_audio_stream_v2_count(detector), 0);
+
+            ayther_audio_stream_v2_reset(detector);
+            ayther_audio_stream_v2_free(detector);
+        }
+    }
+
+    #[test]
+    fn write_rnf3_fixture_ffi_handles_null_and_writes_files() {
+        // SAFETY: Null pointer is handled safely.
+        assert!(!unsafe { ayther_audio_pack_write_rnf3_fixture(std::ptr::null()) });
+
+        let dir = std::env::temp_dir().join(format!(
+            "ayther_rnf3_ffi_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let c_dir = std::ffi::CString::new(dir.to_string_lossy().as_ref()).unwrap();
+        // SAFETY: `c_dir` is a valid NUL-terminated C string.
+        assert!(unsafe { ayther_audio_pack_write_rnf3_fixture(c_dir.as_ptr()) });
+        assert!(dir.join("audio").join("catalog.toml").is_file());
+        assert!(dir.join("audio").join("scores.bin").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

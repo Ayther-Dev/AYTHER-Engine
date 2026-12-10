@@ -6,6 +6,9 @@
 
 **Release status:** pre-release candidates only; no stable or supported release
 
+**Audio and observer statements re-verified:** 2026-12-07 against `main` at
+`6a2b37d`
+
 This document is the authoritative statement of what AYTHER Engine can do at the
 baseline above. It separates what is implemented here from what is specified but
 not present and from planned work. Per-configuration test evidence is in the
@@ -54,8 +57,9 @@ procedure is in [Build, test, and release](BUILD_TEST_RELEASE.md).
 - Lua 5.4 scripting with instruction and memory limits; in-memory IPS/BPS
   patching; SoundFont conversion, synthesis, and instrument mapping.
 - The C++ session (`AytherSession`), Vulkan renderer, SDL audio, rewind, `.arp`
-  takes, audio continuity, cinematic planes, widescreen, render observation
-  (C3), visual state (C4), and replacement composition rules R1–R9.
+  takes, audio continuity (category, repeat policy, gain, and loop region),
+  cinematic planes, widescreen, render observation (C3), visual state (C4), and
+  replacement composition rules R1–R9.
 - Two emulation providers behind one `ObservationSource`
   ([Architecture](ARCHITECTURE.md#emulation-providers)):
   - libretro, with the AYTHER [emulator extension ABI](EMULATOR_EXTENSION_ABI.md)
@@ -70,12 +74,27 @@ procedure is in [Build, test, and release](BUILD_TEST_RELEASE.md).
 
 ### Specified but not present
 
-- Native-provider equivalents of `patch_path`, `core_options`, `rom_path`, and
-  the `audio_observer` and `render_observer` callbacks; a native session rejects
-  them with `unsupported_capability`.
+- Native-provider equivalents of `patch_path`, `core_options`, and `rom_path`;
+  a native session rejects them with `unsupported_capability`. The
+  `audio_observer` and `render_observer` callbacks work with both providers.
+- The continuity fields `transition_policy`, `entry_point`, the fade durations,
+  the priorities, `max_voices`, and `exclusive_bus`: superseded by
+  [Audio recognition](AUDIO_RECOGNITION.md).
+- SoundFont instruments from a pack's `instruments.toml` during live play: the
+  session loads them, but synthesis runs only over the analyzed events of a
+  take, so AYTHER Runtime and Play CE never play them.
 - A Tessera provider outside Windows x64, and Tessera inside the regular
   release packages.
 - An automated ABI symbol and layout baseline against the previous release.
+
+### Known defects
+
+Audio replacement has confirmed defects that change what players hear: the
+legacy `gain` of a Sequence is ignored, a Sequence without a type plays as an
+effect, a condition that blocks a Sequence silences the original music, the
+Music and Effects controls sort most of the game's own music as effects, and
+muting Music or Voices lets the HD voices already playing on that bus run until
+their Sequence ends. See [Audio recognition](AUDIO_RECOGNITION.md) for the current model.
 
 ### Outside this repository
 

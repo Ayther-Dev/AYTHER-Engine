@@ -1,0 +1,534 @@
+#include "audio_recognition/tracker.hpp"
+
+#include "audio_recognition/completeness.hpp"
+#include "audio_recognition/note_match.hpp"
+
+#include <algorithm>
+
+namespace ayther::audio_recognition {
+
+namespace {
+
+NoVariantPolicy resolve_no_variant(const Catalog &catalog,
+                                   const CatalogPiece *piece,
+                                   const CatalogSequence *seq) noexcept {
+  if (seq != nullptr) {
+    return seq->no_variant;
+  }
+  if (piece != nullptr) {
+    const auto &seqs = catalog.sequences();
+    for (const size_t si : piece->sequence_indices) {
+      return seqs[si].no_variant;
+    }
+    return piece->no_variant;
+  }
+  return NoVariantPolicy::hd_unsynced;
+}
+
+std::vector<TempoVariant> resolve_variants(const Catalog &catalog,
+                                           const CatalogPiece *piece,
+                                           const CatalogSequence *seq) {
+  if (seq != nullptr) {
+    return seq->tempo_variants;
+  }
+  if (piece != nullptr) {
+    const auto &seqs = catalog.sequences();
+    for (const size_t si : piece->sequence_indices) {
+      if (!seqs[si].tempo_variants.empty()) {
+        return seqs[si].tempo_variants;
+      }
+    }
+  }
+  return {};
+}
+
+} // namespace
+
+ScoreTracker::ScoreTracker(const Catalog &catalog, std::string piece_or_seq_id,
+                           const bool is_piece,
+                           const GameTick start_cursor_tick,
+                           const uint32_t session_fps_num,
+                           const uint32_t session_fps_den,
+                           const GameTick tolerance_ticks,
+                           const std::optional<uint64_t> session_hypothesis_q32)
+    : catalog_(catalog), owner_id_(std::move(piece_or_seq_id)),
+      is_piece_(is_piece),
+      piece_(is_piece_ ? catalog_.find_piece(owner_id_) : nullptr),
+      sequence_(is_piece_ ? nullptr : catalog_.find_sequence(owner_id_)),
+      score_(piece_ != nullptr ? catalog_.find_score(piece_->score_id)
+                               : (sequence_ != nullptr
+                                      ? catalog_.find_score(sequence_->score_id)
+                                      : nullptr)),
+      session_fps_num_(session_fps_num), session_fps_den_(session_fps_den),
+      tolerance_ticks_(tolerance_ticks), cursor_tick_(start_cursor_tick),
+      tempo_(owner_id_, resolve_no_variant(catalog_, piece_, sequence_),
+             resolve_variants(catalog_, piece_, sequence_), tolerance_ticks,
+             session_hypothesis_q32) {
+  if (score_ == nullptr) {
+    active_ = false;
+    return;
+  }
+  note_fulfilled_.assign(score_->notes.size(), false);
+  for (const auto &n : score_->notes) {
+    max_score_tick_ =
+        std::max(max_score_tick_, std::max(n.start_tick, n.end_tick));
+    if (n.start_tick + tolerance_ticks_ < start_cursor_tick) {
+      note_fulfilled_[static_cast<size_t>(&n - score_->notes.data())] = true;
+    }
+  }
+  init_parts();
+}
+
+void ScoreTracker::init_parts() {
+  if (piece_ == nullptr) {
+    return;
+  }
+  parts_.reserve(piece_->parts.size());
+  for (const auto &p : piece_->parts) {
+    TrackedPartState st;
+    st.part_id = p.id;
+    st.fixed = p.fixed;
+    st.active = true;
+    parts_.push_back(st);
+  }
+}
+
+std::optional<OccupationKind> ScoreTracker::channel_occupation(
+    const uint8_t chip, const uint8_t channel,
+    const std::vector<ChannelOccupation> &occupied) const noexcept {
+  for (const auto &occ : occupied) {
+    if (occ.chip == chip && occ.channel == channel) {
+      return occ.kind;
+    }
+  }
+  return std::nullopt;
+}
+
+GameTick ScoreTracker::deviation_limit_ticks() const noexcept {
+  if (session_fps_num_ == 0 || session_fps_den_ == 0) {
+    return 15;
+  }
+  // 250 ms in session frames: ceil(0.25 * fps) = (250 * num + 999 * den) /
+  // (1000 * den).
+  const uint64_t num = 250ULL * session_fps_num_;
+  const uint64_t den = 1000ULL * session_fps_den_;
+  return std::max<GameTick>(1, (num + den - 1ULL) / den);
+}
+
+void ScoreTracker::advance_cursor_one_frame() noexcept {
+  if (score_ == nullptr) {
+    return;
+  }
+  // Advance cursor in capture ticks per session frame:
+  // capture_fps / session_fps * (1 / tempo_ratio) when following measured
+  // tempo, or 1 capture tick per frame when capture_fps == session_fps.
+  uint64_t step_q32 = kQ32One;
+  if (score_->capture_fps_num > 0 && score_->capture_fps_den > 0 &&
+      session_fps_num_ > 0 && session_fps_den_ > 0) {
+    const uint64_t num = static_cast<uint64_t>(score_->capture_fps_num) *
+                         static_cast<uint64_t>(session_fps_den_);
+    const uint64_t den = static_cast<uint64_t>(score_->capture_fps_den) *
+                         static_cast<uint64_t>(session_fps_num_);
+    step_q32 = q32_ratio(num, den);
+  }
+  cursor_frac_q32_ += step_q32;
+  const uint64_t whole = cursor_frac_q32_ >> 32;
+  cursor_frac_q32_ &= (kQ32One - 1ULL);
+  cursor_tick_ += whole;
+  if (relocation_.has_value()) {
+    relocation_->target_cursor_tick += whole;
+  }
+}
+
+TrackerStepResult ScoreTracker::process_frame(
+    const uint32_t frame, const GameTick frame_tick,
+    const std::vector<NoteEvent> &events,
+    const std::vector<ChannelOccupation> &occupied_channels,
+    SessionTempoState &session_tempo) {
+  TrackerStepResult res;
+  res.cursor_tick = cursor_tick_;
+  res.tempo_mode = tempo_.mode();
+  res.active_variant_index = tempo_.active_variant_index();
+  if (!active_ || score_ == nullptr) {
+    res.active = false;
+    return res;
+  }
+  res.active = true;
+
+  // 1. Check segment end / successors (RF-7.7) and non-looping end (RF-7.8).
+  if (!score_->segments.empty() &&
+      current_segment_idx_ < score_->segment_end_ticks.size()) {
+    const GameTick seg_end = score_->segment_end_ticks[current_segment_idx_];
+    if (cursor_tick_ > seg_end) {
+      if (current_segment_idx_ + 1 < score_->segments.size()) {
+        ++current_segment_idx_;
+        Decision trans;
+        trans.frame = frame;
+        trans.tick = frame_tick;
+        trans.lane = piece_ != nullptr ? piece_->lane : sequence_->lane;
+        trans.piece_id = is_piece_ ? owner_id_ : std::string{};
+        trans.sequence_id = is_piece_ ? std::string{} : owner_id_;
+        trans.kind = DecisionKind::segment_transition;
+        trans.score_tick = cursor_tick_;
+        res.decisions.push_back(std::move(trans));
+      } else if (score_->loop_region.has_value()) {
+        cursor_tick_ = 0;
+        std::fill(note_fulfilled_.begin(), note_fulfilled_.end(), false);
+        current_segment_idx_ = 0;
+        Decision wrap;
+        wrap.frame = frame;
+        wrap.tick = frame_tick;
+        wrap.lane = piece_ != nullptr ? piece_->lane : sequence_->lane;
+        wrap.piece_id = is_piece_ ? owner_id_ : std::string{};
+        wrap.sequence_id = is_piece_ ? std::string{} : owner_id_;
+        wrap.kind = DecisionKind::loop_wrap;
+        wrap.score_tick = cursor_tick_;
+        res.decisions.push_back(std::move(wrap));
+      } else {
+        active_ = false;
+        res.active = false;
+        res.closed = true;
+        res.end_of_score_tail = true;
+        res.detention_tick = cursor_tick_;
+        Decision done;
+        done.frame = frame;
+        done.tick = frame_tick;
+        done.lane = piece_ != nullptr ? piece_->lane : sequence_->lane;
+        done.piece_id = is_piece_ ? owner_id_ : std::string{};
+        done.sequence_id = is_piece_ ? std::string{} : owner_id_;
+        done.kind = DecisionKind::close_piece;
+        done.score_tick = cursor_tick_;
+        res.decisions.push_back(std::move(done));
+        return res;
+      }
+    }
+  } else if (!score_->loop_region.has_value() &&
+             cursor_tick_ > max_score_tick_ + tolerance_ticks_) {
+    active_ = false;
+    res.active = false;
+    res.closed = true;
+    res.end_of_score_tail = true;
+    res.detention_tick = cursor_tick_;
+    Decision done;
+    done.frame = frame;
+    done.tick = frame_tick;
+    done.lane = piece_ != nullptr ? piece_->lane : sequence_->lane;
+    done.piece_id = is_piece_ ? owner_id_ : std::string{};
+    done.sequence_id = is_piece_ ? std::string{} : owner_id_;
+    done.kind = DecisionKind::close_piece;
+    done.score_tick = cursor_tick_;
+    res.decisions.push_back(std::move(done));
+    return res;
+  }
+
+  // 2. Match incoming events against expected notes around `cursor_tick_`
+  // (±tolerance_ticks_).
+  uint64_t matched_weight_at_cursor = 0;
+  bool any_matched_at_cursor = false;
+  std::optional<GameTick> matched_score_tick;
+  std::vector<bool> part_matched(parts_.size(), false);
+  std::vector<NoteEvent> unmatched_events;
+
+  const GameTick min_tick =
+      cursor_tick_ > tolerance_ticks_ ? cursor_tick_ - tolerance_ticks_ : 0;
+  const GameTick max_tick = cursor_tick_ + tolerance_ticks_;
+  const auto it_begin =
+      std::lower_bound(score_->notes.begin(), score_->notes.end(), min_tick,
+                       [](const ScoreNote &sn, const GameTick tick) {
+                         return sn.start_tick < tick;
+                       });
+  const size_t start_ni =
+      static_cast<size_t>(std::distance(score_->notes.begin(), it_begin));
+
+  for (const auto &ev : events) {
+    bool matched_this_event = false;
+    for (size_t ni = start_ni; ni < score_->notes.size(); ++ni) {
+      const auto &sn = score_->notes[ni];
+      if (sn.start_tick > max_tick) {
+        break;
+      }
+      if (note_fulfilled_[ni]) {
+        continue;
+      }
+      const auto m = match_note(sn, ev);
+      if (m.matched) {
+        note_fulfilled_[ni] = true;
+        matched_this_event = true;
+        any_matched_at_cursor = true;
+        matched_weight_at_cursor += m.weight;
+        matched_score_tick = sn.start_tick;
+        for (size_t pi = 0; pi < parts_.size(); ++pi) {
+          if (parts_[pi].part_id == sn.part_id) {
+            part_matched[pi] = true;
+          }
+        }
+        break;
+      }
+    }
+    if (!matched_this_event) {
+      unmatched_events.push_back(ev);
+    }
+  }
+
+  // Update TempoMonitor when a note instant matches at cursor, or when a
+  // drifted note matches near cursor (so monotonic drift is observed).
+  if (matched_score_tick.has_value()) {
+    const auto tup =
+        tempo_.observe_instant(*matched_score_tick, frame_tick, session_tempo);
+    if (tup.changed) {
+      Decision td;
+      td.frame = frame;
+      td.tick = frame_tick;
+      td.lane = piece_ != nullptr ? piece_->lane : sequence_->lane;
+      td.piece_id = is_piece_ ? owner_id_ : std::string{};
+      td.sequence_id = is_piece_ ? std::string{} : owner_id_;
+      td.kind = DecisionKind::tempo_variant_change;
+      td.fade_ms = tup.crossfade_ms;
+      td.score_tick = cursor_tick_;
+      res.decisions.push_back(std::move(td));
+    }
+    res.tempo_mode = tempo_.mode();
+    res.active_variant_index = tempo_.active_variant_index();
+  }
+
+  // 3. Re-open any closed dynamic part that received a matching note (RF-7.12).
+  for (size_t pi = 0; pi < parts_.size(); ++pi) {
+    if (!parts_[pi].active && part_matched[pi]) {
+      parts_[pi].active = true;
+      parts_[pi].first_missing_tick.reset();
+      for (size_t ni = 0; ni < score_->notes.size(); ++ni) {
+        if (score_->notes[ni].part_id == parts_[pi].part_id &&
+            score_->notes[ni].start_tick + tolerance_ticks_ < cursor_tick_) {
+          note_fulfilled_[ni] = true;
+        }
+      }
+      Decision pe;
+      pe.frame = frame;
+      pe.tick = frame_tick;
+      pe.lane = piece_ != nullptr ? piece_->lane : LaneKind::main_music;
+      pe.piece_id = owner_id_;
+      pe.part_id = parts_[pi].part_id;
+      pe.kind = DecisionKind::part_entry;
+      pe.score_tick = cursor_tick_;
+      res.decisions.push_back(std::move(pe));
+    }
+  }
+
+  // 4. Evaluate expected notes, written rests, excused channels, and dynamic
+  // part immediate close (RF-7.1..7.5, RF-7.12).
+  bool any_expected_in_window = false;
+  bool any_unexcused_missing_past_tolerance = false;
+  bool any_fulfilled_active_span = false;
+  bool all_expected_unknown_excused = true;
+  bool any_expected_past_tolerance = false;
+
+  for (size_t ni = 0; ni < score_->notes.size(); ++ni) {
+    const auto &sn = score_->notes[ni];
+    const bool in_onset_window =
+        (sn.start_tick <= cursor_tick_ + tolerance_ticks_) &&
+        (cursor_tick_ <= sn.start_tick + tolerance_ticks_);
+    const bool past_tolerance =
+        !note_fulfilled_[ni] &&
+        (sn.start_tick + tolerance_ticks_ < cursor_tick_);
+    const bool active_span =
+        (sn.start_tick <= cursor_tick_) && (cursor_tick_ <= sn.end_tick);
+
+    if (active_span && note_fulfilled_[ni]) {
+      any_fulfilled_active_span = true;
+    }
+
+    if (in_onset_window || active_span || past_tolerance) {
+      any_expected_in_window = true;
+    }
+
+    if (past_tolerance) {
+      any_expected_past_tolerance = true;
+      const auto occ =
+          channel_occupation(sn.chip, sn.channel, occupied_channels);
+      if (occ == OccupationKind::known_shorter) {
+        all_expected_unknown_excused = false;
+      } else if (occ == OccupationKind::unknown_or_longer_or_untrusted) {
+        // Excused only while other channels follow the score.
+      } else {
+        all_expected_unknown_excused = false;
+        any_unexcused_missing_past_tolerance = true;
+      }
+    }
+  }
+
+  const bool any_sounding_unexcused =
+      any_matched_at_cursor || any_fulfilled_active_span;
+
+  if (!any_expected_in_window) {
+    res.in_written_rest = true;
+    first_missing_tick_.reset();
+    unknown_excused_only_since_.reset();
+  } else {
+    if (any_sounding_unexcused) {
+      first_missing_tick_.reset();
+      unknown_excused_only_since_.reset();
+    } else {
+      if (any_unexcused_missing_past_tolerance) {
+        if (!first_missing_tick_.has_value()) {
+          first_missing_tick_ = cursor_tick_;
+        }
+      }
+      if (any_expected_past_tolerance && all_expected_unknown_excused) {
+        if (!unknown_excused_only_since_.has_value()) {
+          unknown_excused_only_since_ = cursor_tick_;
+        }
+      } else {
+        unknown_excused_only_since_.reset();
+      }
+    }
+  }
+
+  // Dynamic parts: close immediately on same frame if sin_eventos while piece
+  // keeps following the score (RF-7.12).
+  if (any_sounding_unexcused) {
+    for (auto &part : parts_) {
+      if (part.fixed || !part.active) {
+        continue;
+      }
+      bool part_missing_past_tol = false;
+      for (size_t ni = 0; ni < score_->notes.size(); ++ni) {
+        const auto &sn = score_->notes[ni];
+        if (sn.part_id != part.part_id || note_fulfilled_[ni]) {
+          continue;
+        }
+        if (sn.start_tick + tolerance_ticks_ < cursor_tick_) {
+          if (!channel_occupation(sn.chip, sn.channel, occupied_channels)
+                   .has_value()) {
+            part_missing_past_tol = true;
+            break;
+          }
+        }
+      }
+      if (part_missing_past_tol) {
+        part.active = false;
+        Decision cp;
+        cp.frame = frame;
+        cp.tick = frame_tick;
+        cp.lane = piece_ != nullptr ? piece_->lane : LaneKind::main_music;
+        cp.piece_id = owner_id_;
+        cp.part_id = part.part_id;
+        cp.kind = DecisionKind::close_part;
+        cp.fade_ms = 100;
+        cp.score_tick = cursor_tick_;
+        res.decisions.push_back(std::move(cp));
+      }
+    }
+  }
+
+  res.no_events = any_expected_past_tolerance && !any_sounding_unexcused &&
+                  !res.in_written_rest;
+
+  // 5. Check 250 ms deviation close (RF-7.4, RF-7.5).
+  const GameTick limit_ticks = deviation_limit_ticks();
+  const bool missing_expired =
+      first_missing_tick_.has_value() &&
+      (cursor_tick_ - *first_missing_tick_ > limit_ticks);
+  const bool unknown_excused_expired =
+      unknown_excused_only_since_.has_value() &&
+      (cursor_tick_ - *unknown_excused_only_since_ > limit_ticks);
+
+  if (missing_expired || unknown_excused_expired) {
+    active_ = false;
+    res.active = false;
+    res.closed = true;
+    res.detention_tick = cursor_tick_;
+    Decision close_d;
+    close_d.frame = frame;
+    close_d.tick = frame_tick;
+    close_d.lane = piece_ != nullptr ? piece_->lane : sequence_->lane;
+    close_d.piece_id = is_piece_ ? owner_id_ : std::string{};
+    close_d.sequence_id = is_piece_ ? std::string{} : owner_id_;
+    close_d.kind = DecisionKind::close_piece;
+    close_d.fade_ms = 100;
+    close_d.score_tick = cursor_tick_;
+    res.decisions.push_back(std::move(close_d));
+    return res;
+  }
+
+  // 6. Relocation competition (RF-7.6, A-7, regla 11) + tempo drift tracking.
+  if (!unmatched_events.empty()) {
+    std::optional<GameTick> best_alt_tick;
+    uint64_t best_alt_weight = 0;
+    for (const auto &ev : unmatched_events) {
+      for (size_t ni = 0; ni < score_->notes.size(); ++ni) {
+        const auto &sn = score_->notes[ni];
+        const auto m = match_note(sn, ev);
+        if (m.matched) {
+          if (!best_alt_tick.has_value() || m.weight > best_alt_weight) {
+            best_alt_tick = sn.start_tick;
+            best_alt_weight = m.weight;
+          }
+          break;
+        }
+      }
+    }
+
+    if (best_alt_tick.has_value()) {
+      const auto tup =
+          tempo_.observe_instant(*best_alt_tick, frame_tick, session_tempo);
+      if (tup.changed) {
+        Decision td;
+        td.frame = frame;
+        td.tick = frame_tick;
+        td.lane = piece_ != nullptr ? piece_->lane : sequence_->lane;
+        td.piece_id = is_piece_ ? owner_id_ : std::string{};
+        td.sequence_id = is_piece_ ? std::string{} : owner_id_;
+        td.kind = DecisionKind::tempo_variant_change;
+        td.fade_ms = tup.crossfade_ms;
+        td.score_tick = cursor_tick_;
+        res.decisions.push_back(std::move(td));
+      }
+      res.tempo_mode = tempo_.mode();
+      res.active_variant_index = tempo_.active_variant_index();
+
+      if (tempo_.allows_relocation() &&
+          best_alt_weight > matched_weight_at_cursor) {
+        if (relocation_.has_value() &&
+            (*best_alt_tick >= relocation_->target_cursor_tick
+                 ? *best_alt_tick - relocation_->target_cursor_tick
+                 : relocation_->target_cursor_tick - *best_alt_tick) <=
+                tolerance_ticks_ + 2) {
+          ++relocation_->consecutive_instants;
+          relocation_->target_cursor_tick = *best_alt_tick;
+          relocation_->candidate_weight += best_alt_weight;
+        } else {
+          relocation_ = RelocationCandidate{*best_alt_tick, 1, best_alt_weight,
+                                            matched_weight_at_cursor};
+        }
+
+        if (relocation_->consecutive_instants >= 2) {
+          cursor_tick_ = relocation_->target_cursor_tick;
+          for (size_t ni = 0; ni < score_->notes.size(); ++ni) {
+            note_fulfilled_[ni] =
+                (score_->notes[ni].start_tick <= cursor_tick_);
+          }
+          first_missing_tick_.reset();
+          unknown_excused_only_since_.reset();
+          relocation_.reset();
+
+          Decision rel;
+          rel.frame = frame;
+          rel.tick = frame_tick;
+          rel.lane = piece_ != nullptr ? piece_->lane : sequence_->lane;
+          rel.piece_id = is_piece_ ? owner_id_ : std::string{};
+          rel.sequence_id = is_piece_ ? std::string{} : owner_id_;
+          rel.kind = DecisionKind::relocate;
+          rel.fade_ms = 50;
+          rel.score_tick = cursor_tick_;
+          res.decisions.push_back(std::move(rel));
+        }
+      }
+    }
+  }
+
+  advance_cursor_one_frame();
+  res.cursor_tick = cursor_tick_;
+  return res;
+}
+
+} // namespace ayther::audio_recognition

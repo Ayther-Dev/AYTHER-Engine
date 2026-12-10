@@ -1655,6 +1655,35 @@ pub fn events_from_toml_observed(
             Some("voice") => 3u8,
             _ => 0u8,
         };
+        if let Some(cond_val) = e.get("condition") {
+            let Some(raw) = cond_val.as_array() else {
+                observe(CatalogObservation::Unavailable {
+                    reason: CatalogReason::InvalidSyntax,
+                });
+                out.clear();
+                return out;
+            };
+            let mut specs = Vec::with_capacity(raw.len());
+            for item in raw {
+                match item.clone().try_into::<CondSpec>() {
+                    Ok(spec) => specs.push(spec),
+                    Err(_) => {
+                        observe(CatalogObservation::Unavailable {
+                            reason: CatalogReason::InvalidSyntax,
+                        });
+                        out.clear();
+                        return out;
+                    }
+                }
+            }
+            if build_conditions(&specs).is_err() {
+                observe(CatalogObservation::Unavailable {
+                    reason: CatalogReason::InvalidSyntax,
+                });
+                out.clear();
+                return out;
+            }
+        }
         out.push(EventSub {
             signature: sig,
             asset,

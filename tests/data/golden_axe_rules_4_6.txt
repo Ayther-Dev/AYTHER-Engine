@@ -1,0 +1,46 @@
+# Golden Axe starting rules 4 to 6 — synthetic event lists (T-0.13, RNF-7)
+# No ROM material; signatures and frames model the documented behaviors in audio_seq_anchor.h.
+
+[case rule_4_tie_claimer_wins_over_specific]
+# Intro (key 1, 2 members, trigger 0x9303) vs Loop (key 2, 4 members, trigger 0x6946, claims 0x9303).
+# Both start at frame 100: Loop lists Intro's trigger 0x9303, Intro does not list 0x6946 -> Loop wins.
+seq 1 0x9303 60 60 1 1 0x9303,0xaaaa
+seq 2 0x6946 120 120 1 1 0x6946,0x9303,0xbbbb,0xcccc
+ev 0x9303 100 110
+ev 0x6946 100 110
+expect 1 -
+expect 2 100
+
+[case rule_4_tie_continuation_wins]
+# Loop (key 2) started at 0 with step 100 and window 150. At 100, step is due and
+# both Loop (0x6946) and Intro (0x9303) appear: Loop continues at 100.
+seq 1 0x9303 60 60 1 1 0x9303
+seq 2 0x6946 150 100 1 1 0x6946,0x9303
+ev 0x6946 0 10
+ev 0x6946 100 110
+ev 0x9303 100 110
+expect 1 -
+expect 2 0,100
+
+[case rule_5_restart_whole_opening]
+# Title->Selection restart: Loop (key 2) has trigger 0x6946 and head {0x6946, 0x1111, 0x2222}.
+# At frame 40 (inside step 100), all 3 head signatures start together with no prior sustained voice -> restarts.
+seq 2 0x6946 120 100 1 1 0x6946,0x1111,0x2222 0x1111,0x2222
+ev 0x6946 0 10
+ev 0x1111 0 10
+ev 0x2222 0 10
+ev 0x6946 40 50
+ev 0x1111 40 50
+ev 0x2222 40 50
+expect 2 0,40
+
+[case rule_6_contradiction_with_voice_state]
+# Loop (key 2) opens at 0 with voice 0x6946 ending at 50.
+# At frame 55 (no sustained voice of Loop from 54), Intro (key 1, lone trigger 0x9303) arrives ->
+# Loop is contradicted/cut at 55 and Intro anchors at 55.
+seq 1 0x9303 60 60 1 1 0x9303
+seq 2 0x6946 120 120 1 1 0x6946,0x9303
+ev 0x6946 0 50
+ev 0x9303 55 80
+expect 1 55
+expect 2 0

@@ -1,6 +1,6 @@
 # Render observation
 
-**Status:** implemented; contract 1.1; `libretro` provider only
+**Status:** implemented; contract 1.1; `libretro` and `tessera_native` providers
 
 **Last verified:** 2026-11-19
 
@@ -18,11 +18,12 @@ release, the audio observation contract, the core ABI and the replay format.
 
 ## Provider support
 
-`Config::render_observer` is accepted only with
-`EmulationProvider::libretro`. A `tessera_native` session that sets it fails to
-create with `NativeStatus::unsupported_capability`; it does not fall back to
-libretro. The composition rules the observation reports are identical on both
-providers ([Replacement composition rules](REPLACEMENT_COMPOSITION.md)).
+`Config::render_observer` is accepted with both providers. A `tessera_native`
+session publishes through the same session path as libretro;
+`tests/integration/tessera_session_test.cpp` steps a native session with audio
+and render observers and requires one render frame per stepped frame. The
+composition rules the observation reports are identical on both providers
+([Replacement composition rules](REPLACEMENT_COMPOSITION.md)).
 
 ## Installing an observer
 

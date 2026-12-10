@@ -1,0 +1,44 @@
+#pragma once
+
+#include "audio_recognition/types.hpp"
+
+#include <cstdint>
+#include <string>
+
+namespace ayther::audio_recognition {
+
+struct CandidateScore {
+  std::string piece_id;
+  LaneKind lane = LaneKind::main_music;
+  uint64_t fulfilled_weight = 0;
+  uint64_t total_weight = 0;
+  uint32_t fulfilled_notes = 0;
+  uint32_t distinct_instants = 0;
+  uint32_t lead_instants = 0;
+  bool in_resume_window = false;
+  uint8_t priority = 0;
+};
+
+/// Compares two candidates using exact 64x64->128-bit cross-multiplication
+/// (DT-4, A-3):
+/// 1. completeness (`fulfilled_weight / total_weight`)
+/// 2. `fulfilled_weight`
+/// 3. `in_resume_window`
+/// 4. `priority`
+/// 5. `piece_id` (deterministic tie-break)
+/// Returns > 0 if `a` ranks strictly higher than `b`, < 0 if lower, 0 if
+/// identical.
+[[nodiscard]] int compare_completeness(const CandidateScore &a,
+                                       const CandidateScore &b) noexcept;
+
+/// Minimum evidence from RF-18.10: >= 4 notes across >= 2 instants
+/// (or full opening when the opening itself has < 4 notes).
+[[nodiscard]] bool has_minimum_evidence(const CandidateScore &c,
+                                        uint32_t opening_note_count) noexcept;
+
+/// Margin A-4 (DT-5, rule 11): leader has >= 2 consecutive instants of lead
+/// and meets minimum evidence.
+[[nodiscard]] bool has_required_margin(const CandidateScore &leader,
+                                       uint32_t opening_note_count) noexcept;
+
+} // namespace ayther::audio_recognition

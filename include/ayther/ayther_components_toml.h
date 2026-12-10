@@ -59,8 +59,7 @@
 #include <vector>
 
 #include "audio_playback_policy.h"
-#include "ayther_animation.h"    // AnimationDef / AnimationPlayer
-#include "ayther_audio_events.h" // AudioEventAssignment / AudioEventSubstitution
+#include "ayther_animation.h" // AnimationDef / AnimationPlayer
 
 namespace ayther {
 
@@ -119,8 +118,6 @@ inline constexpr size_t kMaxPlaneSetMembers = 512;
 
 // -- Baking (Deliver → pack) -------------------------------------------------
 std::string bake_animations_toml(const std::vector<AnimationDef> &defs);
-std::string
-bake_audio_events_toml(const std::vector<AudioEventAssignment> &assigns);
 /// Sets with more than `kMaxPlaneSetMembers` members, with no members, or with
 /// no asset are SKIPPED (the caller reports it). Fonts with no glyphs are
 /// emitted anyway: they are cheap and they serve the charmap.
@@ -131,12 +128,8 @@ std::string bake_plane_sets_toml(const std::vector<PackPlaneSet> &sets,
 /// Defines in `into` every animation of the TOML (define() replaces by
 /// clip_id). Returns how many animations were loaded.
 size_t parse_animations_toml(const std::string &text, AnimationPlayer &into);
-/// Assigns in `into` every event of the TOML (the engine's authoring mirror;
-/// the Rust core parses the same file for its catalogue). Returns the count.
-size_t parse_audio_events_toml(const std::string &text,
-                               AudioEventSubstitution &into);
 
-/// MEMBER signatures per Sequence from audio_events.toml — the `members` of
+/// MEMBER signatures per Sequence — the `members` of
 /// each [[event]] (trigger signature → list of signatures). The runtime uses
 /// them for SELECTIVE muting inside the window (only the active events of those
 /// signatures, not the whole channel). Old packs without `members` → an empty
@@ -145,12 +138,11 @@ std::unordered_map<uint64_t, std::vector<uint64_t>>
 parse_audio_event_members(const std::string &text);
 /// List of `field` signatures per [[event]] (`members`, `head`). The HEAD = the
 /// signatures that start alongside the trigger: the runtime anchors the
-/// Sequence by a majority of the head even when the trigger is a variant (see
-/// audio_seq_anchor.h).
+/// Sequence by a majority of the head even when the trigger is a variant.
 std::unordered_map<uint64_t, std::vector<uint64_t>>
 parse_audio_event_sig_list(const std::string &text, const char *field);
 
-/// `tail_frames` per [[event]] of audio_events.toml — how many frames the HD
+/// `tail_frames` per [[event]] — how many frames the HD
 /// may keep playing AFTER end_frame (0 = cuts exactly at the limit). ABSENT =
 /// unlimited (legacy packs: the non-loop used to drain in full and changing
 /// their sound on migration would be an audible regression) — that is why the
@@ -177,36 +169,6 @@ parse_audio_event_loops(const std::string &text);
 /// declare it enter the map, and the Rust catalogue parser ignores it.
 std::unordered_map<uint64_t, uint32_t>
 parse_audio_event_fades(const std::string &text);
-
-/// Canonical schema-1 continuity values attached to one audio event. Units are
-/// preserved from the pack: source sample frames and nanoseconds.
-struct AudioContinuityConfig {
-  AudioCategory category = AudioCategory::effect;
-  RepeatPolicy repeat = RepeatPolicy::overlap;
-  TransitionPolicy transition = TransitionPolicy::cut;
-  uint64_t loop_begin = 0;
-  uint64_t loop_end = 0;
-  uint64_t entry_point = 0;
-  uint64_t fade_in_ns = 0;
-  uint64_t fade_out_ns = 0;
-  float gain_linear = 1.0F;
-  int32_t sequence_priority = 0;
-  int32_t bus_priority = 0;
-  uint16_t max_voices = 32;
-  bool exclusive_bus = false;
-  std::string bus = "effects";
-};
-
-struct AudioContinuityCatalog {
-  bool ok = true;
-  bool used_legacy_defaults = false;
-  std::string diagnostic;
-  std::unordered_map<uint64_t, AudioContinuityConfig> values;
-};
-
-/// Reads both schema 1 and pre-schema events. Unknown future schemas reject
-/// the complete catalogue instead of silently ignoring mandatory fields.
-AudioContinuityCatalog parse_audio_continuity_toml(const std::string &text);
 
 /// A PICTURE exactly as it travels in the pack: the whole screen of the layers
 /// that compose it. The cell carries its ABSOLUTE position in the screen grid

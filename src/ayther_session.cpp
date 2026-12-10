@@ -24,7 +24,6 @@
 #include "audio_original_observation.h"
 #include "audio_playback_observation.h"
 #include "audio_position_observation.h"
-#include "audio_seq_anchor.h" // : anclas de Secuencia con reclamo
 #include "audio_sequence_lifetime.h"
 #include "audio_sequence_observation.h"
 #include "audio_source_observation.h"
@@ -1954,324 +1953,8 @@ const FrameView &AytherSession::produce_frame() {
           act[i].signature, chan_bit(act[i].chip, act[i].channel),
           replacement_candidate};
     }
-    for (size_t k = 0; k < im.audio_seq_windows.size();) {
-      if (im.frame_index > im.audio_seq_windows[k].end) {
-        im.audio_seq_windows.erase(im.audio_seq_windows.begin() +
-                                   static_cast<std::ptrdiff_t>(k));
-      } else {
-        Impl::SeqWindow &w = im.audio_seq_windows[k];
-        // : si el HD de esta ventana ya no puede sonar (el arranque
-        // falló tras abrirla, o el asset se rompió), la ventana deja de
-        // silenciar el original — queda viva solo como bookkeeping.
-        const auto wit = im.audio_event_assign.find(w.sig);
-        if (wit == im.audio_event_assign.end() ||
-            !im.hd_can_sound(w.sig, wit->second)) {
-          ++k;
-          continue;
-        }
-        const auto mit = im.audio_event_members.find(w.sig);
-        const std::span<const uint64_t> members =
-            mit != im.audio_event_members.end()
-                ? std::span<const uint64_t>{mit->second}
-                : std::span<const uint64_t>{};
-        const auto category = im.playback_policy_of(w.sig).category;
-        const bool exclusive = category == AudioCategory::music ||
-                               category == AudioCategory::ambient;
-        // : a member that fades keeps its timbre and changes its signature
-        // (the signature hashes the carrier TL). The window learns the
-        // instruments of the members it sees; an event with one of them is
-        // the member at another volume — muted, never a replacement. Golden
-        // Axe, 2026-10-14: the game fades the carriers of «The Battle»'s
-        // hi-hat on the character-select screen, one TL step every six
-        // frames, and every note of the fade was a stranger.
-        std::array<ActiveAudioSignature, 64> window_active = active_signatures;
-        std::array<bool, 64> variant{};
-        for (uint32_t i = 0; i < na; ++i) {
-          const uint64_t asig = act[i].signature;
-          const uint64_t inst = act[i].instrument;
-          const bool member =
-              asig == w.sig ||
-              std::find(members.begin(), members.end(), asig) != members.end();
-          if (member) {
-            if (inst && std::find(w.member_instruments.begin(),
-                                  w.member_instruments.end(),
-                                  inst) == w.member_instruments.end())
-              w.member_instruments.push_back(inst);
-            continue;
-          }
-          variant[i] = inst && std::find(w.member_instruments.begin(),
-                                         w.member_instruments.end(),
-                                         inst) != w.member_instruments.end();
-          if (variant[i])
-            window_active[i].replacement_candidate = false;
-        }
-        if (exclusive &&
-            sequence_presence(w.sig, members, w.mask,
-                              std::span{window_active}.first(na)) ==
-                SequencePresence::replacement_active) {
-          // An original, non-member event has taken over a channel owned by
-          // this exclusive sequence. It is an observable replacement, not a
-          // silence heuristic: stop the HD voice and re-arm the next anchor.
-          if (im.audio.stop_sfx_by_key(w.sig))
-            ++im.hd_cut;
-          im.audio_event_seq_next[w.sig] = 0;
-          im.audio_live_inst.erase(w.sig);
-          im.audio_seq_windows.erase(im.audio_seq_windows.begin() +
-                                     static_cast<std::ptrdiff_t>(k));
-          continue;
-        }
-        if (mit != im.audio_event_members.end() && !mit->second.empty()) {
-          for (uint32_t i = 0; i < na; ++i) {
-            const uint64_t asig = act[i].signature;
-            if (asig != w.sig && !variant[i] &&
-                std::find(mit->second.begin(), mit->second.end(), asig) ==
-                    mit->second.end())
-              continue;
-            win_mask |= chan_bit(act[i].chip, act[i].channel);
-          }
-        } else {
-          win_mask |= w.mask;
-        }
-        ++k;
-      }
-    }
     uint32_t mask = 0;
     std::unordered_set<uint64_t> now;
-    // : qué Secuencias del catálogo ANCLAN este frame — el MISMO
-    // criterio que el replay y que Capturar (seq_anchor_frame): reclamo
-    // entre Secuencias, cabeza por mayoría y continuación del loop. Las
-    // firmas que arrancan = flanco de subida de las de interés (el
-    // disparador, su cabeza, o una variante resuelta por regla → vale
-    // como el disparador). Lo que no anclá acá no abre ventana abajo.
-    std::unordered_set<uint64_t> anchor_now;
-    std::unordered_map<uint64_t, engine::audio_observation::FactId>
-        anchor_selections;
-    std::unordered_map<uint64_t, SeqTriggerResolution> sequence_routes;
-    {
-      const std::vector<SeqAnchorSub> view = im.audio_event_seq_view();
-      if (!view.empty()) {
-        std::vector<SeqAnchorState> st(view.size());
-        for (size_t k = 0; k < view.size(); ++k) {
-          if (const auto nx = im.audio_event_seq_next.find(view[k].key);
-              nx != im.audio_event_seq_next.end())
-            st[k].next_free = static_cast<uint32_t>(nx->second);
-          for (const auto &w : im.audio_seq_windows)
-            if (w.sig == view[k].key && im.frame_index <= w.end) {
-              st[k].open = true;
-              st[k].win_start = static_cast<uint32_t>(w.start);
-              st[k].win_end = static_cast<uint32_t>(w.end);
-            }
-        }
-        std::vector<uint64_t> sigs;
-        im.clear_sequence_origins();
-        for (uint32_t i = 0; i < na; ++i) {
-          const uint64_t sig = act[i].signature;
-          uint64_t asig = sig;
-          std::optional<engine::audio_observation::FactId> match_query;
-          const bool resolved = im.resolve_event_sig(
-              im.live_match_query(act[i], i,
-                                  audio_qa::MatchUse::live_sequence_interest),
-              &asig, &match_query);
-          bool interest = resolved && im.audio_event_duration.count(asig);
-          for (size_t k = 0; k < view.size() && !interest; ++k)
-            interest = std::find(view[k].head.begin(), view[k].head.end(),
-                                 sig) != view[k].head.end();
-          if (!interest)
-            continue;
-          now.insert(sig);
-          if (im.audio_live_prev.count(sig))
-            continue; // no es flanco
-          if (std::find(sigs.begin(), sigs.end(), sig) == sigs.end()) {
-            sigs.push_back(sig);
-            im.add_sequence_origin(
-                {im.qa_live_outputs.rows[i], {}, i, sig, "detector_signature"});
-          }
-          if (resolved && asig != sig &&
-              std::find(sigs.begin(), sigs.end(), asig) == sigs.end()) {
-            sigs.push_back(asig); // la variante vale como disparador
-            const auto transformed = audio_qa::observe_sequence_transformation(
-                im.qa_observer, im.qa_identities,
-                {im.frame_index, im.qa_live_outputs.rows[i], match_query, sig,
-                 asig, "resolved_assignment", asig});
-            im.add_sequence_origin({im.qa_live_outputs.rows[i], transformed, i,
-                                    sig, "resolved_assignment"});
-          }
-        }
-        audio_qa::SequenceObservation trace(
-            im.qa_observer, im.qa_identities,
-            {im.frame_index, audio_qa::SequenceUse::live_pack,
-             im.qa_live_outputs.batch, im.sequence_origin_status()});
-        trace.begin({static_cast<uint32_t>(im.frame_index), sigs, view, st, {}},
-                    im.sequence_origins());
-        SeqAnchorRoutes routes{view};
-        const auto visit = [&](const SeqAnchorCandidateView &value) noexcept {
-          trace(value);
-          routes(value);
-        };
-        const auto decide = [&](const SeqAnchorDecisionView &value) noexcept {
-          trace(value);
-          routes(value);
-        };
-        std::optional<engine::audio_observation::FactId> sequence_selection;
-        const auto finish = [&](const SeqAnchorResolutionView &value) noexcept {
-          sequence_selection = trace(value);
-        };
-        for (const size_t k : seq_anchor_frame_decided(
-                 static_cast<uint32_t>(im.frame_index), sigs, sustained, view,
-                 st, visit, decide, finish)) {
-          const uint64_t key = view[k].key;
-          anchor_now.insert(key);
-          // Regla 5 (audio_seq_anchor.h): un ancla ANTES del paso previsto
-          // es el juego volviendo al inicio de la música. El HD que venía
-          // sonando ya no corresponde: se corta con su ventana e instancia
-          // para que el flanco de este frame lo arranque limpio desde 0 (si
-          // no, el bus exclusivo lo daría por «continuar»).
-          if (const auto nx = im.audio_event_seq_next.find(key);
-              nx != im.audio_event_seq_next.end() &&
-              im.frame_index < nx->second) {
-            if (im.audio_enabled && im.audio.stop_sfx_by_key(key))
-              ++im.hd_cut;
-            im.audio_live_inst.erase(key);
-            im.audio_live_prev.erase(key);
-            std::erase_if(
-                im.audio_seq_windows,
-                [key](const Impl::SeqWindow &w) { return w.sig == key; });
-          }
-          im.audio_event_seq_next[key] = st[k].next_free;
-          if (sequence_selection)
-            anchor_selections.insert_or_assign(view[k].key,
-                                               *sequence_selection);
-        }
-        for (const auto &sub : view) {
-          const auto route = routes.for_key(sub.key);
-          if (route.disposition != SeqTriggerDisposition::individual)
-            sequence_routes.insert_or_assign(sub.key, route);
-        }
-        im.qa_sequence_complete = im.qa_sequence_complete && trace.complete();
-      }
-    }
-    // : abrir la ventana de la Secuencia `asig` + disparar su HD. `sig`
-    // = la ocurrencia real (key de streams/instancias); con un anclaje por
-    // CABEZA sin el disparador, sig = asig.
-    std::unordered_set<uint64_t> opened_now;
-    auto open_seq_window =
-        [&](uint64_t asig, uint64_t sig, uint32_t ev_bit,
-            const std::string &asset, uint32_t dur,
-            std::optional<engine::audio_observation::FactId> selection) {
-          opened_now.insert(asig);
-          uint32_t wmask = ev_bit;
-          if (const auto ch = im.audio_event_channels.find(asig);
-              ch != im.audio_event_channels.end() && ch->second)
-            wmask = ch->second;
-          const uint64_t wend = im.frame_index + dur;
-          // La ventana guarda la firma AUTORADA: su mantenimiento
-          // consulta el catálogo (assign/members/readiness).
-          im.audio_seq_windows.push_back(
-              Impl::SeqWindow{wend, wmask, asig, im.frame_index, {}});
-          // : con members el frame de apertura solo mutea el
-          // bit del disparador (los demás miembros se evalúan por
-          // actividad en los frames siguientes).
-          win_mask |= im.audio_event_members.count(asig) ? ev_bit : wmask;
-          const bool loop = [&] {
-            const auto l = im.audio_event_looping.find(asig);
-            return l != im.audio_event_looping.end() && l->second;
-          }();
-          const uint64_t cut = im.cut_frame_of(asig, wend);
-          const auto occurrence = im.qa_identities.next_occurrence().value_or(
-              engine::audio_observation::OccurrenceId{});
-          // : la instancia LÓGICA nace con la ventana, suene o
-          // no (pausa/bypass) — reanudar la levanta con offset.
-          im.audio_live_inst[sig] = Impl::LiveInstance{
-              asset, im.frame_index, wend,  cut,       ev_bit,
-              1.0f,  loop,           false, occurrence};
-          audio_qa::PlaybackObservation playback(
-              im.qa_observer, im.qa_identities,
-              {im.frame_index, sig, asig, selection, occurrence});
-          // Solo REPRODUCIENDO () y sin bypass de Assets ().
-          // : las condiciones del pack gatean el disparo. Bloqueada =
-          // el HD no suena y el chip queda sonando: la degradacion correcta
-          // es el ORIGINAL, no el silencio.
-          if (im.audio_gated(sig)) {
-            playback.decision("start", "assignment_gate");
-            playback.effect("deferred", std::nullopt);
-            if (selection)
-              im.qa_playback_complete =
-                  im.qa_playback_complete && playback.complete();
-            return;
-          }
-          if (im.transport_playing && !im.audio_live_bypass) {
-            // : el resultado cierra la transacción. : el corte
-            // (end + tail) viaja con el stream; el one-shot de disco
-            // entra al barrido de hd_oneshot_cut.
-            HdMixer::StartResult transition;
-            const auto request = playback.request_id();
-            const HdMixer::VoiceIdentity identity{
-                occurrence.value, request ? request->producer : 0,
-                request ? request->sequence : 0};
-            bool played = false;
-            if (im.pack &&
-                ayther_pack_file_size(im.pack.get(), asset.c_str()) > 0) {
-              // : la ganancia AUTORADA de la Secuencia, multiplicada
-              // por la del BUS — el mismo contrato que ya aplica el
-              // one-shot de disco («la ganancia del BUS multiplica a la
-              // autorada», ). Antes el mixer recibia 1.0f fijo.
-              // : y la region de loop autorada — el mixer ya sabia
-              // ciclarla; lo que faltaba era que el dato llegara.
-              const auto lp = im.loop_of(sig);
-              played = im.audio.play_event_hd(
-                  im.pack.get(), asset.c_str(), loop, sig, wend, cut, 0.0,
-                  im.fade_of(sig), //
-                  im.gain_of(sig) * im.bus_gain_of(im.bus_of_signature(sig)),
-                  lp.first, lp.second, &identity, &transition,
-                  im.playback_policy_of(asig).repeat,
-                  im.playback_policy_of(asig).category);
-            } else {
-              played = im.audio.play_oneshot_asset_file(
-                  asset, sig, 0.0, 1.0f, false, &identity, &transition);
-              if (played && cut != UINT64_MAX)
-                im.hd_oneshot_cut[sig] = cut;
-            }
-            std::optional<engine::audio_observation::OccurrenceId> previous;
-            if (transition.previous_occurrence)
-              previous = engine::audio_observation::OccurrenceId{
-                  transition.previous_occurrence};
-            std::optional<engine::audio_observation::FactId> previous_request;
-            if (transition.previous_cause_producer &&
-                transition.previous_cause_sequence)
-              previous_request = engine::audio_observation::FactId{
-                  transition.previous_cause_producer,
-                  transition.previous_cause_sequence};
-            switch (transition.action) {
-            case HdMixer::StartAction::start:
-              playback.decision("start", "rising_edge");
-              break;
-            case HdMixer::StartAction::continue_playback:
-              playback.decision("continue", "same_identity_continuity",
-                                previous, previous_request);
-              break;
-            case HdMixer::StartAction::restart:
-              playback.decision("restart", "same_key_same_asset", previous,
-                                previous_request);
-              break;
-            case HdMixer::StartAction::overlap:
-              playback.decision("overlap", "configured_overlap", previous,
-                                previous_request);
-              break;
-            case HdMixer::StartAction::replace:
-              playback.decision("replace", "same_key_new_asset", previous,
-                                previous_request);
-              break;
-            }
-            im.hd_fired(asig, played);
-            playback.effect(played ? "started" : "start_failed", played);
-          } else {
-            playback.decision("start", "rising_edge");
-            playback.effect("deferred", std::nullopt);
-          }
-          if (selection)
-            im.qa_playback_complete =
-                im.qa_playback_complete && playback.complete();
-        };
     for (uint32_t i = 0; i < na; ++i) {
       const uint64_t sig = act[i].signature;
       //  F3: la voz resuelve por firma exacta O por regla de
@@ -2323,25 +2006,7 @@ const FrameView &AytherSession::produce_frame() {
         // [f+1, f+duration] con la máscara de canales del catálogo
         // (fallback: el canal del evento) y dispara el HD — pack-aware
         // si el asset vive en el pack (runtime); disco en autoría.
-        const auto d = im.audio_event_duration.find(asig);
-        const uint32_t dur =
-            d == im.audio_event_duration.end() ? 0u : d->second;
-        const auto route = sequence_routes.find(asig);
-        const bool rejected_sequence =
-            route != sequence_routes.end() &&
-            seq_trigger_is_rejected(route->second.disposition);
-        // : la ventana la abre sólo quien ANCLÓ en la pre-pasada
-        // (reclamada por otra Secuencia, interna al paso o sin
-        // quórum = no); el original calla como miembro de la ventana
-        // que la reclamó.
-        if (dur > 0 && can && rejected_sequence) {
-          ++im.hd_claimed;
-          continue;
-        }
-        if (dur > 0 && can && anchor_now.count(asig) &&
-            !opened_now.count(asig)) {
-          open_seq_window(asig, sig, ev_bit, it->second, dur, selection);
-        } else if (can) {
+        if (can) {
           // One-shot LIBRE (sin ventana): su fin es la duración del
           // asset — la instancia lo registra igual (): reanudar
           // a mitad lo levanta con offset; ya drenado, lo descarta.
@@ -2419,159 +2084,7 @@ const FrameView &AytherSession::produce_frame() {
         }
       }
     }
-    // : anclajes por CABEZA cuyo disparador no arrancó (una variante):
-    // abrir la ventana igual — el HD de la 3ª pasada del Loop.
-    for (const uint64_t asig : anchor_now) {
-      if (opened_now.count(asig))
-        continue;
-      const auto it = im.audio_event_assign.find(asig);
-      const auto d = im.audio_event_duration.find(asig);
-      if (it == im.audio_event_assign.end() ||
-          d == im.audio_event_duration.end() || !d->second)
-        continue;
-      if (!im.hd_can_sound(asig, it->second))
-        continue;
-      std::optional<engine::audio_observation::FactId> selection;
-      if (const auto found = anchor_selections.find(asig);
-          found != anchor_selections.end())
-        selection = found->second;
-      open_seq_window(asig, asig, 0u, it->second, d->second, selection);
-    }
-    // SECUENCIAS de autoría EN VIVO (Capturar): las subs de
-    // set_audio_sequence_subs disparan acá por el flanco de subida de su
-    // firma disparadora — el juego corre en DIRECTO (no hay toma analizada
-    // que alinear), así que el anclaje es el key-on real que reporta el
-    // detector. Mismo modelo que el pack exportado: range-mute de la unión
-    // de canales de la Secuencia + su HD one-shot (de disco, con gain).
     uint32_t seq_mask = 0;
-    {
-      // : el MISMO criterio que el replay (seq_anchor_frame):
-      // reclamo entre Secuencias, cabeza por mayoría y continuación del
-      // loop. Las firmas que ARRANCAN este frame = flanco de subida de
-      // las que interesan (disparador, cabeza, o la regla  F3 —
-      // una variante del timbre vale como el disparador).
-      const std::vector<SeqAnchorSub> view = im.seq_anchor_view();
-      std::vector<SeqAnchorState> st(view.size());
-      for (size_t i = 0; i < view.size(); ++i) {
-        if (const auto nx = im.audio_live_seq_next.find(view[i].key);
-            nx != im.audio_live_seq_next.end())
-          st[i].next_free = static_cast<uint32_t>(nx->second);
-        for (const auto &w : im.audio_live_seq_win)
-          if (w.key == view[i].key) {
-            st[i].open = true;
-            st[i].win_start = static_cast<uint32_t>(w.start_frame);
-            st[i].win_end = static_cast<uint32_t>(w.end_frame);
-          }
-      }
-      std::vector<uint64_t> sigs;
-      im.clear_sequence_origins();
-      for (size_t i = 0; i < view.size(); ++i) {
-        const AudioSeqSub &sq = im.audio_seq_subs[i];
-        if (sq.asset.empty())
-          continue;
-        for (uint32_t k = 0; k < na; ++k) {
-          const uint64_t sig = act[k].signature;
-          const bool exact =
-              sig == sq.trigger_signature ||
-              std::find(sq.head_signatures.begin(), sq.head_signatures.end(),
-                        sig) != sq.head_signatures.end();
-          bool rule = false;
-          if (!exact && sq.match_rule != AudioMatchRule::kExact &&
-              sq.match_instrument && act[k].instrument == sq.match_instrument)
-            rule = sq.match_rule != AudioMatchRule::kInstrumentPitch ||
-                   (act[k].pitch != kAudioNoPitch &&
-                    act[k].pitch == sq.match_pitch);
-          if (!exact && !rule)
-            continue;
-          now.insert(sig);
-          if (im.audio_live_prev.count(sig))
-            continue; // no es flanco
-          if (std::find(sigs.begin(), sigs.end(), sig) == sigs.end()) {
-            sigs.push_back(sig);
-            im.add_sequence_origin(
-                {im.qa_live_outputs.rows[k], {}, k, sig, "detector_signature"});
-          }
-          if (rule && std::find(sigs.begin(), sigs.end(),
-                                sq.trigger_signature) == sigs.end()) {
-            sigs.push_back(
-                sq.trigger_signature); // la variante vale como disparador
-            const auto transformed = audio_qa::observe_sequence_transformation(
-                im.qa_observer, im.qa_identities,
-                {im.frame_index,
-                 im.qa_live_outputs.rows[k],
-                 {},
-                 sig,
-                 sq.trigger_signature,
-                 "sequence_rule_trigger",
-                 sq.key,
-                 static_cast<uint64_t>(sq.match_rule),
-                 sq.match_instrument,
-                 sq.match_pitch});
-            im.add_sequence_origin({im.qa_live_outputs.rows[k], transformed, k,
-                                    sig, "sequence_rule_trigger"});
-          }
-        }
-      }
-      audio_qa::SequenceObservation trace(
-          im.qa_observer, im.qa_identities,
-          {im.frame_index, audio_qa::SequenceUse::live_authored,
-           im.qa_live_outputs.batch, im.sequence_origin_status()});
-      trace.begin({static_cast<uint32_t>(im.frame_index), sigs, view, st, {}},
-                  im.sequence_origins());
-      const auto finish = [&](const SeqAnchorResolutionView &value) noexcept {
-        (void)trace(value);
-      };
-      const auto anchors =
-          seq_anchor_frame_decided(static_cast<uint32_t>(im.frame_index), sigs,
-                                   sustained, view, st, trace, trace, finish);
-      im.qa_sequence_complete = im.qa_sequence_complete && trace.complete();
-      for (const size_t i : anchors) {
-        const AudioSeqSub &sq = im.audio_seq_subs[i];
-        // Segmentación por span (el paso del re-anclaje): la decide
-        // seq_anchor_frame; acá sólo se persiste.
-        im.audio_live_seq_next[sq.key] = st[i].next_free;
-        // Re-anclar: la ventana vieja de esta Secuencia se reemplaza; el
-        // one-shot con la MISMA key hace fade del disparo anterior.
-        for (size_t k = 0; k < im.audio_live_seq_win.size();)
-          if (im.audio_live_seq_win[k].key == sq.key)
-            im.audio_live_seq_win.erase(im.audio_live_seq_win.begin() +
-                                        static_cast<std::ptrdiff_t>(k));
-          else
-            ++k;
-        im.audio_live_seq_win.push_back(
-            Impl::LiveSeqWin{sq.key,
-                             im.frame_index + sq.duration_frames,
-                             im.frame_index,
-                             sq.channel_mask,
-                             im.frame_index,
-                             {}});
-        // : instancia lógica de la Secuencia — vive con su ventana
-        // (el corte por ausencia/expiración la cierra explícitamente).
-        im.audio_live_inst[sq.key] =
-            Impl::LiveInstance{sq.asset,
-                               im.frame_index,
-                               im.frame_index + sq.duration_frames,
-                               UINT64_MAX,
-                               0,
-                               sq.gain,
-                               false,
-                               true};
-        // SILENCIADA (): la ventana se abre igual —el range-mute del
-        // original la necesita— pero el HD no suena.
-        if (im.seq_sub_muted_live(sq))
-          ++im.hd_muted;
-        else if (im.audio_enabled && im.transport_playing &&
-                 !im.audio_live_bypass) {
-          // : transacción — asset no listo o arranque fallido = la
-          // ventana no acumula mute (abajo) y suena el original.
-          if (im.hd_can_sound(sq.key, sq.asset))
-            im.hd_fired(sq.key, im.audio.play_oneshot_asset_file(
-                                    sq.asset, sq.key, 0.0, sq.gain));
-          else
-            ++im.hd_fallback;
-        }
-      }
-    }
     // Mantenimiento de las ventanas vivas: expirar, acumular el range-mute
     // y CORTAR POR AUSENCIA — ~1 s sin ningún evento miembro activo = el
     // juego cortó la música → el HD también (mismo criterio que el replay).
@@ -5210,86 +4723,8 @@ const FrameView &AytherSession::produce_frame() {
         im.audio.flush_emulator();
       else
         im.audio.flush_emulator(true);
-    } else if (im.pack_evt_mute_at(im.frame_index)) { // : transaccional
-      // : ídem — el range-mute calla el original, no la mezcla HD
-      // que viaja en el mismo bloque. (: el `discard_emulator()` del
-      // camino viejo tiraba las dos cosas.)
-      im.audio.flush_emulator(true);
     } else {
       im.audio.flush_emulator();
-    }
-    AudioEventTrigger trg[4];
-    for (uint32_t i = 0, k = im.audio_evt.triggers_at(im.frame_index, trg, 4);
-         i < k; ++i) {
-      // Silenciado (): el catálogo del pack dispara por firma, y el
-      // altavoz del Lab tiene que alcanzarlo igual que a los otros dos
-      // caminos — si no, silenciar un sonido con el pack cargado sigue
-      // dejando sonar su asset.
-      if (im.signature_muted(trg[i].signature, 0)) {
-        ++im.hd_muted;
-        continue;
-      }
-      // : el resultado cierra la transacción — un fallo saca la
-      // firma del range-mute (pack_evt_mute_at) y el original pasa.
-      // : cut_frame = end + tail de la política (ilimitado si el
-      // pack no lo declara — legacy).
-      std::optional<engine::audio_observation::FactId> selection;
-      if (const auto found = qa_frame_selections.find(trg[i].signature);
-          found != qa_frame_selections.end())
-        selection = found->second;
-      const auto occurrence = im.qa_identities.next_occurrence().value_or(
-          engine::audio_observation::OccurrenceId{});
-      audio_qa::PlaybackObservation playback(im.qa_observer, im.qa_identities,
-                                             {im.frame_index, trg[i].signature,
-                                              trg[i].signature, selection,
-                                              occurrence});
-      const auto request = playback.request_id();
-      const HdMixer::VoiceIdentity identity{occurrence.value,
-                                            request ? request->producer : 0,
-                                            request ? request->sequence : 0};
-      HdMixer::StartResult transition;
-      const bool played = im.audio.play_event_hd(
-          im.pack.get(), trg[i].asset, trg[i].looping, trg[i].signature,
-          trg[i].end_frame, im.cut_frame_of(trg[i].signature, trg[i].end_frame),
-          0.0, im.fade_of(trg[i].signature), 1.0f, 0, 0, &identity, &transition,
-          im.playback_policy_of(trg[i].signature).repeat,
-          im.playback_policy_of(trg[i].signature).category);
-      std::optional<engine::audio_observation::OccurrenceId> previous;
-      if (transition.previous_occurrence)
-        previous = engine::audio_observation::OccurrenceId{
-            transition.previous_occurrence};
-      std::optional<engine::audio_observation::FactId> previous_request;
-      if (transition.previous_cause_producer &&
-          transition.previous_cause_sequence)
-        previous_request = engine::audio_observation::FactId{
-            transition.previous_cause_producer,
-            transition.previous_cause_sequence};
-      switch (transition.action) {
-      case HdMixer::StartAction::start:
-        playback.decision("start", "recorded_event_start");
-        break;
-      case HdMixer::StartAction::continue_playback:
-        playback.decision("continue", "same_identity_continuity", previous,
-                          previous_request);
-        break;
-      case HdMixer::StartAction::restart:
-        playback.decision("restart", "same_key_same_asset", previous,
-                          previous_request);
-        break;
-      case HdMixer::StartAction::overlap:
-        playback.decision("overlap", "configured_overlap", previous,
-                          previous_request);
-        break;
-      case HdMixer::StartAction::replace:
-        playback.decision("replace", "same_key_new_asset", previous,
-                          previous_request);
-        break;
-      }
-      im.hd_fired(trg[i].signature, played);
-      playback.effect(played ? "started" : "start_failed", played);
-      if (selection)
-        im.qa_playback_complete =
-            im.qa_playback_complete && playback.complete();
     }
     im.audio.tick_events(im.frame_index);
     im.audio.tick(); // reap finished one-shot SFX streams
@@ -6224,7 +5659,6 @@ void AytherSession::reset() {
       im.audio.stop_sfx_by_key(w.key);
   }
   im.audio_live_inst.clear();
-  im.audio_seq_windows.clear();
   im.audio_live_seq_win.clear();
   im.audio_live_seq_next.clear();
   im.audio_live_prev.clear();
@@ -6342,7 +5776,6 @@ void AytherSession::clear_assignments() {
   impl_->lab_audio_overrides.clear();
   impl_->lab_plane_overrides.clear();
   impl_->mode3.clear_assignments();
-  impl_->audio_evt.clear(); // asignaciones por evento (C-A2) + sus ventanas
 }
 
 // -- Modo 3 (RAM anchoring) ---------------------------------------------------
@@ -6413,7 +5846,6 @@ size_t AytherSession::resolve_audio_events(const AytherRecording &rec) {
     ayther_audio_evdet_get_events(det, im.audio_events_cache.data(), n);
   ayther_audio_evdet_free(det);
 
-  im.audio_evt.resolve(im.audio_events_cache.data(), n);
   if (im.audio_enabled)
     im.audio.stop_all_events(); // ventanas nuevas: streams viejos fuera
   return n;
@@ -6424,27 +5856,6 @@ AytherSession::audio_events(size_t *count) const noexcept {
   if (count)
     *count = impl_->audio_events_cache.size();
   return impl_->audio_events_cache.data();
-}
-
-void AytherSession::assign_audio_event(uint64_t signature,
-                                       const std::string &asset, bool looping) {
-  Impl &im = *impl_;
-  im.audio_evt.assign(signature, asset, looping);
-  // Re-resolver las ventanas con los eventos ya detectados (si hay toma).
-  im.audio_evt.resolve(im.audio_events_cache.data(),
-                       static_cast<uint32_t>(im.audio_events_cache.size()));
-}
-
-std::vector<AudioEventAssignment>
-AytherSession::audio_event_assignments() const {
-  return impl_->audio_evt.assignments();
-}
-
-const AytherAudioEventSub *
-AytherSession::audio_event_subs(size_t *count) const noexcept {
-  if (count)
-    *count = impl_->audio_evt.sub_count();
-  return impl_->audio_evt.subs();
 }
 
 const char *AytherSession::assignment_for(uint64_t hash) const noexcept {
@@ -8289,21 +7700,6 @@ bool AytherSession::export_mixdown_wav(const AytherRecording &rec,
     std::vector<uint32_t> anchors;
     std::vector<uint8_t> muted;
     std::vector<int64_t> max_len;
-    // : las anclas salen de la MISMA tabla conjunta del playback
-    // (segmentación greedy + reclamo entre Secuencias).
-    for (const uint32_t a : im.seq_anchors_of(sq)) {
-      anchors.push_back(a);
-      // El mixdown es lo que se EXPORTA (el WAV del MP4): sin esto, la
-      // fuga del  sobrevivía al render aunque el playback ya la
-      // hubiera tapado — el original muteado y el HD igual de presente.
-      muted.push_back(im.seq_sub_muted(sq, a) ? 1u : 0u);
-      // : la ventana de la Secuencia es su contrato audible — el
-      // vivo corta al expirar y el export corta en la misma muestra.
-      max_len.push_back(
-          sq.duration_frames > 0
-              ? static_cast<int64_t>(sq.duration_frames / fps * 44100.0)
-              : 0);
-    }
     // El HD suena su ventana completa; con looping repite hasta cubrirla.
     mix_series(anchors, muted, max_len, pcm_of(sq.asset), sq.gain,
                /*looping=*/false, sq.duration_frames);
@@ -8716,7 +8112,6 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
   // y conserva el estado.
   if (im.tween)
     ayther_tween_clear(im.tween.get());
-  im.audio_seq_windows.clear();
   im.audio_seq_fired.clear(); // salto: re-pasar una ventana debe re-disparar
   im.audio_seq_cut_at.clear();
   im.audio_evt_fired.clear();
@@ -9053,7 +8448,6 @@ void AytherSession::clear_audio_event_assignments() noexcept {
   impl_->hd_oneshot_cut.clear();
   impl_->audio_event_rule.clear(); //  F3
   impl_->audio_match_index.clear();
-  impl_->audio_seq_windows.clear();
   // : se van las asignaciones de evento — las instancias de Secuencia
   // (seq_sub) viven de audio_seq_subs y su ciclo las cierra por su lado.
   for (auto it = impl_->audio_live_inst.begin();
@@ -9343,11 +8737,7 @@ AytherSession::audio_seq_subs() const noexcept {
   return impl_->audio_seq_subs;
 }
 
-std::vector<uint32_t> AytherSession::audio_seq_anchors(uint64_t key) {
-  Impl &im = *impl_;
-  for (const auto &sq : im.audio_seq_subs)
-    if (sq.key == key)
-      return im.seq_anchors_of(sq);
+std::vector<uint32_t> AytherSession::audio_seq_anchors(uint64_t /*key*/) {
   return {};
 }
 
@@ -9439,7 +8829,6 @@ void AytherSession::set_audio_runtime_substitution(bool on) noexcept {
       im.audio.stop_event(kv.first);
     }
   im.audio_live_inst.clear();
-  im.audio_seq_windows.clear();
   //  F4: el registro de sin-match referencia frames de ESTA estadía en
   // el workspace; lo aprendido (sig→instrument) sí sobrevive — la
   // identidad no depende del workspace.
@@ -9849,195 +9238,6 @@ AytherSession::audio_asset_waveform(const std::string &abs_path,
   return const_cast<Impl &>(*impl_).audio.asset_waveform(abs_path, bins);
 }
 
-std::string AytherSession::audio_events_toml() const {
-  const Impl &im = *impl_;
-  // channels por firma = OR de los canales de las ocurrencias de esa firma.
-  std::unordered_map<uint64_t, uint32_t> chmask;
-  for (const auto &e : im.audio_events) {
-    const uint32_t bit = chan_bit(e.chip, e.channel);
-    chmask[e.signature] |= bit;
-  }
-  std::vector<AytherEventSub> subs;
-  subs.reserve(im.audio_event_assign.size());
-  for (const auto &[sig, asset] : im.audio_event_assign) {
-    AytherEventSub s{};
-    s.signature = sig;
-    std::snprintf(s.asset, sizeof(s.asset), "%s", asset.c_str());
-    const auto it = chmask.find(sig);
-    s.channels = (it != chmask.end()) ? it->second : 0;
-    s.match_pitch = kAudioNoPitch;
-    if (const auto r = im.audio_event_rule.find(sig);
-        r != im.audio_event_rule.end()) { //  F3: la regla persiste
-      s.match_rule = static_cast<uint8_t>(r->second.rule);
-      s.match_instrument = r->second.instrument;
-      s.match_pitch = r->second.pitch;
-    }
-    subs.push_back(s);
-  }
-  const uint32_t need = ayther_audio_events_format(
-      subs.data(), static_cast<uint32_t>(subs.size()), nullptr, 0);
-  std::string out(need, '\0');
-  if (need)
-    ayther_audio_events_format(subs.data(), static_cast<uint32_t>(subs.size()),
-                               out.data(), need + 1);
-  return out;
-}
-
-void AytherSession::load_audio_events_toml(const char *text) {
-  load_audio_events_toml_impl(text, false);
-}
-
-void AytherSession::load_audio_events_toml_impl(const char *text,
-                                                bool from_pack) {
-  if (!text) {
-    audio_qa::CatalogRecorder::unavailable(
-        impl_->qa_observer, impl_->qa_identities,
-        from_pack ? "pack" : "provided_text", "null_input");
-    if (impl_->qa_observer.on_fact)
-      impl_->qa_catalog_complete = false;
-    return;
-  }
-  const AudioContinuityCatalog continuity = parse_audio_continuity_toml(text);
-  if (!continuity.ok) {
-    ayther::log::write(ayther::log::Severity::Error, "session",
-                       "audio_continuity_schema", "%s",
-                       continuity.diagnostic.c_str());
-    return;
-  }
-  const uint32_t n = ayther_audio_events_parse(text, nullptr, 0);
-  std::vector<AytherEventSub> subs(n);
-  std::unique_ptr<audio_qa::CatalogRecorder> recorder;
-  if (impl_->qa_observer.on_fact != nullptr) {
-    try {
-      recorder = std::make_unique<audio_qa::CatalogRecorder>(
-          impl_->qa_observer, impl_->qa_identities,
-          from_pack ? "pack" : "provided_text");
-      ayther_audio_events_parse_observed(text, subs.data(), n,
-                                         audio_qa::CatalogRecorder::callback,
-                                         recorder.get());
-      impl_->qa_catalog_complete =
-          impl_->qa_catalog_complete && recorder->complete();
-    } catch (const std::bad_alloc &) {
-      impl_->qa_catalog_complete = false;
-      audio_qa::CatalogRecorder::unavailable(
-          impl_->qa_observer, impl_->qa_identities,
-          from_pack ? "pack" : "provided_text", "observer_storage_unavailable");
-      if (n)
-        ayther_audio_events_parse(text, subs.data(), n);
-    }
-  } else if (n) {
-    ayther_audio_events_parse(text, subs.data(), n);
-  }
-  impl_->audio_event_assign.clear();
-  impl_->audio_event_channels.clear();
-  impl_->audio_event_duration.clear();
-  impl_->audio_event_span.clear();
-  impl_->audio_event_looping.clear();
-  // : members por firma → mute selectivo dentro de la ventana (el
-  // parser Rust del catálogo tolera/ignora el campo; acá se lee con toml++).
-  impl_->audio_event_members = parse_audio_event_members(text);
-  impl_->audio_event_head = parse_audio_event_sig_list(text, "head"); //
-  impl_->audio_event_seq_next.clear();
-  // : tail por firma — ausente = ilimitado (legacy explícito).
-  impl_->audio_event_tail = parse_audio_event_tails(text);
-  // : fade de fin por firma — ausente = sin fade.
-  impl_->audio_event_fade = parse_audio_event_fades(text);
-  // : ganancia por firma — ausente = 1.0 (neutro).
-  impl_->audio_event_gain = parse_audio_event_gains(text);
-  // : region de loop por firma — ausente = el asset entero.
-  impl_->audio_event_loop = parse_audio_event_loops(text);
-  impl_->audio_event_continuity = continuity.values;
-  // : y el gate de condiciones. Lo compila el CORE (camino A): tener un
-  // segundo evaluador del dialecto de condiciones es la clase de duplicacion
-  // que ya se pago cara con los tres consumidores del addr de audio.
-  impl_->audio_gate.reset(ayther_audio_gate_new(text));
-  impl_->audio_gate_blocked.clear();
-  impl_->audio_event_rule.clear(); //  F3: reglas del TOML entrante
-  impl_->audio_event_bus.clear();  // : buses del TOML entrante
-  std::size_t parsed_index = 0;
-  for (const auto &s : subs) {
-    const auto previous_count = recorder ? impl_->audio_event_assign.size() : 0;
-    auto &installed_asset = (impl_->audio_event_assign[s.signature] = s.asset);
-    impl_->audio_event_channels[s.signature] = s.channels;
-    if (s.duration_frames) { // entrada de SECUENCIA (Mezclar)
-      impl_->audio_event_duration[s.signature] = s.duration_frames;
-      impl_->audio_event_looping[s.signature] = s.looping != 0;
-      // El PASO, sólo si el pack lo dijo y dice algo distinto de la
-      // ventana. Ausente = segmentar por la ventana (lo de siempre).
-      if (s.span_frames && s.span_frames != s.duration_frames)
-        impl_->audio_event_span[s.signature] = s.span_frames;
-    }
-    //  F3: regla persistida con su identidad (el parser ya validó que
-    // una regla sin instrumento cae a exacta). Legacy = sin regla.
-    if (s.match_rule && s.match_instrument)
-      impl_->audio_event_rule[s.signature] =
-          AudioMatchRuleInfo{static_cast<AudioMatchRule>(s.match_rule),
-                             s.match_instrument, s.match_pitch};
-    // : el bus del pack. Sólo si lo declaró — 0 es «no lo dijo», y
-    // anotarlo haría que una firma sin clasificar dejara de caer al
-    // default, que es una decisión distinta.
-    if (s.bus)
-      impl_->audio_event_bus[s.signature] =
-          static_cast<AudioBus>(s.bus % kAudioBusCount);
-    std::optional<engine::audio_observation::FactId> load_fact;
-    if (recorder) {
-      load_fact = recorder->loaded(
-          parsed_index, s, impl_->audio_event_assign.size() == previous_count);
-    }
-    // Prewarm al ABRIR el proyecto (este load corre ahí): decodificar ya,
-    // no en el primer disparo en pleno playback (stall → trigger salteado).
-    bool attempted_now = false;
-    std::string_view asset_source;
-    if (s.asset[0] && impl_->audio_prewarmed.insert(s.asset).second) {
-      asset_source = impl_->prewarm_audio_asset(s.asset);
-      attempted_now = true;
-    }
-    if (recorder) {
-      const auto cache = impl_->audio.observe_asset_cache(installed_asset);
-      recorder->asset_result(
-          {parsed_index, s.signature, load_fact, attempted_now,
-           attempted_now ? "new_asset"
-                         : (s.asset[0] ? "already_prewarmed" : "empty_asset"),
-           asset_source, cache.present, cache.ready, cache.pcm_bytes,
-           cache.reason});
-    }
-    ++parsed_index;
-  }
-  impl_->rebuild_match_index();
-  if (recorder) {
-    recorder->finish_load(impl_->audio_event_assign.size());
-    impl_->qa_catalog_complete =
-        impl_->qa_catalog_complete && recorder->complete();
-  }
-}
-
-void AytherSession::load_audio_events_from_pack() {
-  Impl &im = *impl_;
-  const auto unavailable = [&](std::string_view reason) {
-    audio_qa::CatalogRecorder::unavailable(im.qa_observer, im.qa_identities,
-                                           "pack", reason);
-    if (im.qa_observer.on_fact)
-      im.qa_catalog_complete = false;
-  };
-  if (!im.pack) {
-    unavailable("no_pack");
-    return;
-  }
-  AyArchive *p = im.pack.get();
-  const int64_t sz = ayther_pack_file_size(p, "audio_events.toml");
-  if (sz <= 0) {
-    unavailable(sz == 0 ? "empty_catalog_file" : "catalog_file_unavailable");
-    return;
-  }
-  std::vector<uint8_t> raw(static_cast<size_t>(sz) + 1, 0); // +1 para el nul
-  if (ayther_pack_read(p, "audio_events.toml", raw.data(),
-                       static_cast<size_t>(sz)) <= 0) {
-    unavailable("catalog_read_failed");
-    return;
-  }
-  load_audio_events_toml_impl(reinterpret_cast<const char *>(raw.data()), true);
-}
-
 // Limpia el cache de replay (keyframes + cursor). El caller lo invoca cuando el
 // objeto AytherRecording se reusa con OTRO contenido (cargar otra toma, split):
 // el puntero no cambia, así que el chequeo de identidad de replay_seek no
@@ -10050,7 +9250,6 @@ void AytherSession::replay_reset() {
   impl_->bake.active = false;
   if (impl_->tween)
     ayther_tween_clear(impl_->tween.get()); // otra toma: sin tweens arrastrados
-  impl_->audio_seq_windows.clear();         // ventanas de secuencia fuera
   impl_->audio_seq_fired.clear();           // disparos hechos fuera también
   impl_->audio_seq_cut_at.clear();
   impl_->audio_evt_fired.clear();
@@ -11594,18 +10793,7 @@ AytherSession::audio_initial_snapshot() const {
   snapshot.initialization = im.audio_initialization;
   snapshot.emulation_frame = im.frame_index;
   im.audio.append_initial_snapshot(snapshot);
-  snapshot.windows.reserve(im.audio_seq_windows.size() +
-                           im.audio_live_seq_win.size());
-  for (const auto &window : im.audio_seq_windows) {
-    snapshot.windows.push_back({
-        engine::audio_observation::AudioInitialWindowKind::sequence,
-        window.sig,
-        window.sig,
-        window.start,
-        window.end,
-        window.mask,
-    });
-  }
+  snapshot.windows.reserve(im.audio_live_seq_win.size());
   for (const auto &window : im.audio_live_seq_win) {
     snapshot.windows.push_back({
         engine::audio_observation::AudioInitialWindowKind::live_sequence,
@@ -11656,7 +10844,6 @@ bool AytherSession::prepare_fresh_hd_audio() noexcept {
   im.audio_runtime_mask = 0;
   im.audio_live_prev.clear();
   im.audio_live_inst.clear();
-  im.audio_seq_windows.clear();
   im.audio_live_seq_win.clear();
   im.audio_live_seq_next.clear();
   im.audio_seq_fired.clear();
@@ -11718,13 +10905,7 @@ AytherSession::audio_hd_detector_windows_state() const {
                                           im.audio_live_prev.end());
   std::sort(state.previous_active_signatures.begin(),
             state.previous_active_signatures.end());
-  state.windows.reserve(im.audio_seq_windows.size() +
-                        im.audio_live_seq_win.size());
-  for (const auto &window : im.audio_seq_windows) {
-    state.windows.push_back({obs::AudioHdWindowKind::sequence, window.sig,
-                             window.sig, window.start, window.end, window.end,
-                             window.mask});
-  }
+  state.windows.reserve(im.audio_live_seq_win.size());
   for (const auto &window : im.audio_live_seq_win) {
     state.windows.push_back({obs::AudioHdWindowKind::live_sequence, window.key,
                              0, window.start_frame, window.end_frame,
@@ -11791,23 +10972,13 @@ AytherSession::restore_audio_hd_detector_windows(
       if (signature == 0 || !previous.insert(signature).second)
         return {obs::AudioHdRestoreCode::duplicate_value, header_result};
 
-    std::vector<Impl::SeqWindow> sequence_windows;
     std::vector<Impl::LiveSeqWin> live_windows;
-    sequence_windows.reserve(state.windows.size());
     live_windows.reserve(state.windows.size());
     for (const auto &window : state.windows) {
       if (window.start_frame > window.end_frame ||
           (window.channel_mask & ~kAllChannels) != 0)
         return {obs::AudioHdRestoreCode::invalid_window, header_result};
-      if (window.kind == obs::AudioHdWindowKind::sequence) {
-        if (window.signature == 0 || window.key != window.signature)
-          return {obs::AudioHdRestoreCode::invalid_window, header_result};
-        sequence_windows.push_back({window.end_frame,
-                                    window.channel_mask,
-                                    window.signature,
-                                    window.start_frame,
-                                    {}});
-      } else if (window.kind == obs::AudioHdWindowKind::live_sequence) {
+      if (window.kind == obs::AudioHdWindowKind::live_sequence) {
         if (window.key == 0 || window.signature != 0 ||
             window.last_seen_frame < window.start_frame ||
             window.last_seen_frame > window.end_frame)
@@ -11861,7 +11032,6 @@ AytherSession::restore_audio_hd_detector_windows(
     Impl &im = *impl_;
     im.audio_live_det = std::move(detector);
     im.audio_live_prev = std::move(previous);
-    im.audio_seq_windows = std::move(sequence_windows);
     im.audio_live_seq_win = std::move(live_windows);
     im.audio_live_seq_next = std::move(next_anchors);
     im.live_sig_instr = std::move(learned);

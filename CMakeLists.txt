@@ -176,12 +176,13 @@ unset(_ayther_vpx_include_dir)
 
 # Native C++ engine. Keep the source list explicit so additions and removals are
 # visible in review and CMake regenerates only when the build graph changes.
+add_subdirectory(src/audio_recognition)
+
 add_library(ayther_engine STATIC EXCLUDE_FROM_ALL
     src/audio_player.cpp
     src/capabilities.cpp
     src/core_probe.cpp
     src/ayther_animation.cpp
-    src/ayther_audio_events.cpp
     src/ayther_background_export.cpp
     src/ayther_components_toml.cpp
     src/ayther_config.cpp
@@ -456,6 +457,7 @@ if(AYTHER_BUILD_ENGINE)
             Vulkan::Vulkan
         PRIVATE
             $<BUILD_INTERFACE:Ayther::core>
+            $<BUILD_INTERFACE:audio_recognition>
             $<BUILD_INTERFACE:ayther::ymfm>
             $<INSTALL_INTERFACE:Ayther::ymfm>
             Threads::Threads
@@ -505,6 +507,10 @@ if(AYTHER_BUILD_ENGINE)
     add_subdirectory(
         "${PROJECT_SOURCE_DIR}/tools/ayther_core_probe"
         "${PROJECT_BINARY_DIR}/tools/ayther_core_probe")
+    add_subdirectory(
+        "${PROJECT_SOURCE_DIR}/tools/rnf2_baseline_bench"
+        "${PROJECT_BINARY_DIR}/tools/rnf2_baseline_bench"
+        EXCLUDE_FROM_ALL)
 endif()
 
 if(AYTHER_BUILD_TESTS)

@@ -1,0 +1,433 @@
+#include "audio_recognition/late_entry.hpp"
+
+#include "audio_recognition/candidate_filter.hpp"
+#include "audio_recognition/completeness.hpp"
+#include "audio_recognition/note_match.hpp"
+
+#include <ayther/ayther_core_ffi.h>
+
+#include <algorithm>
+
+namespace ayther::audio_recognition {
+
+namespace {
+
+uint64_t ticks_to_samples(const GameTick ticks, const uint32_t sample_rate,
+                          const uint32_t fps_num,
+                          const uint32_t fps_den) noexcept {
+  if (fps_num == 0 || fps_den == 0 || sample_rate == 0) {
+    return 0;
+  }
+  const uint64_t num = ticks * static_cast<uint64_t>(sample_rate) *
+                       static_cast<uint64_t>(fps_den);
+  const uint64_t den = static_cast<uint64_t>(fps_num);
+  return (num + den / 2) / den;
+}
+
+} // namespace
+
+uint64_t compute_hd_sample_pos(
+    const uint64_t entry_point_samples, const GameTick score_tick,
+    const uint32_t sample_rate, const uint32_t capture_fps_num,
+    const uint32_t capture_fps_den,
+    const std::vector<CorrespondencePoint> &correspondence_points,
+    const uint64_t loop_duration_samples) noexcept {
+  uint64_t pos = 0;
+  if (!correspondence_points.empty()) {
+    const CorrespondencePoint *best = nullptr;
+    for (const auto &pt : correspondence_points) {
+      if (pt.score_tick <= score_tick &&
+          (best == nullptr || pt.score_tick > best->score_tick)) {
+        best = &pt;
+      }
+    }
+    if (best != nullptr) {
+      pos = best->hd_sample_pos +
+            ticks_to_samples(score_tick - best->score_tick, sample_rate,
+                             capture_fps_num, capture_fps_den);
+    } else {
+      pos = entry_point_samples + ticks_to_samples(score_tick, sample_rate,
+                                                   capture_fps_num,
+                                                   capture_fps_den);
+    }
+  } else {
+    pos = entry_point_samples + ticks_to_samples(score_tick, sample_rate,
+                                                 capture_fps_num,
+                                                 capture_fps_den);
+  }
+  if (loop_duration_samples > 0 && pos >= entry_point_samples) {
+    const uint64_t rel = pos - entry_point_samples;
+    pos = entry_point_samples + (rel % loop_duration_samples);
+  }
+  return pos;
+}
+
+LateEntryRecognizer::LateEntryRecognizer(const Catalog &catalog,
+                                         const uint32_t session_fps_num,
+                                         const uint32_t session_fps_den,
+                                         const uint32_t sample_rate,
+                                         const GameTick tolerance_ticks)
+    : catalog_(catalog), session_fps_num_(session_fps_num),
+      session_fps_den_(session_fps_den), sample_rate_(sample_rate),
+      tolerance_ticks_(tolerance_ticks) {
+  build_targets();
+}
+
+void LateEntryRecognizer::build_targets() {
+  targets_.clear();
+  by_signature_.clear();
+  by_instrument_.clear();
+  for (const auto &piece : catalog_.pieces()) {
+    // RF-6.5: never apply late entry to effects or voices.
+    if (piece.lane != LaneKind::main_music &&
+        piece.lane != LaneKind::secondary_music) {
+      continue;
+    }
+    const auto *sc = catalog_.score_at(piece.score_index);
+    if (sc == nullptr || sc->notes.empty()) {
+      continue;
+    }
+    TargetEntry t;
+    t.owner_id = piece.id;
+    t.is_piece = true;
+    t.lane = piece.lane;
+    t.score = sc;
+    const auto &seqs = catalog_.sequences();
+    for (const size_t si : piece.sequence_indices) {
+      const auto &seq = seqs[si];
+      t.entry_point_samples = seq.entry_point_samples;
+      t.has_tempo_correspondence = seq.has_tempo_correspondence;
+      t.correspondence_points = seq.correspondence_points;
+      t.variants = seq.tempo_variants;
+      break;
+    }
+    // RF-6.3: sequences without tempo correspondence do not use late entry.
+    if (!t.has_tempo_correspondence) {
+      continue;
+    }
+    targets_.push_back(std::move(t));
+  }
+
+  for (const auto &seq : catalog_.sequences()) {
+    if (!seq.independent || seq.lane != LaneKind::main_music ||
+        !seq.has_tempo_correspondence) {
+      continue;
+    }
+    const auto *sc = catalog_.find_score(seq.score_id);
+    if (sc == nullptr || sc->notes.empty()) {
+      continue;
+    }
+    TargetEntry t;
+    t.owner_id = seq.id;
+    t.is_piece = false;
+    t.lane = LaneKind::main_music;
+    t.score = sc;
+    t.entry_point_samples = seq.entry_point_samples;
+    t.has_tempo_correspondence = seq.has_tempo_correspondence;
+    t.correspondence_points = seq.correspondence_points;
+    t.variants = seq.tempo_variants;
+    targets_.push_back(std::move(t));
+  }
+
+  for (size_t ti = 0; ti < targets_.size(); ++ti) {
+    const auto &notes = targets_[ti].score->notes;
+    const uint32_t uti = static_cast<uint32_t>(ti);
+    for (size_t ni = 0; ni < notes.size(); ++ni) {
+      const auto &note = notes[ni];
+      const uint32_t uni = static_cast<uint32_t>(ni);
+      if (note.match_rule == MatchRule::exact) {
+        by_signature_.push_back({note.signature, uti, uni});
+      } else {
+        by_instrument_.push_back({note.instrument, uti, uni, note.chip});
+      }
+      for (const auto &var : note.variants) {
+        if (var.match_rule == MatchRule::exact) {
+          by_signature_.push_back({var.signature, uti, uni});
+        } else {
+          by_instrument_.push_back({var.instrument, uti, uni, note.chip});
+        }
+      }
+    }
+  }
+  std::sort(by_signature_.begin(), by_signature_.end(),
+            [](const FlatSigRef &a, const FlatSigRef &b) {
+              if (a.signature != b.signature)
+                return a.signature < b.signature;
+              if (a.target_idx != b.target_idx)
+                return a.target_idx < b.target_idx;
+              return a.note_idx < b.note_idx;
+            });
+  std::sort(by_instrument_.begin(), by_instrument_.end(),
+            [](const FlatInstRef &a, const FlatInstRef &b) {
+              if (a.instrument != b.instrument)
+                return a.instrument < b.instrument;
+              if (a.chip != b.chip)
+                return a.chip < b.chip;
+              if (a.target_idx != b.target_idx)
+                return a.target_idx < b.target_idx;
+              return a.note_idx < b.note_idx;
+            });
+}
+
+void LateEntryRecognizer::reset() {
+  hypotheses_.clear();
+  first_search_tick_.reset();
+  staggered_variants_active_ = false;
+}
+
+GameTick LateEntryRecognizer::window_ticks() const noexcept {
+  if (session_fps_num_ == 0 || session_fps_den_ == 0) {
+    return 120;
+  }
+  return std::max<GameTick>(1, (2ULL * session_fps_num_) / session_fps_den_);
+}
+
+bool LateEntryRecognizer::is_different_session_fps(
+    const CatalogScore &sc) const noexcept {
+  return sc.capture_fps_num * session_fps_den_ !=
+         session_fps_num_ * sc.capture_fps_den;
+}
+
+void LateEntryRecognizer::advance_hypotheses(const GameTick frame_tick) {
+  const GameTick win = window_ticks();
+  for (auto it = hypotheses_.begin(); it != hypotheses_.end();) {
+    const auto *sc = targets_[it->target_idx].score;
+    uint64_t step_q32 = it->tempo_ratio_q32;
+    if (sc->capture_fps_num > 0 && sc->capture_fps_den > 0 &&
+        session_fps_num_ > 0 && session_fps_den_ > 0 &&
+        (sc->capture_fps_num * session_fps_den_ !=
+         session_fps_num_ * sc->capture_fps_den)) {
+      const uint64_t fps_q32 = q32_ratio(
+          static_cast<uint64_t>(sc->capture_fps_num) * session_fps_den_,
+          static_cast<uint64_t>(sc->capture_fps_den) * session_fps_num_);
+      step_q32 = (fps_q32 >> 16) * (it->tempo_ratio_q32 >> 16);
+    }
+    it->cursor_frac_q32 += step_q32;
+    it->cursor_tick += (it->cursor_frac_q32 >> 32);
+    it->cursor_frac_q32 &= (kQ32One - 1ULL);
+
+    // Prune stale hypotheses that haven't matched within the 2 s sliding
+    // window (RF-6.2).
+    if (frame_tick > it->last_matched_frame_tick + win) {
+      it = hypotheses_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+LateEntryResult LateEntryRecognizer::process_frame(
+    const uint32_t /*frame*/, const GameTick frame_tick,
+    const std::vector<NoteEvent> &events, const LaneKind target_lane,
+    const bool search_pieces, const bool search_independents,
+    const uint32_t excused_channels_mask) {
+  LateEntryResult res;
+  if (target_lane != LaneKind::main_music &&
+      target_lane != LaneKind::secondary_music) {
+    return res;
+  }
+
+  if (!first_search_tick_.has_value()) {
+    first_search_tick_ = frame_tick;
+  }
+  const GameTick win = window_ticks();
+  if (!staggered_variants_active_ && frame_tick - *first_search_tick_ >= win) {
+    staggered_variants_active_ = true;
+  }
+
+  // Filter out events on excused/occupied channels (RF-8.4).
+  std::vector<NoteEvent> filtered_events;
+  filtered_events.reserve(events.size());
+  for (const auto &ev : events) {
+    if ((excused_channels_mask & ayther_chan_bit(ev.chip, ev.channel)) == 0u) {
+      filtered_events.push_back(ev);
+    }
+  }
+
+  // 1. Update existing hypotheses with incoming events.
+  for (auto &h : hypotheses_) {
+    const auto &t = targets_[h.target_idx];
+    const auto &notes = t.score->notes;
+    const GameTick min_tick =
+        h.cursor_tick > tolerance_ticks_ ? h.cursor_tick - tolerance_ticks_ : 0;
+    const GameTick max_tick = h.cursor_tick + tolerance_ticks_;
+    auto it_begin =
+        std::lower_bound(notes.begin(), notes.end(), min_tick,
+                         [](const ScoreNote &sn, const GameTick tick) {
+                           return sn.start_tick < tick;
+                         });
+    const size_t start_ni =
+        static_cast<size_t>(std::distance(notes.begin(), it_begin));
+    for (const auto &ev : filtered_events) {
+      for (size_t ni = start_ni; ni < notes.size(); ++ni) {
+        const auto &sn = notes[ni];
+        if (sn.start_tick > max_tick) {
+          break;
+        }
+        if (h.is_note_matched(ni)) {
+          continue;
+        }
+        const auto m = match_note(sn, ev);
+        if (m.matched) {
+          h.mark_note_matched(ni);
+          h.fulfilled_weight += m.weight;
+          if (h.last_matched_frame_tick != frame_tick) {
+            ++h.distinct_instants;
+            h.last_matched_frame_tick = frame_tick;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // 2. Seed new hypotheses from unmatched events via inverted note index.
+  for (const auto &ev : filtered_events) {
+    if (!ev.trusted || hypotheses_.size() >= kMaxCandidatesPerLane) {
+      continue;
+    }
+    auto process_ref = [&](const NoteRef &ref) {
+      if (hypotheses_.size() >= kMaxCandidatesPerLane) {
+        return;
+      }
+      const size_t ti = ref.target_idx;
+      const size_t ni = ref.note_idx;
+      const auto &t = targets_[ti];
+      if (t.lane != target_lane) {
+        return;
+      }
+      if (t.is_piece && !search_pieces) {
+        return;
+      }
+      if (!t.is_piece && !search_independents) {
+        return;
+      }
+      const auto &sn = t.score->notes[ni];
+      const auto m = match_note(sn, ev);
+      if (!m.matched) {
+        return;
+      }
+
+      const bool simultaneous_variants =
+          staggered_variants_active_ || is_different_session_fps(*t.score);
+
+      auto try_seed = [&](std::optional<size_t> var_idx,
+                          const uint64_t ratio_q32) {
+        if (hypotheses_.size() >= kMaxCandidatesPerLane) {
+          return;
+        }
+        const bool exists = std::any_of(
+            hypotheses_.begin(), hypotheses_.end(), [&](const Hypothesis &h) {
+              if (h.target_idx != ti || h.variant_index != var_idx) {
+                return false;
+              }
+              const GameTick d = h.cursor_tick >= sn.start_tick
+                                     ? h.cursor_tick - sn.start_tick
+                                     : sn.start_tick - h.cursor_tick;
+              return d <= tolerance_ticks_;
+            });
+        if (exists) {
+          return;
+        }
+        Hypothesis h;
+        h.target_idx = ti;
+        h.variant_index = var_idx;
+        h.tempo_ratio_q32 = ratio_q32;
+        h.cursor_tick = sn.start_tick;
+        h.seeded_frame_tick = frame_tick;
+        h.last_matched_frame_tick = frame_tick;
+        h.fulfilled_weight = m.weight;
+        h.distinct_instants = 1;
+        h.mark_note_matched(ni);
+        hypotheses_.push_back(std::move(h));
+      };
+
+      try_seed(std::nullopt, kQ32One);
+      if (simultaneous_variants) {
+        for (size_t vi = 0; vi < t.variants.size(); ++vi) {
+          try_seed(vi, t.variants[vi].ratio_q32);
+        }
+      }
+    };
+
+    auto it_sig = std::lower_bound(by_signature_.begin(), by_signature_.end(),
+                                   ev.signature,
+                                   [](const FlatSigRef &r, const uint64_t sig) {
+                                     return r.signature < sig;
+                                   });
+    for (; it_sig != by_signature_.end() && it_sig->signature == ev.signature;
+         ++it_sig) {
+      process_ref({it_sig->target_idx, it_sig->note_idx});
+    }
+
+    auto it_inst = std::lower_bound(
+        by_instrument_.begin(), by_instrument_.end(),
+        std::pair<uint64_t, uint8_t>{ev.instrument, ev.chip},
+        [](const FlatInstRef &r, const std::pair<uint64_t, uint8_t> &k) {
+          if (r.instrument != k.first)
+            return r.instrument < k.first;
+          return r.chip < k.second;
+        });
+    for (; it_inst != by_instrument_.end() &&
+           it_inst->instrument == ev.instrument && it_inst->chip == ev.chip;
+         ++it_inst) {
+      process_ref({it_inst->target_idx, it_inst->note_idx});
+    }
+  }
+
+  // 3. Check for a clear, unambiguous winner (RF-6.2: >= 2 instants and
+  // strictly ahead of any runner-up, never deciding while repeated bars remain
+  // ambiguous).
+  res.active_hypotheses = hypotheses_.size();
+  if (!hypotheses_.empty()) {
+    size_t best_idx = 0;
+    size_t second_idx = hypotheses_.size();
+    for (size_t i = 1; i < hypotheses_.size(); ++i) {
+      if (std::tie(hypotheses_[i].fulfilled_weight,
+                   hypotheses_[i].distinct_instants) >
+          std::tie(hypotheses_[best_idx].fulfilled_weight,
+                   hypotheses_[best_idx].distinct_instants)) {
+        second_idx = best_idx;
+        best_idx = i;
+      } else if (second_idx == hypotheses_.size() ||
+                 std::tie(hypotheses_[i].fulfilled_weight,
+                          hypotheses_[i].distinct_instants) >
+                     std::tie(hypotheses_[second_idx].fulfilled_weight,
+                              hypotheses_[second_idx].distinct_instants)) {
+        second_idx = i;
+      }
+    }
+
+    const auto &best = hypotheses_[best_idx];
+    const bool enough_evidence = best.distinct_instants >= 2;
+    const bool unambiguous =
+        (second_idx == hypotheses_.size()) ||
+        (best.distinct_instants >=
+         hypotheses_[second_idx].distinct_instants + 2) ||
+        (best.fulfilled_weight > hypotheses_[second_idx].fulfilled_weight &&
+         best.distinct_instants >= 3);
+
+    if (enough_evidence && unambiguous) {
+      const auto &t = targets_[best.target_idx];
+      res.decided = true;
+      res.owner_id = t.owner_id;
+      res.is_piece = t.is_piece;
+      res.lane = t.lane;
+      res.score_tick = best.cursor_tick;
+      res.tempo_ratio_q32 = best.tempo_ratio_q32;
+      res.variant_index = best.variant_index;
+      res.fade_ms = 5;
+      res.hd_sample_pos = compute_hd_sample_pos(
+          t.entry_point_samples, best.cursor_tick, sample_rate_,
+          t.score->capture_fps_num, t.score->capture_fps_den,
+          t.correspondence_points);
+      hypotheses_.clear();
+      return res;
+    }
+  }
+
+  advance_hypotheses(frame_tick);
+  return res;
+}
+
+} // namespace ayther::audio_recognition

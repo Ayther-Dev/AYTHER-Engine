@@ -175,6 +175,13 @@ public:
     uint64_t output_end = 0;         ///< first output sample after last mix
     bool output_end_known = false;
     float gain = 1.0f;
+    float author_gain = 1.0f;
+    float bus_gain = 1.0f;
+    float game_gain = 1.0f;
+    uint32_t fade_in_frames = 0;
+    uint32_t fade_in_elapsed = 0;
+    uint32_t native_sample_rate = 44100;
+    uint64_t pos_frac_q32 = 0;
     bool looping = false;
     bool event = false;              ///< the play_event_hd contract
     uint64_t end_frame = UINT64_MAX; ///< end of window (FRAME domain)
@@ -223,7 +230,8 @@ public:
              ayther::RepeatPolicy repeat_policy = ayther::RepeatPolicy::restart,
              ayther::TransitionPolicy transition_policy =
                  ayther::TransitionPolicy::cut,
-             ayther::AudioCategory category = ayther::AudioCategory::effect) {
+             ayther::AudioCategory category = ayther::AudioCategory::effect,
+             uint32_t fade_in_frames = 0, uint32_t native_sample_rate = 44100) {
     const VoiceIdentity observed =
         identity ? *identity : VoiceIdentity{0, 0, 0};
     if (result)
@@ -313,7 +321,10 @@ public:
     v.cause_producer = observed.cause_producer;
     v.cause_sequence = observed.cause_sequence;
     v.start_sample = start_sample;
-    v.gain = gain;
+    v.author_gain = gain;
+    v.gain = v.author_gain * v.bus_gain * v.game_gain;
+    v.fade_in_frames = fade_in_frames;
+    v.native_sample_rate = native_sample_rate > 0 ? native_sample_rate : 44100;
     v.looping = looping;
     v.event = event;
     v.end_frame = end_frame;
@@ -417,12 +428,25 @@ public:
     return voices_.size() != n;
   }
 
-  /// Live gain of a key (the slider of a Sequence while it plays).
-  bool set_gain(uint64_t key, float gain) {
+  /// Live gain of a key (the slider of a Sequence's lane while it plays).
+  bool set_gain(uint64_t key, float bus_gain) {
     bool any = false;
     for (Voice &v : voices_)
       if (v.key == key && v.fade_left == 0) {
-        v.gain = gain;
+        v.bus_gain = bus_gain;
+        v.gain = v.author_gain * v.bus_gain * v.game_gain;
+        any = true;
+      }
+    return any;
+  }
+
+  /// Live game-volume factor of a key (RF-9.7).
+  bool set_game_gain(uint64_t key, float game_gain) {
+    bool any = false;
+    for (Voice &v : voices_)
+      if (v.key == key && v.fade_left == 0) {
+        v.game_gain = game_gain;
+        v.gain = v.author_gain * v.bus_gain * v.game_gain;
         any = true;
       }
     return any;
@@ -578,6 +602,11 @@ public:
           span_nonzero_contribution = false;
         }
         float g = v.gain;
+        if (v.fade_in_elapsed < v.fade_in_frames) {
+          g *= static_cast<float>(v.fade_in_elapsed) /
+               static_cast<float>(v.fade_in_frames);
+          ++v.fade_in_elapsed;
+        }
         if (v.fade_left > 0) {
           g *= static_cast<float>(v.fade_left) /
                static_cast<float>(v.fade_span ? v.fade_span : 1);
@@ -604,7 +633,15 @@ public:
           out[o + c] = static_cast<int16_t>(
               mixed > 32767 ? 32767 : (mixed < -32768 ? -32768 : mixed));
         }
-        ++v.pos;
+        if (v.native_sample_rate == 44100) {
+          ++v.pos;
+        } else {
+          const uint64_t step_q32 =
+              (static_cast<uint64_t>(v.native_sample_rate) << 32) / 44100ULL;
+          v.pos_frac_q32 += step_q32;
+          v.pos += static_cast<size_t>(v.pos_frac_q32 >> 32);
+          v.pos_frac_q32 &= 0xFFFF'FFFFULL;
+        }
         span_end = f + 1;
         v.output_end = block_start + span_end;
         v.output_end_known = true;

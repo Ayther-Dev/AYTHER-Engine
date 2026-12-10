@@ -124,12 +124,6 @@ int main() {
   check(fixture.add_bytes("assets/27344701428ebe2965d69cde77ee7769",
                           tone.data(), tone.size()),
         "add separately assigned pack audio");
-  const char *events = "[[event]]\nsignature='0x0000000000000388'\n"
-                       "asset='51d40391488775b5f9045a2a40073027'\n";
-  check(fixture.add_bytes("audio_events.toml",
-                          reinterpret_cast<const uint8_t *>(events),
-                          std::strlen(events)),
-        "add audio event catalogue");
   char pack_error[512] = {};
   const bool signed_pack = fixture.finish(pack_error, sizeof(pack_error));
   check(signed_pack, std::string("sign fixture: ") + pack_error);
@@ -155,12 +149,12 @@ int main() {
     auto session = ayther::AytherSession::create(config);
     check(static_cast<bool>(session), "create session with signed audio pack");
     if (session) {
-      (*session)->load_audio_events_from_pack();
+      (*session)->assign_audio_event(0x388, asset_id);
       check((*session)->audio_event_assignment_count() == 1,
             "load pack event assignment");
       check((*session)->audio_asset_error(asset_id) == nullptr,
             "pack catalogue prewarm does not cache a missing disk file");
-      (*session)->assign_audio_event(0x389, assigned_id, false);
+      (*session)->assign_audio_event(0x389, assigned_id);
       check((*session)->audio_asset_error(assigned_id) == nullptr,
             "new pack assignment prewarms from the archive");
     }

@@ -139,8 +139,10 @@ preparation returns an error. Engine **never falls back** to the libretro
 provider.
 
 These `Config` options have no native counterpart and are rejected at creation
-with `unsupported_capability`: `patch_path`, `core_options`, `rom_path`, and the
-`audio_observer` and `render_observer` callbacks.
+with `unsupported_capability`: `patch_path`, `core_options`, and `rom_path`. The
+`audio_observer` and `render_observer` callbacks are accepted; see
+[Audio observation](AUDIO_OBSERVATION.md#provider-support) and
+[Render observation](RENDER_OBSERVATION.md#provider-support).
 
 AYTHER Runtime exposes the same choice on its command line
 (`--provider tessera`); see the Runtime documentation.

@@ -10,7 +10,7 @@ The installed surface and its stability are described in
 [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md).
 Appearing in this index does not by itself imply a stability guarantee.
 
-## The 65 headers
+## The 40 headers
 
 | header | what it provides |
 |---|---|
@@ -18,7 +18,6 @@ Appearing in this index does not by itself imply a stability guarantee.
 | [`audio_match_rule.h`](#audio_match_ruleh) | Installed public header. |
 | [`audio_playback_policy.h`](#audio_playback_policyh) | Installed public header. |
 | [`ayther_animation.h`](#ayther_animationh) | Installed public header. |
-| [`ayther_audio_events.h`](#ayther_audio_eventsh) | Installed public header. |
 | [`ayther_components_toml.h`](#ayther_components_tomlh) | Installed public header. |
 | [`ayther_core_ffi.h`](#ayther_core_ffih) | Installed public header. |
 | [`ayther_element_record.h`](#ayther_element_recordh) | Installed public header. |
@@ -38,41 +37,17 @@ Appearing in this index does not by itself imply a stability guarantee.
 | [`engine/audio_initial_snapshot.hpp`](#engineaudio_initial_snapshothpp) | Installed public header. |
 | [`engine/audio_observation_close.hpp`](#engineaudio_observation_closehpp) | Installed public header. |
 | [`engine/audio_observation_overflow.hpp`](#engineaudio_observation_overflowhpp) | Installed public header. |
+| [`engine/audio_observation_v2.hpp`](#engineaudio_observation_v2hpp) | Installed public header. |
 | [`engine/audio_observation_worker.hpp`](#engineaudio_observation_workerhpp) | Installed public header. |
 | [`engine/audio_observer.hpp`](#engineaudio_observerhpp) | Installed public header. |
 | [`engine/audio_pcm_queue.hpp`](#engineaudio_pcm_queuehpp) | Installed public header. |
 | [`engine/audio_production_limit.hpp`](#engineaudio_production_limithpp) | Installed public header. |
+| [`engine/audio_recognition.hpp`](#engineaudio_recognitionhpp) | Installed public header. |
 | [`engine/capabilities.hpp`](#enginecapabilitieshpp) | Installed public header. |
 | [`engine/core_probe.hpp`](#enginecore_probehpp) | Installed public header. |
 | [`engine/engine.hpp`](#engineenginehpp) | Installed public header. |
 | [`engine/input.hpp`](#engineinputhpp) | Installed public header. |
-| [`engine/music_analysis_limits.hpp`](#enginemusic_analysis_limitshpp) | Installed public header. |
-| [`engine/music_analysis_snapshot.hpp`](#enginemusic_analysis_snapshothpp) | Installed public header. |
-| [`engine/music_asset_owner.hpp`](#enginemusic_asset_ownerhpp) | Installed public header. |
-| [`engine/music_audio_math.hpp`](#enginemusic_audio_mathhpp) | Installed public header. |
-| [`engine/music_causal_recognizer.hpp`](#enginemusic_causal_recognizerhpp) | Installed public header. |
-| [`engine/music_corpus_quality.hpp`](#enginemusic_corpus_qualityhpp) | Installed public header. |
-| [`engine/music_event_normalization.hpp`](#enginemusic_event_normalizationhpp) | Installed public header. |
-| [`engine/music_event_scoring.hpp`](#enginemusic_event_scoringhpp) | Installed public header. |
-| [`engine/music_execution_adapter.hpp`](#enginemusic_execution_adapterhpp) | Installed public header. |
-| [`engine/music_identity_state.hpp`](#enginemusic_identity_statehpp) | Installed public header. |
-| [`engine/music_late_entry.hpp`](#enginemusic_late_entryhpp) | Installed public header. |
-| [`engine/music_live_recognition.hpp`](#enginemusic_live_recognitionhpp) | Installed public header. |
-| [`engine/music_pack_contract.hpp`](#enginemusic_pack_contracthpp) | Installed public header. |
-| [`engine/music_pattern_analysis.hpp`](#enginemusic_pattern_analysishpp) | Installed public header. |
-| [`engine/music_pause_signal.hpp`](#enginemusic_pause_signalhpp) | Installed public header. |
-| [`engine/music_pause_state.hpp`](#enginemusic_pause_statehpp) | Installed public header. |
-| [`engine/music_position_recovery.hpp`](#enginemusic_position_recoveryhpp) | Installed public header. |
-| [`engine/music_proposal_assessment.hpp`](#enginemusic_proposal_assessmenthpp) | Installed public header. |
-| [`engine/music_recognition_candidate.hpp`](#enginemusic_recognition_candidatehpp) | Installed public header. |
-| [`engine/music_sequence_validation.hpp`](#enginemusic_sequence_validationhpp) | Installed public header. |
 | [`engine/music_sequence.hpp`](#enginemusic_sequencehpp) | Installed public header. |
-| [`engine/music_source_lifecycle.hpp`](#enginemusic_source_lifecyclehpp) | Installed public header. |
-| [`engine/music_transition_arbiter.hpp`](#enginemusic_transition_arbiterhpp) | Installed public header. |
-| [`engine/music_transition_cancel.hpp`](#enginemusic_transition_cancelhpp) | Installed public header. |
-| [`engine/music_transition_queue.hpp`](#enginemusic_transition_queuehpp) | Installed public header. |
-| [`engine/music_transition_span.hpp`](#enginemusic_transition_spanhpp) | Installed public header. |
-| [`engine/music_voice_budget.hpp`](#enginemusic_voice_budgethpp) | Installed public header. |
 | [`engine/native_emulation.hpp`](#enginenative_emulationhpp) | Installed public header. |
 | [`engine/pack.hpp`](#enginepackhpp) | Installed public header. |
 | [`engine/render_observer.hpp`](#enginerender_observerhpp) | Installed public header. |
@@ -183,64 +158,6 @@ _The installed header (`include/ayther/ayther_animation.h`) carries the full doc
 
 ---
 
-<a id="ayther_audio_eventsh"></a>
-
-## ayther_audio_events.h
-
-ayther_audio_events.h — C-A2: HD substitution of whole audio EVENTS.
-
-## What this is
-
-A per-batch substitution (AudioSubstitutor, ayther_session.h) replaces one
-recurring PCM batch hash with an HD asset — right for a short SFX. A sound
-with an attack and a tail (a jingle, a voice, music) spans many changing
-batches → it needs to be grabbed and replaced as one **event** (a contiguous
-run of non-silent batches; AudioEventDetector, core/src/audio_event.rs, keyed
-by a stable head `signature`, split on silence or a re-attack — C-A1).
-
-This coordinator turns the detected events + the author's `signature → asset`
-assignments into the two per-frame decisions the session's audio needs:
-
-  1. **Range-mute**: while a frame falls inside a substituted event, the
-     emulator PCM is suppressed for the WHOLE event — not per hash, because the
-     event's batches all have different hashes. The session applies it by
-     calling AudioPlayer::discard_emulator() that frame instead of
-     flush_emulator() (reusing the existing capability — no player change).
-
-  2. **HD trigger**: at the event's start_frame the HD asset starts playing,
-     aligned to the attack (looping until end_frame if the asset loops).
-
-## Session wiring (produce_frame / replay)
-
-  // once, over a take (the Lab authors on a recording; the full timeline is
-  // known → events resolve exactly):
-  AytherAudioEvent evs[N];
-  uint32_t n = ayther_audio_evdet_get_events(detector, evs, N);
-  coord.resolve(evs, n);
-
-  // each frame at `frame`:
-  if (coord.mute_at(frame)) audio.discard_emulator();
-  else                      audio.flush_emulator();
-  AudioEventTrigger t[4];
-  for (uint32_t i = 0, k = coord.triggers_at(frame, t, 4); i < k; ++i)
-      audio.play_event_hd(pack, t[i].asset, t[i].looping);   // OGG/WAV
-
-Live play (ayther_play) uses the same assignments with a short head-latency
-variant (a run is recognised once its signature head is complete) — a
-follow-up; this contract covers the recording/replay path the Lab authors on.
-
-## Integration status
-
-The detector, substitution FFI, engine coordinator, `AudioPlayer` event
-playback, and root target are integrated. Session replay and live paths share
-the persisted assignments but retain distinct scheduling policies.
-
-**Declares:** `AudioEventAssignment`, `AudioEventSubstitution`, `AudioEventTrigger`, `ayther`
-
-_The installed header (`include/ayther/ayther_audio_events.h`) carries the full documentation of every symbol._
-
----
-
 <a id="ayther_components_tomlh"></a>
 
 ## ayther_components_toml.h
@@ -295,7 +212,7 @@ Formats:
   pintar_elements.toml, which uses them for the faithful export of the base
   PNG.
 
-**Declares:** `AudioContinuityCatalog`, `AudioContinuityConfig`, `ayther`, `bake_animations_toml`, `bake_elements_toml`, `bake_enhance_toml`, `bake_kinematics_toml`, `bake_panoramas_toml`, `bake_plane_sets_toml`, `bake_screens_toml`, `PackEnhance`, `PackInstrument`, `PackKinematic`, `PackKinematicStep`, `PackPanorama`, `PackPanoramaCell`, `PackPlaneFont`, `PackPlaneSeqStep`, `PackPlaneSequence`, `PackPlaneSet`, `PackPlaneSetMember`, `PackScreen`, `PackScreenCell`, `parse_animations_toml`, `parse_audio_continuity_toml`, `parse_audio_events_toml`, `parse_elements_toml`, `parse_enhance_toml`, `parse_instruments_toml`, `parse_kinematics_toml`, `parse_panoramas_toml`, `parse_plane_sequences_toml`, `parse_plane_sets_toml`, `parse_screens_toml`, `plane_sequence_step_at`, `plane_sequence_total`
+**Declares:** `ayther`, `bake_animations_toml`, `bake_elements_toml`, `bake_enhance_toml`, `bake_kinematics_toml`, `bake_panoramas_toml`, `bake_plane_sets_toml`, `bake_screens_toml`, `PackEnhance`, `PackInstrument`, `PackKinematic`, `PackKinematicStep`, `PackPanorama`, `PackPanoramaCell`, `PackPlaneFont`, `PackPlaneSeqStep`, `PackPlaneSequence`, `PackPlaneSet`, `PackPlaneSetMember`, `PackScreen`, `PackScreenCell`, `parse_animations_toml`, `parse_elements_toml`, `parse_enhance_toml`, `parse_instruments_toml`, `parse_kinematics_toml`, `parse_panoramas_toml`, `parse_plane_sequences_toml`, `parse_plane_sets_toml`, `parse_screens_toml`, `plane_sequence_step_at`, `plane_sequence_total`
 
 _The installed header (`include/ayther/ayther_components_toml.h`) carries the full documentation of every symbol._
 
@@ -322,7 +239,7 @@ The SDK's C API is `ayther_sdk.h` —that is the surface designed for C, pack
 reading included— and this is a shared contract header in C++.
 The `pack_read` example exposed it, by trying to use it from C.
 
-**Declares:** `AudioEventGate`, `AyArchive`, `ayther_apply_rom_patch`, `ayther_asset_id`, `ayther_asset_id_bytes`, `ayther_audio_evdet_event_count`, `ayther_audio_evdet_flush`, `ayther_audio_evdet_free`, `ayther_audio_evdet_get_events`, `ayther_audio_evdet_push`, `ayther_audio_evdet_set_split_on_reattack`, `ayther_audio_event_active`, `ayther_audio_event_clear_events`, `ayther_audio_event_count`, `ayther_audio_event_finish`, `ayther_audio_event_fm_registers`, `ayther_audio_event_free`, `ayther_audio_event_get`, `ayther_audio_event_process_frame`, `ayther_audio_event_process_frame_ex`, `ayther_audio_event_reset`, `ayther_audio_event_seed_fm_registers`, `ayther_audio_event_set_initial_active`, `ayther_audio_event_set_pal`, `ayther_audio_event_state_frame`, `ayther_audio_event_state_restore`, `ayther_audio_event_state_size`, `ayther_audio_event_state_write`, `ayther_audio_events_format`, `ayther_audio_events_parse`, `ayther_audio_events_parse_observed`, `ayther_audio_gate_eval`, `ayther_audio_gate_free`, `ayther_audio_hasher_end_tick`, `ayther_audio_hasher_free`, `ayther_audio_hasher_get_occurrences`, `ayther_audio_hasher_process_batch`, `ayther_audio_hasher_unique_count`, `ayther_audio_sub_add_event_override`, `ayther_audio_sub_add_override`, `ayther_audio_sub_catalog_len`, `ayther_audio_sub_clear_event_overrides`, `ayther_audio_sub_clear_overrides`, `ayther_audio_sub_event_catalog_len`, `ayther_audio_sub_free`, `ayther_audio_sub_load_pack`, `ayther_audio_sub_resolve`, `ayther_audio_sub_resolve_events`, `ayther_bg_stitcher_animated_cells`, `ayther_bg_stitcher_bounds`, `ayther_bg_stitcher_cell_count`, `ayther_bg_stitcher_conflicts`, `ayther_bg_stitcher_free`, `ayther_bg_stitcher_get`, `ayther_bg_stitcher_observe`, `ayther_chan_bit`, `ayther_chan_index`, `ayther_compat_free`, `ayther_compat_grade`, `ayther_compat_unverified_count`, `ayther_core_version`, `ayther_credits_assets`, `ayther_credits_count`, `ayther_credits_free`, `ayther_game_profile_assign`, `ayther_game_profile_entities`, `ayther_game_profile_free`, `ayther_game_profile_kind_count`, `ayther_game_profile_kind_name`, `ayther_game_profile_kind_of_id`, `ayther_geo_tween_duration`, `ayther_geo_tween_free`, `ayther_geo_tween_sample`, `ayther_instruments_soundfonts`, `ayther_is_rom_patch`, `ayther_manifest_schema_supported`, `ayther_pack_builder_add_bytes`, `ayther_pack_builder_add_file`, `ayther_pack_builder_count`, `ayther_pack_builder_finish`, `ayther_pack_builder_free`, `ayther_pack_close`, `ayther_pack_declares_systems`, `ayther_pack_default_profile`, `ayther_pack_entry_count`, `ayther_pack_entry_name`, `ayther_pack_entry_streamable`, `ayther_pack_file_size`, `ayther_pack_format_supported`, `ayther_pack_profile_count`, `ayther_pack_profile_index`, `ayther_pack_profile_muted_buses`, `ayther_pack_profile_systems`, `ayther_pack_read`, `ayther_pack_read_range`, `ayther_pack_report_count`, `ayther_pack_report_free`, `ayther_pack_report_has_errors`, `ayther_pack_report_severity`, `ayther_pack_schema`, `ayther_pack_set_region`, `ayther_pack_set_tier`, `ayther_pack_set_tier_for_height`, `ayther_pack_systems`, `ayther_pack_tiers`, `ayther_pack_verify_all`, `ayther_pack_watcher_free`, `ayther_pack_watcher_poll`, `ayther_palette_signature`, `ayther_pose_sub_add_override`, `ayther_pose_sub_add_override_variants`, `ayther_pose_sub_catalog_asset`, `ayther_pose_sub_catalog_asset_count`, `ayther_pose_sub_clear_overrides`, `ayther_pose_sub_free`, `ayther_pose_sub_load_pack`, `ayther_pose_sub_resolve`, `ayther_pose_sub_resolve_owned`, `ayther_pose_sub_set_cram`, `ayther_pose_sub_set_screen`, `ayther_pose_sub_signature_state_restore`, `ayther_pose_sub_signature_state_size`, `ayther_pose_sub_signature_state_validate`, `ayther_pose_sub_signature_state_write`, `ayther_rom_patch_error`, `ayther_script_free`, `ayther_script_get_audio_overrides`, `ayther_script_get_shader_params`, `ayther_script_get_sprite_overrides`, `ayther_script_get_tile_overrides`, `ayther_script_load_string`, `ayther_script_on_frame`, `ayther_script_on_frame_count`, `ayther_script_set_pack`, `ayther_script_update_audio`, `ayther_script_update_sprites`, `ayther_script_update_tiles`, `ayther_scroll_unwrapper_free`, `ayther_scroll_unwrapper_last_step`, `ayther_scroll_unwrapper_push`, `ayther_sf2_all_notes_off`, `ayther_sf2_bake`, `ayther_sf2_control`, `ayther_sf2_free`, `ayther_sf2_list_presets`, `ayther_sf2_note_off`, `ayther_sf2_note_on`, `ayther_sf2_preset_list`, `ayther_sf2_program`, `ayther_sf2_render`, `ayther_sf2_trim_cache`, `ayther_sha256_hex`, `ayther_sonic_read_velocity`, `ayther_sonic_read_xy`, `ayther_soundfont_normalize_file`, `ayther_sprite_hasher_clip_count`, `ayther_sprite_hasher_free`, `ayther_sprite_hasher_get_clip`, `ayther_sprite_hasher_get_occurrences`, `ayther_sprite_hasher_grouper_state_restore`, `ayther_sprite_hasher_grouper_state_size`, `ayther_sprite_hasher_grouper_state_validate`, `ayther_sprite_hasher_grouper_state_write`, `ayther_sprite_hasher_process_sprites`, `ayther_sprite_hasher_process_vram`, `ayther_sprite_hasher_reset_animation_grouper`, `ayther_sprite_hasher_unique_count`, `ayther_sprite_pattern_hash`, `ayther_sprite_sub_add_override`, `ayther_sprite_sub_add_override_ref`, `ayther_sprite_sub_catalog_asset`, `ayther_sprite_sub_clear_overrides`, `ayther_sprite_sub_free`, `ayther_sprite_sub_load_pack`, `ayther_sprite_sub_resolve`, `ayther_subsystem_count`, `ayther_tile_brightness_factor`, `ayther_tile_hasher_dump_toml`, `ayther_tile_hasher_free`, `ayther_tile_hasher_get_occurrences`, `ayther_tile_hasher_process_frame`, `ayther_tile_hasher_unique_count`, `ayther_tile_mean_level`, `ayther_tile_shape_hash`, `ayther_tile_sub_add_override`, `ayther_tile_sub_begin_frame`, `ayther_tile_sub_clear_overrides`, `ayther_tile_sub_free`, `ayther_tile_sub_load_pack`, `ayther_tile_sub_load_pack_named`, `ayther_tile_sub_lookup`, `ayther_tile_sub_resolve`, `ayther_tween_begin_frame`, `ayther_tween_clear`, `ayther_tween_clear_overrides`, `ayther_tween_free`, `ayther_tween_load_pack`, `ayther_tween_resolve`, `ayther_tween_set_override`, `ayther_tween_state_restore`, `ayther_tween_state_size`, `ayther_tween_state_validate`, `ayther_tween_state_write`, `ayther_widescreen_gate_eval`, `ayther_widescreen_gate_free`, `AytherAnimFrame`, `AytherAudioActive`, `AytherAudioActiveSub`, `AytherAudioCatalogObservation`, `AytherAudioEvent`, `AytherAudioEventDetector`, `AytherAudioEventSub`, `AytherAudioHasher`, `AytherAudioOccurrence`, `AytherAudioOverride`, `AytherAudioSub`, `AytherAudioSubstitutor`, `AytherAudioWrite`, `AytherBatchEventDetector`, `AytherBgStitcher`, `AytherCompat`, `AytherCredits`, `AytherEventSub`, `AytherGameProfile`, `AytherGeometricTween`, `AytherPackBuilder`, `AytherPackReport`, `AytherPackWatcher`, `AytherPcmEvent`, `AytherScriptEnv`, `AytherScrollUnwrapper`, `AytherSf2`, `AytherShaderParams`, `AytherSpriteHasher`, `AytherSpriteOccurrence`, `AytherSpriteOverride`, `AytherSpriteSub`, `AytherSpriteSubstitutor`, `AytherTileHasher`, `AytherTileOccurrence`, `AytherTileOverride`, `AytherTileSub`, `AytherTileSubstitutor`, `AytherTransform`, `PoseSetSubstitutor`, `struct`, `TweenPlayer`, `WidescreenGate`
+**Declares:** `AudioEventGate`, `AyArchive`, `ayther_apply_rom_patch`, `ayther_asset_id`, `ayther_asset_id_bytes`, `ayther_audio_evdet_event_count`, `ayther_audio_evdet_flush`, `ayther_audio_evdet_free`, `ayther_audio_evdet_get_events`, `ayther_audio_evdet_push`, `ayther_audio_evdet_set_split_on_reattack`, `ayther_audio_event_active`, `ayther_audio_event_clear_events`, `ayther_audio_event_count`, `ayther_audio_event_finish`, `ayther_audio_event_fm_registers`, `ayther_audio_event_free`, `ayther_audio_event_get`, `ayther_audio_event_process_frame`, `ayther_audio_event_process_frame_ex`, `ayther_audio_event_reset`, `ayther_audio_event_seed_fm_registers`, `ayther_audio_event_set_initial_active`, `ayther_audio_event_set_pal`, `ayther_audio_event_state_frame`, `ayther_audio_event_state_restore`, `ayther_audio_event_state_size`, `ayther_audio_event_state_write`, `ayther_audio_events_format`, `ayther_audio_events_parse`, `ayther_audio_events_parse_observed`, `ayther_audio_gate_eval`, `ayther_audio_gate_free`, `ayther_audio_hasher_end_tick`, `ayther_audio_hasher_free`, `ayther_audio_hasher_get_occurrences`, `ayther_audio_hasher_process_batch`, `ayther_audio_hasher_unique_count`, `ayther_audio_pack_content_identity`, `ayther_audio_pack_effects_limit`, `ayther_audio_pack_export_catalog_toml`, `ayther_audio_pack_free`, `ayther_audio_pack_piece_at`, `ayther_audio_pack_piece_count`, `ayther_audio_pack_piece_part_at`, `ayther_audio_pack_score_at`, `ayther_audio_pack_score_count`, `ayther_audio_pack_score_note_at`, `ayther_audio_pack_score_note_variant_at`, `ayther_audio_pack_score_segment_at`, `ayther_audio_pack_score_traversal_at`, `ayther_audio_pack_sequence_at`, `ayther_audio_pack_sequence_count`, `ayther_audio_pack_warning_at`, `ayther_audio_pack_warning_count`, `ayther_audio_stream_v2_clear`, `ayther_audio_stream_v2_count`, `ayther_audio_stream_v2_free`, `ayther_audio_stream_v2_get`, `ayther_audio_stream_v2_process_frame`, `ayther_audio_stream_v2_reset`, `ayther_audio_stream_v2_seed_chip`, `ayther_audio_stream_v2_set_pal`, `ayther_audio_sub_add_event_override`, `ayther_audio_sub_add_override`, `ayther_audio_sub_catalog_len`, `ayther_audio_sub_clear_event_overrides`, `ayther_audio_sub_clear_overrides`, `ayther_audio_sub_event_catalog_len`, `ayther_audio_sub_free`, `ayther_audio_sub_load_pack`, `ayther_audio_sub_resolve`, `ayther_audio_sub_resolve_events`, `ayther_bg_stitcher_animated_cells`, `ayther_bg_stitcher_bounds`, `ayther_bg_stitcher_cell_count`, `ayther_bg_stitcher_conflicts`, `ayther_bg_stitcher_free`, `ayther_bg_stitcher_get`, `ayther_bg_stitcher_observe`, `ayther_chan_bit`, `ayther_chan_index`, `ayther_compat_free`, `ayther_compat_grade`, `ayther_compat_unverified_count`, `ayther_core_version`, `ayther_credits_assets`, `ayther_credits_count`, `ayther_credits_free`, `ayther_game_profile_assign`, `ayther_game_profile_entities`, `ayther_game_profile_free`, `ayther_game_profile_kind_count`, `ayther_game_profile_kind_name`, `ayther_game_profile_kind_of_id`, `ayther_geo_tween_duration`, `ayther_geo_tween_free`, `ayther_geo_tween_sample`, `ayther_instruments_soundfonts`, `ayther_is_rom_patch`, `ayther_manifest_schema_supported`, `ayther_pack_builder_add_bytes`, `ayther_pack_builder_add_file`, `ayther_pack_builder_count`, `ayther_pack_builder_finish`, `ayther_pack_builder_free`, `ayther_pack_close`, `ayther_pack_declares_systems`, `ayther_pack_default_profile`, `ayther_pack_entry_count`, `ayther_pack_entry_name`, `ayther_pack_entry_streamable`, `ayther_pack_file_size`, `ayther_pack_format_supported`, `ayther_pack_profile_count`, `ayther_pack_profile_index`, `ayther_pack_profile_muted_buses`, `ayther_pack_profile_systems`, `ayther_pack_read`, `ayther_pack_read_range`, `ayther_pack_report_count`, `ayther_pack_report_free`, `ayther_pack_report_has_errors`, `ayther_pack_report_severity`, `ayther_pack_schema`, `ayther_pack_set_region`, `ayther_pack_set_tier`, `ayther_pack_set_tier_for_height`, `ayther_pack_systems`, `ayther_pack_tiers`, `ayther_pack_verify_all`, `ayther_pack_watcher_free`, `ayther_pack_watcher_poll`, `ayther_palette_signature`, `ayther_pose_sub_add_override`, `ayther_pose_sub_add_override_variants`, `ayther_pose_sub_catalog_asset`, `ayther_pose_sub_catalog_asset_count`, `ayther_pose_sub_clear_overrides`, `ayther_pose_sub_free`, `ayther_pose_sub_load_pack`, `ayther_pose_sub_resolve`, `ayther_pose_sub_resolve_owned`, `ayther_pose_sub_set_cram`, `ayther_pose_sub_set_screen`, `ayther_pose_sub_signature_state_restore`, `ayther_pose_sub_signature_state_size`, `ayther_pose_sub_signature_state_validate`, `ayther_pose_sub_signature_state_write`, `ayther_rom_patch_error`, `ayther_script_free`, `ayther_script_get_audio_overrides`, `ayther_script_get_shader_params`, `ayther_script_get_sprite_overrides`, `ayther_script_get_tile_overrides`, `ayther_script_load_string`, `ayther_script_on_frame`, `ayther_script_on_frame_count`, `ayther_script_set_pack`, `ayther_script_update_audio`, `ayther_script_update_sprites`, `ayther_script_update_tiles`, `ayther_scroll_unwrapper_free`, `ayther_scroll_unwrapper_last_step`, `ayther_scroll_unwrapper_push`, `ayther_sf2_all_notes_off`, `ayther_sf2_bake`, `ayther_sf2_control`, `ayther_sf2_free`, `ayther_sf2_list_presets`, `ayther_sf2_note_off`, `ayther_sf2_note_on`, `ayther_sf2_preset_list`, `ayther_sf2_program`, `ayther_sf2_render`, `ayther_sf2_trim_cache`, `ayther_sha256_hex`, `ayther_sonic_read_velocity`, `ayther_sonic_read_xy`, `ayther_soundfont_normalize_file`, `ayther_sprite_hasher_clip_count`, `ayther_sprite_hasher_free`, `ayther_sprite_hasher_get_clip`, `ayther_sprite_hasher_get_occurrences`, `ayther_sprite_hasher_grouper_state_restore`, `ayther_sprite_hasher_grouper_state_size`, `ayther_sprite_hasher_grouper_state_validate`, `ayther_sprite_hasher_grouper_state_write`, `ayther_sprite_hasher_process_sprites`, `ayther_sprite_hasher_process_vram`, `ayther_sprite_hasher_reset_animation_grouper`, `ayther_sprite_hasher_unique_count`, `ayther_sprite_pattern_hash`, `ayther_sprite_sub_add_override`, `ayther_sprite_sub_add_override_ref`, `ayther_sprite_sub_catalog_asset`, `ayther_sprite_sub_clear_overrides`, `ayther_sprite_sub_free`, `ayther_sprite_sub_load_pack`, `ayther_sprite_sub_resolve`, `ayther_subsystem_count`, `ayther_tile_brightness_factor`, `ayther_tile_hasher_dump_toml`, `ayther_tile_hasher_free`, `ayther_tile_hasher_get_occurrences`, `ayther_tile_hasher_process_frame`, `ayther_tile_hasher_unique_count`, `ayther_tile_mean_level`, `ayther_tile_shape_hash`, `ayther_tile_sub_add_override`, `ayther_tile_sub_begin_frame`, `ayther_tile_sub_clear_overrides`, `ayther_tile_sub_free`, `ayther_tile_sub_load_pack`, `ayther_tile_sub_load_pack_named`, `ayther_tile_sub_lookup`, `ayther_tile_sub_resolve`, `ayther_tween_begin_frame`, `ayther_tween_clear`, `ayther_tween_clear_overrides`, `ayther_tween_free`, `ayther_tween_load_pack`, `ayther_tween_resolve`, `ayther_tween_set_override`, `ayther_tween_state_restore`, `ayther_tween_state_size`, `ayther_tween_state_validate`, `ayther_tween_state_write`, `ayther_widescreen_gate_eval`, `ayther_widescreen_gate_free`, `AytherAnimFrame`, `AytherAudioActive`, `AytherAudioActiveSub`, `AytherAudioCatalogObservation`, `AytherAudioEvent`, `AytherAudioEventDetector`, `AytherAudioEventSub`, `AytherAudioHasher`, `AytherAudioNoteEventV2`, `AytherAudioOccurrence`, `AytherAudioOverride`, `AytherAudioPack`, `AytherAudioPackNoteInfo`, `AytherAudioPackNoteVariantInfo`, `AytherAudioPackPartInfo`, `AytherAudioPackPieceInfo`, `AytherAudioPackScoreInfo`, `AytherAudioPackSegmentInfo`, `AytherAudioPackSequenceInfo`, `AytherAudioStreamDetectorV2`, `AytherAudioSub`, `AytherAudioSubstitutor`, `AytherAudioWrite`, `AytherBatchEventDetector`, `AytherBgStitcher`, `AytherChipSettingsSnapshot`, `AytherCompat`, `AytherCredits`, `AytherEventSub`, `AytherGameProfile`, `AytherGeometricTween`, `AytherPackBuilder`, `AytherPackReport`, `AytherPackWatcher`, `AytherPcmEvent`, `AytherScriptEnv`, `AytherScrollUnwrapper`, `AytherSf2`, `AytherShaderParams`, `AytherSpriteHasher`, `AytherSpriteOccurrence`, `AytherSpriteOverride`, `AytherSpriteSub`, `AytherSpriteSubstitutor`, `AytherTileHasher`, `AytherTileOccurrence`, `AytherTileOverride`, `AytherTileSub`, `AytherTileSubstitutor`, `AytherTransform`, `PoseSetSubstitutor`, `struct`, `TweenPlayer`, `WidescreenGate`
 
 _The installed header (`include/ayther/ayther_core_ffi.h`) carries the full documentation of every symbol._
 
@@ -698,6 +615,16 @@ _The installed header (`include/ayther/engine/audio_observation_overflow.hpp`) c
 
 ---
 
+<a id="engineaudio_observation_v2hpp"></a>
+
+## engine/audio_observation_v2.hpp
+
+**Declares:** `AudioObservation2Record`
+
+_The installed header (`include/ayther/engine/audio_observation_v2.hpp`) carries the full documentation of every symbol._
+
+---
+
 <a id="engineaudio_observation_workerhpp"></a>
 
 ## engine/audio_observation_worker.hpp
@@ -735,6 +662,16 @@ _The installed header (`include/ayther/engine/audio_pcm_queue.hpp`) carries the 
 **Declares:** `AudioFrozenDrainResult`, `AudioProductionLimit`, `AudioVoiceFinalizationResult`
 
 _The installed header (`include/ayther/engine/audio_production_limit.hpp`) carries the full documentation of every symbol._
+
+---
+
+<a id="engineaudio_recognitionhpp"></a>
+
+## engine/audio_recognition.hpp
+
+**Declares:** `RecognitionEngine`, `RecognitionFrameOutput`, `RecognitionNoteEvent`
+
+_The installed header (`include/ayther/engine/audio_recognition.hpp`) carries the full documentation of every symbol._
 
 ---
 
@@ -776,204 +713,6 @@ _The installed header (`include/ayther/engine/input.hpp`) carries the full docum
 
 ---
 
-<a id="enginemusic_analysis_limitshpp"></a>
-
-## engine/music_analysis_limits.hpp
-
-**Declares:** `AnalysisAdmission`, `AnalysisAdmissionResult`, `AnalysisInputSize`, `AnalysisLease`, `AnalysisProjectGate`, `AnalysisWorkMetrics`, `AnalysisWorkResult`, `ProjectId`
-
-_The installed header (`include/ayther/engine/music_analysis_limits.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_analysis_snapshothpp"></a>
-
-## engine/music_analysis_snapshot.hpp
-
-**Declares:** `AnalysisCoordinator`, `AnalysisInputs`, `AnalysisParameters`, `AnalysisProposal`, `AnalysisQuery`, `AnalysisToken`, `AuthorDecision`, `ProposalId`
-
-_The installed header (`include/ayther/engine/music_analysis_snapshot.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_asset_ownerhpp"></a>
-
-## engine/music_asset_owner.hpp
-
-**Declares:** `MusicAssetBinding`, `MusicAssetOwner`, `MusicAssetResult`, `MusicVoiceOwner`
-
-_The installed header (`include/ayther/engine/music_asset_owner.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_audio_mathhpp"></a>
-
-## engine/music_audio_math.hpp
-
-_The installed header (`include/ayther/engine/music_audio_math.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_causal_recognizerhpp"></a>
-
-## engine/music_causal_recognizer.hpp
-
-**Declares:** `CausalMusicRecognizer`, `ObservedMusicSignal`
-
-_The installed header (`include/ayther/engine/music_causal_recognizer.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_corpus_qualityhpp"></a>
-
-## engine/music_corpus_quality.hpp
-
-**Declares:** `CorpusQualityReport`, `detail`, `finish_metrics`, `QualityFamilyMetrics`, `QualityOracle`, `QualityPrediction`
-
-_The installed header (`include/ayther/engine/music_corpus_quality.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_event_normalizationhpp"></a>
-
-## engine/music_event_normalization.hpp
-
-**Declares:** `EventId`, `EventProvenance`, `EventRange`, `MusicalIdentityKey`, `MusicEvent`, `NormalizedMusicEvent`
-
-_The installed header (`include/ayther/engine/music_event_normalization.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_event_scoringhpp"></a>
-
-## engine/music_event_scoring.hpp
-
-**Declares:** `detail`, `MusicAlignmentScore`
-
-_The installed header (`include/ayther/engine/music_event_scoring.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_execution_adapterhpp"></a>
-
-## engine/music_execution_adapter.hpp
-
-**Declares:** `MusicExecutionAdapter`, `MusicSemanticState`
-
-_The installed header (`include/ayther/engine/music_execution_adapter.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_identity_statehpp"></a>
-
-## engine/music_identity_state.hpp
-
-**Declares:** `MusicIdentityState`
-
-_The installed header (`include/ayther/engine/music_identity_state.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_late_entryhpp"></a>
-
-## engine/music_late_entry.hpp
-
-**Declares:** `LateEntryRequest`, `LateEntryResult`
-
-_The installed header (`include/ayther/engine/music_late_entry.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_live_recognitionhpp"></a>
-
-## engine/music_live_recognition.hpp
-
-**Declares:** `LiveRecognitionDecision`, `LiveRecognitionEvidence`
-
-_The installed header (`include/ayther/engine/music_live_recognition.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_pack_contracthpp"></a>
-
-## engine/music_pack_contract.hpp
-
-**Declares:** `MusicPackAssignment`, `MusicPackContract`
-
-_The installed header (`include/ayther/engine/music_pack_contract.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_pattern_analysishpp"></a>
-
-## engine/music_pattern_analysis.hpp
-
-**Declares:** `detail`, `MusicPatternProposal`, `NamedMusicPattern`, `PatternAnalysisOptions`, `PatternId`, `PatternRelation`
-
-_The installed header (`include/ayther/engine/music_pattern_analysis.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_pause_signalhpp"></a>
-
-## engine/music_pause_signal.hpp
-
-**Declares:** `GameMusicPauseDecision`, `GameMusicPauseEvidence`
-
-_The installed header (`include/ayther/engine/music_pause_signal.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_pause_statehpp"></a>
-
-## engine/music_pause_state.hpp
-
-**Declares:** `MusicPauseState`
-
-_The installed header (`include/ayther/engine/music_pause_state.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_position_recoveryhpp"></a>
-
-## engine/music_position_recovery.hpp
-
-**Declares:** `MusicPositionRecovery`, `MusicPositionRecoveryState`
-
-_The installed header (`include/ayther/engine/music_position_recovery.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_proposal_assessmenthpp"></a>
-
-## engine/music_proposal_assessment.hpp
-
-**Declares:** `MusicProposalAssessment`, `ProposalEvidence`
-
-_The installed header (`include/ayther/engine/music_proposal_assessment.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_recognition_candidatehpp"></a>
-
-## engine/music_recognition_candidate.hpp
-
-**Declares:** `CandidateDecision`, `MusicRecognitionCandidate`
-
-_The installed header (`include/ayther/engine/music_recognition_candidate.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_sequence_validationhpp"></a>
-
-## engine/music_sequence_validation.hpp
-
-**Declares:** `detail`, `diagnose`, `SequenceDiagnostic`, `SequenceValidationResult`
-
-_The installed header (`include/ayther/engine/music_sequence_validation.hpp`) carries the full documentation of every symbol._
-
----
-
 <a id="enginemusic_sequencehpp"></a>
 
 ## engine/music_sequence.hpp
@@ -981,66 +720,6 @@ _The installed header (`include/ayther/engine/music_sequence_validation.hpp`) ca
 **Declares:** `AssetAssignment`, `detail`, `MusicSequenceDefinition`, `SampleRegion`, `SequenceCondition`, `SequenceEdge`, `SequenceNode`, `SequencePoint`, `SequencePosition`, `SequenceSegment`, `SequenceTraversal`, `StrongId`
 
 _The installed header (`include/ayther/engine/music_sequence.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_source_lifecyclehpp"></a>
-
-## engine/music_source_lifecycle.hpp
-
-**Declares:** `MusicSourceDecision`, `MusicSourceSituation`
-
-_The installed header (`include/ayther/engine/music_source_lifecycle.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_transition_arbiterhpp"></a>
-
-## engine/music_transition_arbiter.hpp
-
-**Declares:** `MusicTransitionArbiter`, `MusicTransitionChoice`, `MusicTransitionRequest`
-
-_The installed header (`include/ayther/engine/music_transition_arbiter.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_transition_cancelhpp"></a>
-
-## engine/music_transition_cancel.hpp
-
-**Declares:** `MusicTransitionCancelDecision`
-
-_The installed header (`include/ayther/engine/music_transition_cancel.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_transition_queuehpp"></a>
-
-## engine/music_transition_queue.hpp
-
-**Declares:** `MusicTransitionQueue`, `QueuedMusicTransition`, `TransitionQueueResult`
-
-_The installed header (`include/ayther/engine/music_transition_queue.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_transition_spanhpp"></a>
-
-## engine/music_transition_span.hpp
-
-**Declares:** `MusicTransitionSpan`, `MusicTransitionSpanDecision`
-
-_The installed header (`include/ayther/engine/music_transition_span.hpp`) carries the full documentation of every symbol._
-
----
-
-<a id="enginemusic_voice_budgethpp"></a>
-
-## engine/music_voice_budget.hpp
-
-**Declares:** `MusicVoiceAdmission`, `MusicVoiceBudget`
-
-_The installed header (`include/ayther/engine/music_voice_budget.hpp`) carries the full documentation of every symbol._
 
 ---
 

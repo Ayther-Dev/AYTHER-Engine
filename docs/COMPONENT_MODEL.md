@@ -103,13 +103,15 @@ Invariants:
 - residual events require explicit initial-active state;
 - channel masks reject unknown high bits;
 - pitch, velocity, and volume are derived playback data, not identity;
-- replacement failure preserves original audio when safe;
+- replacement failure preserves original audio when safe (known exception: a
+  Sequence blocked by its conditions still silences its original notes; see
+  [Known defects](PROJECT_STATUS.md#known-defects));
 - sample frames, scalar samples, emulation frames, and stream positions are
   distinct units and must never be interchanged implicitly.
 
 The live detector produces the same voices and FM/PSG signatures on both
-providers. Pack-level continuity fields are specified in
-[Audio continuity pack format](AUDIO_CONTINUITY_FORMAT.md).
+providers. The current audio recognition and pack format are specified in
+[Audio recognition](AUDIO_RECOGNITION.md).
 
 ## Backgrounds
 

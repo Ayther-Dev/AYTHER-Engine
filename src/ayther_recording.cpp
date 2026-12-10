@@ -259,8 +259,8 @@ destination_identity_lock_path(const std::filesystem::path &destination) {
 namespace {
 
 constexpr char kMagic[4] = {'A', 'R', 'P', '1'};
-constexpr uint32_t kVersion =
-    11; // v11: + procedencia del emulador (spec 008) tras el id de la toma
+constexpr uint32_t kVersion = 12; // v12: + ajustes completos del chip y
+                                  // condiciones por frame (RF-3.5, RF-15.1)
 constexpr uint32_t kVersionTakeId = 10; // última versión sin procedencia
 constexpr std::size_t kMaxProvenanceId = 32;
 constexpr std::size_t kMaxProvenanceVersion = 64;
@@ -1104,7 +1104,10 @@ bool AytherRecording::save(const std::string &path) const {
   comp.resize(n);
 
   f.write(kMagic, 4);
-  put_u32(f, kVersion);
+  const bool write_v12 =
+      !audio_chip_snapshot.empty() || !condition_masks.empty();
+  const uint32_t save_version = write_v12 ? kVersion : 11U;
+  put_u32(f, save_version);
   put_u32(f, static_cast<uint32_t>(game_id.size()));
   f.write(game_id.data(), game_id.size());
   put_u32(f, static_cast<uint32_t>(name.size()));
@@ -1175,8 +1178,19 @@ bool AytherRecording::save(const std::string &path) const {
     f.write(reinterpret_cast<const char *>(audio_fm_regs.data()),
             audio_fm_regs.size());
 
-  // v10: el id de la toma; en v11 le sigue el bloque de procedencia.
+  // v10: el id de la toma; en v12 sigue la instantánea del chip y condiciones;
+  // en v11/v12 cierra el bloque de procedencia.
   put_u64(f, take_id);
+
+  if (write_v12) {
+    put_u32(f, static_cast<uint32_t>(audio_chip_snapshot.size()));
+    if (!audio_chip_snapshot.empty())
+      f.write(reinterpret_cast<const char *>(audio_chip_snapshot.data()),
+              static_cast<std::streamsize>(audio_chip_snapshot.size()));
+    put_u32(f, static_cast<uint32_t>(condition_masks.size()));
+    for (const uint64_t mask : condition_masks)
+      put_u64(f, mask);
+  }
 
   // v11: procedencia del emulador y su tamaño como últimos 4 bytes.
   if (!valid_provenance_text(emulator_id, kMaxProvenanceId) ||
@@ -1534,7 +1548,8 @@ bool AytherRecording::patch_provenance(const std::string &path,
         if (file_version < kFormatVersionTakeId)
           append_le(image, 0U, 8); // v10: toma sin id asignado
         for (int i = 0; i < 4; ++i)
-          image[4 + i] = static_cast<char>((kVersion >> (8 * i)) & 0xFFU);
+          image[4 + i] =
+              static_cast<char>((kFormatVersionProvenance >> (8 * i)) & 0xFFU);
       }
       image.insert(image.end(), block.begin(), block.end());
       if (image.size() > kMaxRecordingBytes)
@@ -1692,6 +1707,23 @@ std::optional<AytherRecording> AytherRecording::load(const std::string &path) {
     if (version >= AytherRecording::kFormatVersionTakeId &&
         !cursor.read_u64(rec.take_id))
       return std::nullopt;
+    if (version >= AytherRecording::kFormatVersionChipAndConditions) {
+      std::uint32_t chip_sz = 0;
+      if (!cursor.read_u32(chip_sz) || chip_sz > 4096U)
+        return std::nullopt;
+      rec.audio_chip_snapshot.resize(chip_sz);
+      if (chip_sz > 0 &&
+          !cursor.read_bytes(rec.audio_chip_snapshot.data(), chip_sz))
+        return std::nullopt;
+      std::uint32_t cond_cnt = 0;
+      if (!cursor.read_u32(cond_cnt) || cond_cnt > frames)
+        return std::nullopt;
+      rec.condition_masks.resize(cond_cnt);
+      for (std::uint32_t i = 0; i < cond_cnt; ++i) {
+        if (!cursor.read_u64(rec.condition_masks[i]))
+          return std::nullopt;
+      }
+    }
     if (version >= AytherRecording::kFormatVersionProvenance) {
       std::uint32_t block = 0;
       if (!cursor.read_string(rec.emulator_id) ||

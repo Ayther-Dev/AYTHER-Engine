@@ -1,6 +1,6 @@
 # Audio observation
 
-**Status:** implemented; observation contract 1.0; HD audio state 1.1; `libretro` provider only
+**Status:** implemented; observation contract 1.0; HD audio state 1.1; `libretro` and `tessera_native` providers
 
 **Last verified:** 2026-11-19
 
@@ -41,11 +41,12 @@ trace completeness are not announced as Engine capabilities.
 
 ### Provider support
 
-`Config::audio_observer` with a non-null `on_fact` or `on_pcm` is accepted only
-with `EmulationProvider::libretro`. A `tessera_native` session that sets it
-fails to create with `NativeStatus::unsupported_capability`. The HD-state,
-freeze and drain operations do not check the provider, but all their tests
-run on libretro.
+`Config::audio_observer` is accepted with both providers. A `tessera_native`
+session delivers facts and PCM through the same session path as libretro;
+`tests/integration/tessera_session_test.cpp` creates a native session with audio
+and render observers and requires audio facts within four frames. The HD-state,
+freeze and drain operations do not check the provider, but all their tests run
+on libretro.
 
 ## Installing an observer
 
@@ -506,6 +507,10 @@ and is not accepted as compatible.
 Restore order with a checkpoint: emulator state, visual state
 ([Visual state](VISUAL_STATE.md)), then detector/windows, voices and
 requests/pending.
+
+`AytherSession::unserialize()` and `rewind_step()` restore only the emulator
+state and never apply these sections. A host that resumes or rewinds without
+them keeps the detector, windows and HD voices of the position it left.
 
 ### End of a replay
 
