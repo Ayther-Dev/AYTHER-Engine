@@ -36,7 +36,7 @@ CandidateFilter CandidateFilter::build(const Catalog &catalog) {
   CandidateFilter filter;
   const auto &pieces = catalog.pieces();
   for (size_t pi = 0; pi < pieces.size(); ++pi) {
-    const CatalogScore *score = catalog.find_score(pieces[pi].score_id);
+    const CatalogScore *score = catalog.score_at(pieces[pi].score_index);
     if (score == nullptr || score->notes.empty()) {
       continue;
     }
@@ -49,6 +49,14 @@ CandidateFilter CandidateFilter::build(const Catalog &catalog) {
       index_note_refs(note, pi, filter.by_instrument_, filter.by_signature_);
     }
   }
+  for (auto &[k, vec] : filter.by_instrument_) {
+    std::sort(vec.begin(), vec.end());
+    vec.erase(std::unique(vec.begin(), vec.end()), vec.end());
+  }
+  for (auto &[k, vec] : filter.by_signature_) {
+    std::sort(vec.begin(), vec.end());
+    vec.erase(std::unique(vec.begin(), vec.end()), vec.end());
+  }
   return filter;
 }
 
@@ -59,28 +67,37 @@ FilterResult CandidateFilter::query(const Catalog &catalog,
     return result;
   }
 
-  std::vector<size_t> candidates;
+  std::vector<size_t> merged;
+  const size_t *cand_data = nullptr;
+  size_t cand_size = 0;
   const auto it_inst =
       by_instrument_.find(InstrumentKey{observed.instrument, observed.chip});
-  if (it_inst != by_instrument_.end()) {
-    candidates.insert(candidates.end(), it_inst->second.begin(),
-                      it_inst->second.end());
-  }
   const auto it_sig = by_signature_.find(observed.signature);
-  if (it_sig != by_signature_.end()) {
-    candidates.insert(candidates.end(), it_sig->second.begin(),
-                      it_sig->second.end());
+  if (it_inst != by_instrument_.end() && it_sig != by_signature_.end()) {
+    merged.reserve(it_inst->second.size() + it_sig->second.size());
+    std::set_union(it_inst->second.begin(), it_inst->second.end(),
+                   it_sig->second.begin(), it_sig->second.end(),
+                   std::back_inserter(merged));
+    cand_data = merged.data();
+    cand_size = merged.size();
+  } else if (it_inst != by_instrument_.end()) {
+    cand_data = it_inst->second.data();
+    cand_size = it_inst->second.size();
+  } else if (it_sig != by_signature_.end()) {
+    cand_data = it_sig->second.data();
+    cand_size = it_sig->second.size();
   }
-
-  std::sort(candidates.begin(), candidates.end());
-  candidates.erase(std::unique(candidates.begin(), candidates.end()),
-                   candidates.end());
 
   std::array<size_t, 4> lane_counts{};
   const auto &pieces = catalog.pieces();
 
-  for (const size_t pi : candidates) {
-    const CatalogScore *score = catalog.find_score(pieces[pi].score_id);
+  for (size_t ci = 0; ci < cand_size; ++ci) {
+    const size_t pi = cand_data[ci];
+    const uint8_t lane_idx = static_cast<uint8_t>(pieces[pi].lane);
+    if (lane_idx < 4 && result.lane_exceeded[lane_idx]) {
+      continue;
+    }
+    const CatalogScore *score = catalog.score_at(pieces[pi].score_index);
     if (score == nullptr || score->notes.empty()) {
       continue;
     }
@@ -99,10 +116,13 @@ FilterResult CandidateFilter::query(const Catalog &catalog,
       continue;
     }
 
-    const uint8_t lane_idx = static_cast<uint8_t>(pieces[pi].lane);
     if (lane_idx < 4) {
       if (lane_counts[lane_idx] >= kMaxCandidatesPerLane) {
         result.lane_exceeded[lane_idx] = true;
+        if (result.lane_exceeded[0] && result.lane_exceeded[1] &&
+            result.lane_exceeded[2] && result.lane_exceeded[3]) {
+          break;
+        }
         continue;
       }
       ++lane_counts[lane_idx];
@@ -122,7 +142,7 @@ CandidateFilter::exhaustive_query(const Catalog &catalog,
   }
   const auto &pieces = catalog.pieces();
   for (size_t pi = 0; pi < pieces.size(); ++pi) {
-    const CatalogScore *score = catalog.find_score(pieces[pi].score_id);
+    const CatalogScore *score = catalog.score_at(pieces[pi].score_index);
     if (score == nullptr || score->notes.empty()) {
       continue;
     }

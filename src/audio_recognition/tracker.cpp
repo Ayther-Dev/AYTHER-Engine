@@ -16,10 +16,9 @@ NoVariantPolicy resolve_no_variant(const Catalog &catalog,
     return seq->no_variant;
   }
   if (piece != nullptr) {
-    for (const auto &s : catalog.sequences()) {
-      if (s.piece_id == piece->id && !s.independent) {
-        return s.no_variant;
-      }
+    const auto &seqs = catalog.sequences();
+    for (const size_t si : piece->sequence_indices) {
+      return seqs[si].no_variant;
     }
     return piece->no_variant;
   }
@@ -33,10 +32,10 @@ std::vector<TempoVariant> resolve_variants(const Catalog &catalog,
     return seq->tempo_variants;
   }
   if (piece != nullptr) {
-    for (const auto &s : catalog.sequences()) {
-      if (s.piece_id == piece->id && !s.independent &&
-          !s.tempo_variants.empty()) {
-        return s.tempo_variants;
+    const auto &seqs = catalog.sequences();
+    for (const size_t si : piece->sequence_indices) {
+      if (!seqs[si].tempo_variants.empty()) {
+        return seqs[si].tempo_variants;
       }
     }
   }
@@ -230,17 +229,26 @@ TrackerStepResult ScoreTracker::process_frame(
   std::vector<bool> part_matched(parts_.size(), false);
   std::vector<NoteEvent> unmatched_events;
 
+  const GameTick min_tick = cursor_tick_ > tolerance_ticks_
+                                ? cursor_tick_ - tolerance_ticks_
+                                : 0;
+  const GameTick max_tick = cursor_tick_ + tolerance_ticks_;
+  const auto it_begin = std::lower_bound(
+      score_->notes.begin(), score_->notes.end(), min_tick,
+      [](const ScoreNote &sn, const GameTick tick) {
+        return sn.start_tick < tick;
+      });
+  const size_t start_ni =
+      static_cast<size_t>(std::distance(score_->notes.begin(), it_begin));
+
   for (const auto &ev : events) {
     bool matched_this_event = false;
-    for (size_t ni = 0; ni < score_->notes.size(); ++ni) {
-      if (note_fulfilled_[ni]) {
-        continue;
-      }
+    for (size_t ni = start_ni; ni < score_->notes.size(); ++ni) {
       const auto &sn = score_->notes[ni];
-      const GameTick diff = sn.start_tick >= cursor_tick_
-                                ? sn.start_tick - cursor_tick_
-                                : cursor_tick_ - sn.start_tick;
-      if (diff > tolerance_ticks_) {
+      if (sn.start_tick > max_tick) {
+        break;
+      }
+      if (note_fulfilled_[ni]) {
         continue;
       }
       const auto m = match_note(sn, ev);

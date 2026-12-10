@@ -176,26 +176,23 @@ private:
   unique_catalog_lane(const NoteEvent &observed) const;
   void build_lane_index();
 
-  struct InstrumentKey {
-    uint64_t instrument = 0;
-    uint8_t chip = 0;
-    bool operator==(const InstrumentKey &other) const noexcept {
-      return instrument == other.instrument && chip == other.chip;
-    }
+  struct FlatSigScore {
+    uint64_t signature = 0;
+    uint32_t score_idx = 0;
+    uint8_t pitch = 255;
   };
-  struct InstrumentKeyHash {
-    size_t operator()(const InstrumentKey &k) const noexcept {
-      return std::hash<uint64_t>{}(k.instrument) ^
-             (static_cast<size_t>(k.chip) * 0x9e3779b97f4a7c15ULL);
-    }
+  struct FlatInstScore {
+    uint64_t instrument = 0;
+    uint32_t score_idx = 0;
+    uint8_t chip = 0;
   };
 
   const Catalog &catalog_;
   GameTick tolerance_ticks_ = 2;
+  std::unordered_map<std::string, size_t> score_id_to_idx_;
   std::vector<uint8_t> score_lane_mask_;
-  std::unordered_map<uint64_t, std::vector<size_t>> sig_to_scores_;
-  std::unordered_map<InstrumentKey, std::vector<size_t>, InstrumentKeyHash>
-      inst_to_scores_;
+  std::vector<FlatSigScore> sig_to_scores_;
+  std::vector<FlatInstScore> inst_to_scores_;
   std::optional<ActivePieceState> main_piece_;
   std::optional<ActivePieceState> outgoing_main_crossfade_;
   std::optional<ActivePieceState> secondary_piece_;

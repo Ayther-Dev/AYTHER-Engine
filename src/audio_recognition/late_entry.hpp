@@ -7,8 +7,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -84,25 +82,43 @@ private:
     uint64_t fulfilled_weight = 0;
     uint32_t distinct_instants = 0;
     GameTick last_matched_frame_tick = 0;
-    std::unordered_set<size_t> matched_notes;
+    uint64_t matched_mask = 0;
+    std::vector<uint32_t> extra_matched;
+
+    bool is_note_matched(const size_t ni) const noexcept {
+      if (ni < 64) {
+        return (matched_mask & (1ULL << ni)) != 0ULL;
+      }
+      for (const uint32_t m : extra_matched) {
+        if (m == ni) {
+          return true;
+        }
+      }
+      return false;
+    }
+    void mark_note_matched(const size_t ni) {
+      if (ni < 64) {
+        matched_mask |= (1ULL << ni);
+      } else {
+        extra_matched.push_back(static_cast<uint32_t>(ni));
+      }
+    }
   };
 
   struct NoteRef {
-    size_t target_idx = 0;
-    size_t note_idx = 0;
+    uint32_t target_idx = 0;
+    uint32_t note_idx = 0;
   };
-  struct InstrumentKey {
+  struct FlatSigRef {
+    uint64_t signature = 0;
+    uint32_t target_idx = 0;
+    uint32_t note_idx = 0;
+  };
+  struct FlatInstRef {
     uint64_t instrument = 0;
+    uint32_t target_idx = 0;
+    uint32_t note_idx = 0;
     uint8_t chip = 0;
-    bool operator==(const InstrumentKey &other) const noexcept {
-      return instrument == other.instrument && chip == other.chip;
-    }
-  };
-  struct InstrumentKeyHash {
-    size_t operator()(const InstrumentKey &k) const noexcept {
-      return std::hash<uint64_t>{}(k.instrument) ^
-             (static_cast<size_t>(k.chip) * 0x9e3779b97f4a7c15ULL);
-    }
   };
 
   void build_targets();
@@ -118,9 +134,8 @@ private:
   GameTick tolerance_ticks_ = 2;
 
   std::vector<TargetEntry> targets_;
-  std::unordered_map<uint64_t, std::vector<NoteRef>> by_signature_;
-  std::unordered_map<InstrumentKey, std::vector<NoteRef>, InstrumentKeyHash>
-      by_instrument_;
+  std::vector<FlatSigRef> by_signature_;
+  std::vector<FlatInstRef> by_instrument_;
   std::vector<Hypothesis> hypotheses_;
   std::optional<GameTick> first_search_tick_;
   bool staggered_variants_active_ = false;

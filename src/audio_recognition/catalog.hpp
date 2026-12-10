@@ -91,6 +91,8 @@ struct CatalogPiece {
   uint32_t crossfade_ms = 50;
   std::vector<CatalogPart> parts;
   uint32_t alternative_count = 0;
+  size_t score_index = SIZE_MAX;
+  std::vector<size_t> sequence_indices;
 };
 
 struct CorrespondencePoint {
@@ -125,6 +127,7 @@ struct CatalogSequence {
   LaneKind lane = LaneKind::main_music;
   uint8_t priority = 0;
   uint8_t max_copies = 32;
+  size_t score_index = SIZE_MAX;
 };
 
 /// In-memory immutable catalog built from the single Rust FFI
@@ -160,6 +163,9 @@ public:
   [[nodiscard]] const CatalogSequence *
   find_sequence(const std::string &id) const;
   [[nodiscard]] const CatalogScore *find_score(const std::string &id) const;
+  [[nodiscard]] const CatalogScore *score_at(size_t index) const noexcept {
+    return index < scores_.size() ? &scores_[index] : nullptr;
+  }
 
   /// Exports the loaded catalog TOML with all fields accepted by the reader
   /// (RF-14.6).
@@ -167,6 +173,8 @@ public:
   export_catalog_toml(const AytherAudioPack *pack);
 
 private:
+  void resolve_cross_indices();
+
   std::string content_identity_;
   uint8_t effects_limit_ = 8;
   std::vector<CatalogPiece> pieces_;

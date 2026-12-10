@@ -57,10 +57,10 @@ std::vector<ActiveSequenceState> build_piece_parts(const Catalog &catalog,
                                                    const GameTick tick,
                                                    uint32_t &next_instance_id) {
   std::vector<ActiveSequenceState> parts;
-  for (const auto &seq : catalog.sequences()) {
-    if (seq.piece_id != piece.id || seq.independent) {
-      continue;
-    }
+  const auto &seqs = catalog.sequences();
+  parts.reserve(piece.sequence_indices.size());
+  for (const size_t si : piece.sequence_indices) {
+    const auto &seq = seqs[si];
     ActiveSequenceState st;
     st.sequence_id = seq.id;
     st.piece_id = piece.id;
@@ -123,13 +123,14 @@ LaneRouter::LaneRouter(const Catalog &catalog, const GameTick tolerance_ticks)
 void LaneRouter::build_lane_index() {
   const auto &scores = catalog_.scores();
   score_lane_mask_.assign(scores.size(), 0u);
-  std::unordered_map<std::string, size_t> id_to_idx;
-  id_to_idx.reserve(scores.size());
+  score_id_to_idx_.clear();
+  score_id_to_idx_.reserve(scores.size());
   for (size_t i = 0; i < scores.size(); ++i) {
-    id_to_idx.emplace(scores[i].id, i);
+    score_id_to_idx_.emplace(scores[i].id, i);
   }
   auto mark_lane = [&](const std::string &score_id, const LaneKind lane) {
-    if (const auto it = id_to_idx.find(score_id); it != id_to_idx.end()) {
+    if (const auto it = score_id_to_idx_.find(score_id);
+        it != score_id_to_idx_.end()) {
       score_lane_mask_[it->second] |=
           static_cast<uint8_t>(1u << static_cast<uint8_t>(lane));
     }
@@ -140,30 +141,56 @@ void LaneRouter::build_lane_index() {
   for (const auto &seq : catalog_.sequences()) {
     mark_lane(seq.score_id, seq.lane);
   }
-  auto add_unique = [](std::vector<size_t> &vec, const size_t si) {
-    if (vec.empty() || vec.back() != si) {
-      vec.push_back(si);
-    }
-  };
   for (size_t si = 0; si < scores.size(); ++si) {
     if (score_lane_mask_[si] == 0u) {
       continue;
     }
+    const uint32_t usi = static_cast<uint32_t>(si);
     for (const auto &note : scores[si].notes) {
       if (note.match_rule == MatchRule::exact) {
-        add_unique(sig_to_scores_[note.signature], si);
+        sig_to_scores_.push_back({note.signature, usi, note.pitch});
       } else {
-        add_unique(inst_to_scores_[{note.instrument, note.chip}], si);
+        inst_to_scores_.push_back({note.instrument, usi, note.chip});
       }
       for (const auto &var : note.variants) {
         if (var.match_rule == MatchRule::exact) {
-          add_unique(sig_to_scores_[var.signature], si);
+          sig_to_scores_.push_back({var.signature, usi, var.pitch});
         } else {
-          add_unique(inst_to_scores_[{var.instrument, note.chip}], si);
+          inst_to_scores_.push_back({var.instrument, usi, note.chip});
         }
       }
     }
   }
+  std::sort(sig_to_scores_.begin(), sig_to_scores_.end(),
+            [](const FlatSigScore &a, const FlatSigScore &b) {
+              if (a.signature != b.signature)
+                return a.signature < b.signature;
+              if (a.pitch != b.pitch)
+                return a.pitch < b.pitch;
+              return a.score_idx < b.score_idx;
+            });
+  sig_to_scores_.erase(
+      std::unique(sig_to_scores_.begin(), sig_to_scores_.end(),
+                  [](const FlatSigScore &a, const FlatSigScore &b) {
+                    return a.signature == b.signature && a.pitch == b.pitch &&
+                           a.score_idx == b.score_idx;
+                  }),
+      sig_to_scores_.end());
+  std::sort(inst_to_scores_.begin(), inst_to_scores_.end(),
+            [](const FlatInstScore &a, const FlatInstScore &b) {
+              if (a.instrument != b.instrument)
+                return a.instrument < b.instrument;
+              if (a.chip != b.chip)
+                return a.chip < b.chip;
+              return a.score_idx < b.score_idx;
+            });
+  inst_to_scores_.erase(
+      std::unique(inst_to_scores_.begin(), inst_to_scores_.end(),
+                  [](const FlatInstScore &a, const FlatInstScore &b) {
+                    return a.instrument == b.instrument && a.chip == b.chip &&
+                           a.score_idx == b.score_idx;
+                  }),
+      inst_to_scores_.end());
 }
 
 void LaneRouter::reset() {
@@ -549,7 +576,38 @@ bool LaneRouter::active_main_part_covers(
 
 bool LaneRouter::score_matches_note(const std::string &score_id,
                                     const NoteEvent &observed) const {
-  const auto *score = catalog_.find_score(score_id);
+  const auto sit = score_id_to_idx_.find(score_id);
+  if (sit == score_id_to_idx_.end()) {
+    return false;
+  }
+  const uint32_t usi = static_cast<uint32_t>(sit->second);
+  const auto has_sig = std::binary_search(
+      sig_to_scores_.begin(), sig_to_scores_.end(),
+      FlatSigScore{observed.signature, usi, observed.initial_pitch},
+      [](const FlatSigScore &a, const FlatSigScore &b) {
+        if (a.signature != b.signature)
+          return a.signature < b.signature;
+        if (a.pitch != b.pitch)
+          return a.pitch < b.pitch;
+        return a.score_idx < b.score_idx;
+      });
+  if (has_sig) {
+    return true;
+  }
+  const auto has_inst = std::binary_search(
+      inst_to_scores_.begin(), inst_to_scores_.end(),
+      FlatInstScore{observed.instrument, usi, observed.chip},
+      [](const FlatInstScore &a, const FlatInstScore &b) {
+        if (a.instrument != b.instrument)
+          return a.instrument < b.instrument;
+        if (a.chip != b.chip)
+          return a.chip < b.chip;
+        return a.score_idx < b.score_idx;
+      });
+  if (!has_inst) {
+    return false;
+  }
+  const auto *score = catalog_.score_at(usi);
   if (score == nullptr) {
     return false;
   }
@@ -641,21 +699,40 @@ LaneRouter::unique_catalog_lane(const NoteEvent &observed) const {
     }
     return true;
   };
-  if (const auto it = sig_to_scores_.find(observed.signature);
-      it != sig_to_scores_.end()) {
-    for (const size_t si : it->second) {
-      if (!check_score(si)) {
+  auto it_sig = std::lower_bound(
+      sig_to_scores_.begin(), sig_to_scores_.end(),
+      FlatSigScore{observed.signature, 0, observed.initial_pitch},
+      [](const FlatSigScore &e, const FlatSigScore &k) {
+        if (e.signature != k.signature)
+          return e.signature < k.signature;
+        return e.pitch < k.pitch;
+      });
+  for (; it_sig != sig_to_scores_.end() &&
+         it_sig->signature == observed.signature &&
+         it_sig->pitch == observed.initial_pitch;
+       ++it_sig) {
+    const uint8_t s_mask = score_lane_mask_[it_sig->score_idx];
+    if (s_mask != 0u) {
+      combined_mask |= s_mask;
+      if ((combined_mask & (combined_mask - 1u)) != 0u) {
         return std::nullopt;
       }
     }
   }
-  if (const auto it =
-          inst_to_scores_.find({observed.instrument, observed.chip});
-      it != inst_to_scores_.end()) {
-    for (const size_t si : it->second) {
-      if (!check_score(si)) {
-        return std::nullopt;
-      }
+  auto it_inst = std::lower_bound(
+      inst_to_scores_.begin(), inst_to_scores_.end(),
+      std::pair<uint64_t, uint8_t>{observed.instrument, observed.chip},
+      [](const FlatInstScore &e, const std::pair<uint64_t, uint8_t> &k) {
+        if (e.instrument != k.first)
+          return e.instrument < k.first;
+        return e.chip < k.second;
+      });
+  for (; it_inst != inst_to_scores_.end() &&
+         it_inst->instrument == observed.instrument &&
+         it_inst->chip == observed.chip;
+       ++it_inst) {
+    if (!check_score(it_inst->score_idx)) {
+      return std::nullopt;
     }
   }
   if (combined_mask == 0u) {

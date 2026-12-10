@@ -69,7 +69,7 @@ OpeningRecognizer::process_frame(const uint32_t frame,
         continue;
       }
       const auto &piece = catalog_.pieces()[pi];
-      const CatalogScore *score = catalog_.find_score(piece.score_id);
+      const CatalogScore *score = catalog_.score_at(piece.score_index);
       if (score == nullptr || score->notes.empty()) {
         continue;
       }
@@ -99,7 +99,7 @@ OpeningRecognizer::process_frame(const uint32_t frame,
     any_instant = true;
     for (auto &w : windows_) {
       const auto &piece = catalog_.pieces()[w.piece_index];
-      const CatalogScore *score = catalog_.find_score(piece.score_id);
+      const CatalogScore *score = catalog_.score_at(piece.score_index);
       if (score == nullptr || score->notes.empty()) {
         continue;
       }
@@ -136,14 +136,11 @@ OpeningRecognizer::process_frame(const uint32_t frame,
     return result;
   }
 
-  // 3. Rank candidates by completeness (A-3).
-  std::vector<std::pair<CandidateScore, size_t>> ranked;
-  ranked.reserve(windows_.size());
-  for (size_t wi = 0; wi < windows_.size(); ++wi) {
+  // 3. Rank candidates by completeness (A-3) in a single linear pass (top 2).
+  auto score_of = [&](const size_t wi) {
     const auto &w = windows_[wi];
     const auto &piece = catalog_.pieces()[w.piece_index];
     CandidateScore cs;
-    cs.piece_id = piece.id;
     cs.lane = piece.lane;
     cs.fulfilled_weight = w.fulfilled_weight;
     cs.total_weight = w.total_weight;
@@ -151,20 +148,31 @@ OpeningRecognizer::process_frame(const uint32_t frame,
     cs.distinct_instants = w.distinct_instants;
     cs.lead_instants = w.lead_instants;
     cs.priority = piece.priority;
-    ranked.emplace_back(std::move(cs), wi);
+    return cs;
+  };
+  size_t best1_wi = 0;
+  CandidateScore best1_cs = score_of(0);
+  size_t best2_wi = SIZE_MAX;
+  CandidateScore best2_cs{};
+  for (size_t wi = 1; wi < windows_.size(); ++wi) {
+    CandidateScore cs = score_of(wi);
+    if (compare_completeness(cs, best1_cs) > 0) {
+      best2_wi = best1_wi;
+      best2_cs = best1_cs;
+      best1_wi = wi;
+      best1_cs = cs;
+    } else if (best2_wi == SIZE_MAX || compare_completeness(cs, best2_cs) > 0) {
+      best2_wi = wi;
+      best2_cs = cs;
+    }
   }
 
-  std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) {
-    return compare_completeness(a.first, b.first) > 0;
-  });
-
-  const size_t leader_wi = ranked[0].second;
+  const size_t leader_wi = best1_wi;
   if (any_instant) {
+    const bool strictly_ahead =
+        best2_wi == SIZE_MAX || compare_completeness(best1_cs, best2_cs) > 0;
     for (size_t wi = 0; wi < windows_.size(); ++wi) {
       if (wi == leader_wi) {
-        const bool strictly_ahead =
-            ranked.size() == 1 ||
-            compare_completeness(ranked[0].first, ranked[1].first) > 0;
         if (strictly_ahead) {
           windows_[wi].lead_instants += 1;
         }
@@ -175,7 +183,7 @@ OpeningRecognizer::process_frame(const uint32_t frame,
   }
 
   auto &leader_w = windows_[leader_wi];
-  CandidateScore leader_score = ranked[0].first;
+  CandidateScore leader_score = best1_cs;
   leader_score.lead_instants = leader_w.lead_instants;
 
   const bool full_short_opening =
@@ -189,10 +197,10 @@ OpeningRecognizer::process_frame(const uint32_t frame,
     result.is_restart =
         (!active_main_piece_id.empty() && active_main_piece_id == piece.id);
     result.decided_by_priority =
-        (ranked.size() > 1 &&
-         ranked[0].first.fulfilled_weight == ranked[1].first.fulfilled_weight &&
-         ranked[0].first.total_weight == ranked[1].first.total_weight &&
-         ranked[0].first.priority != ranked[1].first.priority);
+        (best2_wi != SIZE_MAX &&
+         best1_cs.fulfilled_weight == best2_cs.fulfilled_weight &&
+         best1_cs.total_weight == best2_cs.total_weight &&
+         best1_cs.priority != best2_cs.priority);
     result.piece_id = piece.id;
     result.lane = piece.lane;
     result.anchor_tick = leader_w.anchor_tick;

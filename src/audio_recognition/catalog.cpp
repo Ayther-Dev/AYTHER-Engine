@@ -168,6 +168,7 @@ Catalog Catalog::from_ffi(const AytherAudioPack *pack) {
     cat.scores_.push_back(std::move(sc));
   }
 
+  cat.resolve_cross_indices();
   return cat;
 }
 
@@ -195,7 +196,29 @@ Catalog Catalog::from_data(std::string content_identity,
   for (size_t i = 0; i < cat.scores_.size(); ++i) {
     cat.score_index_[cat.scores_[i].id] = i;
   }
+  cat.resolve_cross_indices();
   return cat;
+}
+
+void Catalog::resolve_cross_indices() {
+  for (auto &p : pieces_) {
+    if (const auto it = score_index_.find(p.score_id); it != score_index_.end()) {
+      p.score_index = it->second;
+    }
+    p.sequence_indices.clear();
+  }
+  for (size_t si = 0; si < sequences_.size(); ++si) {
+    auto &s = sequences_[si];
+    if (const auto it = score_index_.find(s.score_id); it != score_index_.end()) {
+      s.score_index = it->second;
+    }
+    if (!s.independent && !s.piece_id.empty()) {
+      if (const auto pit = piece_index_.find(s.piece_id);
+          pit != piece_index_.end()) {
+        pieces_[pit->second].sequence_indices.push_back(si);
+      }
+    }
+  }
 }
 
 std::vector<const CatalogPiece *>

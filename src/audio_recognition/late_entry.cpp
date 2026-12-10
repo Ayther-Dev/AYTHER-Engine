@@ -83,7 +83,7 @@ void LateEntryRecognizer::build_targets() {
         piece.lane != LaneKind::secondary_music) {
       continue;
     }
-    const auto *sc = catalog_.find_score(piece.score_id);
+    const auto *sc = catalog_.score_at(piece.score_index);
     if (sc == nullptr || sc->notes.empty()) {
       continue;
     }
@@ -92,14 +92,14 @@ void LateEntryRecognizer::build_targets() {
     t.is_piece = true;
     t.lane = piece.lane;
     t.score = sc;
-    for (const auto &seq : catalog_.sequences()) {
-      if (seq.piece_id == piece.id && !seq.independent) {
-        t.entry_point_samples = seq.entry_point_samples;
-        t.has_tempo_correspondence = seq.has_tempo_correspondence;
-        t.correspondence_points = seq.correspondence_points;
-        t.variants = seq.tempo_variants;
-        break;
-      }
+    const auto &seqs = catalog_.sequences();
+    for (const size_t si : piece.sequence_indices) {
+      const auto &seq = seqs[si];
+      t.entry_point_samples = seq.entry_point_samples;
+      t.has_tempo_correspondence = seq.has_tempo_correspondence;
+      t.correspondence_points = seq.correspondence_points;
+      t.variants = seq.tempo_variants;
+      break;
     }
     // RF-6.3: sequences without tempo correspondence do not use late entry.
     if (!t.has_tempo_correspondence) {
@@ -131,22 +131,42 @@ void LateEntryRecognizer::build_targets() {
 
   for (size_t ti = 0; ti < targets_.size(); ++ti) {
     const auto &notes = targets_[ti].score->notes;
+    const uint32_t uti = static_cast<uint32_t>(ti);
     for (size_t ni = 0; ni < notes.size(); ++ni) {
       const auto &note = notes[ni];
+      const uint32_t uni = static_cast<uint32_t>(ni);
       if (note.match_rule == MatchRule::exact) {
-        by_signature_[note.signature].push_back({ti, ni});
+        by_signature_.push_back({note.signature, uti, uni});
       } else {
-        by_instrument_[{note.instrument, note.chip}].push_back({ti, ni});
+        by_instrument_.push_back({note.instrument, uti, uni, note.chip});
       }
       for (const auto &var : note.variants) {
         if (var.match_rule == MatchRule::exact) {
-          by_signature_[var.signature].push_back({ti, ni});
+          by_signature_.push_back({var.signature, uti, uni});
         } else {
-          by_instrument_[{var.instrument, note.chip}].push_back({ti, ni});
+          by_instrument_.push_back({var.instrument, uti, uni, note.chip});
         }
       }
     }
   }
+  std::sort(by_signature_.begin(), by_signature_.end(),
+            [](const FlatSigRef &a, const FlatSigRef &b) {
+              if (a.signature != b.signature)
+                return a.signature < b.signature;
+              if (a.target_idx != b.target_idx)
+                return a.target_idx < b.target_idx;
+              return a.note_idx < b.note_idx;
+            });
+  std::sort(by_instrument_.begin(), by_instrument_.end(),
+            [](const FlatInstRef &a, const FlatInstRef &b) {
+              if (a.instrument != b.instrument)
+                return a.instrument < b.instrument;
+              if (a.chip != b.chip)
+                return a.chip < b.chip;
+              if (a.target_idx != b.target_idx)
+                return a.target_idx < b.target_idx;
+              return a.note_idx < b.note_idx;
+            });
 }
 
 void LateEntryRecognizer::reset() {
@@ -245,12 +265,12 @@ LateEntryResult LateEntryRecognizer::process_frame(
         if (sn.start_tick > max_tick) {
           break;
         }
-        if (h.matched_notes.count(ni) > 0) {
+        if (h.is_note_matched(ni)) {
           continue;
         }
         const auto m = match_note(sn, ev);
         if (m.matched) {
-          h.matched_notes.insert(ni);
+          h.mark_note_matched(ni);
           h.fulfilled_weight += m.weight;
           if (h.last_matched_frame_tick != frame_tick) {
             ++h.distinct_instants;
@@ -319,7 +339,7 @@ LateEntryResult LateEntryRecognizer::process_frame(
         h.last_matched_frame_tick = frame_tick;
         h.fulfilled_weight = m.weight;
         h.distinct_instants = 1;
-        h.matched_notes.insert(ni);
+        h.mark_note_matched(ni);
         hypotheses_.push_back(std::move(h));
       };
 
@@ -331,17 +351,28 @@ LateEntryResult LateEntryRecognizer::process_frame(
       }
     };
 
-    if (const auto it_sig = by_signature_.find(ev.signature);
-        it_sig != by_signature_.end()) {
-      for (const auto &ref : it_sig->second) {
-        process_ref(ref);
-      }
+    auto it_sig = std::lower_bound(
+        by_signature_.begin(), by_signature_.end(), ev.signature,
+        [](const FlatSigRef &r, const uint64_t sig) {
+          return r.signature < sig;
+        });
+    for (; it_sig != by_signature_.end() && it_sig->signature == ev.signature;
+         ++it_sig) {
+      process_ref({it_sig->target_idx, it_sig->note_idx});
     }
-    if (const auto it_inst = by_instrument_.find({ev.instrument, ev.chip});
-        it_inst != by_instrument_.end()) {
-      for (const auto &ref : it_inst->second) {
-        process_ref(ref);
-      }
+
+    auto it_inst = std::lower_bound(
+        by_instrument_.begin(), by_instrument_.end(),
+        std::pair<uint64_t, uint8_t>{ev.instrument, ev.chip},
+        [](const FlatInstRef &r, const std::pair<uint64_t, uint8_t> &k) {
+          if (r.instrument != k.first)
+            return r.instrument < k.first;
+          return r.chip < k.second;
+        });
+    for (; it_inst != by_instrument_.end() &&
+           it_inst->instrument == ev.instrument && it_inst->chip == ev.chip;
+         ++it_inst) {
+      process_ref({it_inst->target_idx, it_inst->note_idx});
     }
   }
 
