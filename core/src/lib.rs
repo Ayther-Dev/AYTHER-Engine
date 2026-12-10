@@ -8157,3 +8157,114 @@ mod sprite_pattern_hash_ffi_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod audio_stream_v2_ffi_tests {
+    use super::*;
+    use crate::audio_event::AudioWrite;
+
+    #[test]
+    fn audio_stream_v2_ffi_round_trip_and_null_guards() {
+        // SAFETY: Null pointers are explicitly handled by the FFI entry points.
+        unsafe {
+            ayther_audio_stream_v2_free(std::ptr::null_mut());
+            ayther_audio_stream_v2_reset(std::ptr::null_mut());
+            ayther_audio_stream_v2_set_pal(std::ptr::null_mut(), 1);
+            ayther_audio_stream_v2_seed_chip(std::ptr::null_mut(), std::ptr::null());
+            ayther_audio_stream_v2_process_frame(std::ptr::null_mut(), 0, std::ptr::null(), 0);
+            assert_eq!(ayther_audio_stream_v2_count(std::ptr::null()), 0);
+            assert_eq!(
+                ayther_audio_stream_v2_get(std::ptr::null(), std::ptr::null_mut(), 0),
+                0
+            );
+            ayther_audio_stream_v2_clear(std::ptr::null_mut());
+        }
+
+        let detector = ayther_audio_stream_v2_new();
+        assert!(!detector.is_null());
+
+        // SAFETY: `detector` is live and owned by this test until `ayther_audio_stream_v2_free`.
+        unsafe {
+            ayther_audio_stream_v2_set_pal(detector, 1);
+            ayther_audio_stream_v2_seed_chip(detector, std::ptr::null());
+
+            let snap = ChipSettingsSnapshot {
+                fm_trusted_mask: 0x01,
+                psg_trusted_mask: 0x01,
+                ..Default::default()
+            };
+            ayther_audio_stream_v2_seed_chip(detector, &snap);
+
+            // Empty frame writes still deliver the 2 trust_change events from seeding.
+            ayther_audio_stream_v2_process_frame(detector, 0, std::ptr::null(), 0);
+            assert_eq!(ayther_audio_stream_v2_count(detector), 2);
+            ayther_audio_stream_v2_clear(detector);
+
+            // Trigger a PSG note-on (channel 0 tone + attenuation 0).
+            let writes = [
+                AudioWrite {
+                    cycle: 100,
+                    addr: 0,
+                    data: 0x80 | 0x0A,
+                    chip: audio_event::CHIP_PSG,
+                },
+                AudioWrite {
+                    cycle: 110,
+                    addr: 0,
+                    data: 0x02,
+                    chip: audio_event::CHIP_PSG,
+                },
+                AudioWrite {
+                    cycle: 120,
+                    addr: 0,
+                    data: 0x90,
+                    chip: audio_event::CHIP_PSG,
+                },
+            ];
+            ayther_audio_stream_v2_process_frame(detector, 1, writes.as_ptr(), writes.len() as u32);
+            let produced = ayther_audio_stream_v2_count(detector);
+            assert!(produced >= 1);
+
+            let mut ev = vec![
+                std::mem::MaybeUninit::<AudioNoteEventV2>::zeroed().assume_init();
+                produced as usize
+            ];
+            assert_eq!(
+                ayther_audio_stream_v2_get(detector, ev.as_mut_ptr(), produced),
+                produced
+            );
+            assert_eq!(ayther_audio_stream_v2_get(detector, ev.as_mut_ptr(), 0), 0);
+            assert_eq!(
+                ayther_audio_stream_v2_get(detector, std::ptr::null_mut(), produced),
+                0
+            );
+
+            ayther_audio_stream_v2_clear(detector);
+            assert_eq!(ayther_audio_stream_v2_count(detector), 0);
+
+            ayther_audio_stream_v2_reset(detector);
+            ayther_audio_stream_v2_free(detector);
+        }
+    }
+
+    #[test]
+    fn write_rnf3_fixture_ffi_handles_null_and_writes_files() {
+        // SAFETY: Null pointer is handled safely.
+        assert!(!unsafe { ayther_audio_pack_write_rnf3_fixture(std::ptr::null()) });
+
+        let dir = std::env::temp_dir().join(format!(
+            "ayther_rnf3_ffi_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let c_dir = std::ffi::CString::new(dir.to_string_lossy().as_ref()).unwrap();
+        // SAFETY: `c_dir` is a valid NUL-terminated C string.
+        assert!(unsafe { ayther_audio_pack_write_rnf3_fixture(c_dir.as_ptr()) });
+        assert!(dir.join("audio").join("catalog.toml").is_file());
+        assert!(dir.join("audio").join("scores.bin").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

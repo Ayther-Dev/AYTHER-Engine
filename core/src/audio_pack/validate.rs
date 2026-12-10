@@ -595,4 +595,26 @@ mod tests {
         assert_eq!(err.code, "LIMIT_EXCEEDED");
         assert!(err.message.contains("effects_max_simultaneous"));
     }
+
+    #[test]
+    fn validate_additional_types_l10n_and_cross_checks() {
+        use crate::audio_pack::l10n::{PackLocale, localized_pack_message};
+
+        // Cover types.rs Display & from_u8
+        let err = AudioPackError::new("TEST_CODE", "msg");
+        assert_eq!(format!("{err}"), "TEST_CODE: msg");
+        assert_eq!(MatchRule::from_u8(2), Some(MatchRule::InstrumentOnly));
+        assert_eq!(MatchRule::from_u8(99), None);
+        assert_eq!(ChannelType::from_u8(1), Some(ChannelType::Dac));
+        assert_eq!(ChannelType::from_u8(2), Some(ChannelType::PsgTone));
+        assert_eq!(ChannelType::from_u8(3), Some(ChannelType::PsgNoise));
+        assert_eq!(ChannelType::from_u8(4), Some(ChannelType::Pcm));
+        assert_eq!(ChannelType::from_u8(99), None);
+
+        // Cover l10n.rs PackLocale::from_tag & fallback message
+        assert_eq!(PackLocale::from_tag("es-ES"), PackLocale::Es);
+        assert_eq!(PackLocale::from_tag("fr"), PackLocale::En);
+        assert!(!localized_pack_message("UNKNOWN_CODE", PackLocale::En).is_empty());
+        assert!(!localized_pack_message("UNKNOWN_CODE", PackLocale::Es).is_empty());
+    }
 }

@@ -845,4 +845,106 @@ mod tests {
         assert_eq!(err.code, "SCORES_LIMIT_EXCEEDED");
         assert_eq!(total_notes, 0);
     }
+
+    #[test]
+    fn write_scores_bin_rejects_limit_exceeded_and_bad_headers() {
+        // 1. Truncated / bad magic header
+        assert_eq!(
+            read_scores_bin(&[0u8; 4]).unwrap_err().code,
+            "SCORES_TRUNCATED"
+        );
+        let mut bad_magic = vec![0u8; 20];
+        bad_magic[0..4].copy_from_slice(b"NOPE");
+        assert_eq!(
+            read_scores_bin(&bad_magic).unwrap_err().code,
+            "SCORES_BAD_MAGIC"
+        );
+
+        // 2. Too many scores (> MAX_ENTRIES_PER_PACK)
+        let base_score = Score {
+            id: "s".to_owned(),
+            capture_fps_num: 60,
+            capture_fps_den: 1,
+            notes: vec![],
+            segments: vec![],
+            traversals: vec![],
+            loop_region: None,
+        };
+        let many_scores = vec![base_score.clone(); MAX_ENTRIES_PER_PACK + 1];
+        assert_eq!(
+            write_scores_bin(&many_scores).unwrap_err().code,
+            "SCORES_LIMIT_EXCEEDED"
+        );
+
+        // 3. Too many notes in one score
+        let note = ScoreNote {
+            signature: 1,
+            instrument: 1,
+            chip: 0,
+            channel: 0,
+            channel_type: ChannelType::Fm,
+            match_rule: MatchRule::Exact,
+            pitch: 60,
+            intensity_eighth_db: 0,
+            start_tick: 0,
+            end_tick: 10,
+            part_id: 1,
+            intensity_changes: vec![],
+            variants: vec![],
+        };
+        let mut s_notes = base_score.clone();
+        s_notes.notes = vec![note.clone(); MAX_NOTES_PER_SCORE + 1];
+        assert_eq!(
+            write_scores_bin(&[s_notes]).unwrap_err().code,
+            "SCORES_LIMIT_EXCEEDED"
+        );
+
+        // 4. Too many segments in one score
+        let mut s_segs = base_score.clone();
+        s_segs.segments = vec![
+            ScoreSegment {
+                id: 1,
+                name: "a".to_owned(),
+                start_tick: 0,
+                end_tick: 10,
+            };
+            MAX_SEGMENTS_PER_SCORE + 1
+        ];
+        assert_eq!(
+            write_scores_bin(&[s_segs]).unwrap_err().code,
+            "SCORES_LIMIT_EXCEEDED"
+        );
+
+        // 5. Too many traversals in one score
+        let mut s_trav = base_score.clone();
+        s_trav.traversals = vec![
+            ScoreTraversal {
+                id: 1,
+                segment_ids: vec![1],
+            };
+            MAX_TRAVERSALS_PER_SCORE + 1
+        ];
+        assert_eq!(
+            write_scores_bin(&[s_trav]).unwrap_err().code,
+            "SCORES_LIMIT_EXCEEDED"
+        );
+
+        // 6. Too many variants on one note
+        let mut s_vars = base_score;
+        let mut n_vars = note;
+        n_vars.variants = vec![
+            NoteVariant {
+                signature: 2,
+                instrument: 2,
+                pitch: 60,
+                match_rule: MatchRule::Exact,
+            };
+            MAX_NOTE_VARIANTS_PER_NOTE + 1
+        ];
+        s_vars.notes = vec![n_vars];
+        assert_eq!(
+            write_scores_bin(&[s_vars]).unwrap_err().code,
+            "SCORES_LIMIT_EXCEEDED"
+        );
+    }
 }

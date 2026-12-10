@@ -815,3 +815,480 @@ pub unsafe extern "C" fn ayther_audio_pack_score_traversal_at(
     }
     total
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_pack::types::{
+        AudioCatalog, AudioPack, ChannelType, Condition, CorrespondencePoint, EffectsLaneConfig,
+        FormatHeader, LaneKind, LanesConfig, MatchRule, NoVariantPolicy, NoteVariant, Part, Piece,
+        Score, ScoreLoop, ScoreNote, ScoreSegment, ScoreTraversal, Sequence, TempoVariant,
+    };
+    use crate::audio_pack::writer::write_audio_pack;
+    use std::ffi::CString;
+
+    fn mini_ffi_pack() -> AudioPack {
+        AudioPack {
+            catalog: AudioCatalog {
+                format: FormatHeader {
+                    version_major: 2,
+                    version_minor: 0,
+                    fingerprint_contract: crate::audio_pack::ENGINE_FINGERPRINT_CONTRACT.to_owned(),
+                    content_identity: "mini-ffi".to_owned(),
+                },
+                lanes: LanesConfig {
+                    effects: EffectsLaneConfig {
+                        max_simultaneous: 8,
+                    },
+                },
+                piece: vec![Piece {
+                    id: "p1".to_owned(),
+                    score_id: "s1".to_owned(),
+                    lane: LaneKind::MainMusic,
+                    priority: 5,
+                    no_variant: NoVariantPolicy::HdUnsynced,
+                    crossfade_ms: 100,
+                    parts: vec![Part {
+                        id: 1,
+                        name: "lead".to_owned(),
+                        fixed: true,
+                        independent: false,
+                    }],
+                    alternatives: vec![],
+                }],
+                sequence: vec![Sequence {
+                    id: "seq1".to_owned(),
+                    piece_id: Some("p1".to_owned()),
+                    score_id: "s1".to_owned(),
+                    hd_asset_path: "audio/p1.ogg".to_owned(),
+                    entry_point_samples: 0,
+                    fade_in_ms: 0,
+                    fade_out_ms: 0,
+                    volume_eighth_db: 0,
+                    fixed: true,
+                    independent: false,
+                    no_variant: NoVariantPolicy::HdUnsynced,
+                    conditions: vec![Condition {
+                        expression: "hp > 0".to_owned(),
+                        weight: 1,
+                    }],
+                    correspondence_points: vec![
+                        CorrespondencePoint {
+                            score_tick: 0,
+                            hd_sample_pos: 0,
+                        },
+                        CorrespondencePoint {
+                            score_tick: 100,
+                            hd_sample_pos: 44100,
+                        },
+                    ],
+                    tempo_variants: vec![TempoVariant {
+                        id: "fast".to_owned(),
+                        hd_asset_path: "audio/p1_fast.ogg".to_owned(),
+                        ratio_num: 110,
+                        ratio_den: 100,
+                        correspondence_points: vec![],
+                    }],
+                }],
+                unreplaced_score: vec![],
+                soundfont: vec![],
+            },
+            scores: vec![Score {
+                id: "s1".to_owned(),
+                capture_fps_num: 60,
+                capture_fps_den: 1,
+                notes: vec![ScoreNote {
+                    signature: 0x1234,
+                    instrument: 0x5678,
+                    chip: 0,
+                    channel: 0,
+                    channel_type: ChannelType::Fm,
+                    match_rule: MatchRule::Exact,
+                    pitch: 60,
+                    intensity_eighth_db: 0,
+                    start_tick: 0,
+                    end_tick: 100,
+                    part_id: 1,
+                    intensity_changes: vec![],
+                    variants: vec![NoteVariant {
+                        signature: 0x9ABC,
+                        instrument: 0x5678,
+                        pitch: 60,
+                        match_rule: MatchRule::InstrumentAndPitch,
+                    }],
+                }],
+                segments: vec![ScoreSegment {
+                    id: 1,
+                    name: "intro".to_owned(),
+                    start_tick: 0,
+                    end_tick: 100,
+                }],
+                traversals: vec![ScoreTraversal {
+                    id: 1,
+                    segment_ids: vec![1],
+                }],
+                loop_region: Some(ScoreLoop {
+                    entry_segment_id: 1,
+                    loop_start_segment_id: 1,
+                    loop_end_segment_id: 1,
+                }),
+            }],
+        }
+    }
+
+    #[test]
+    fn ffi_open_error_paths_and_locales() {
+        let mut err_code = [0 as c_char; 64];
+        let mut err_msg = [0 as c_char; 256];
+        let es_locale = CString::new("es").unwrap();
+
+        // Null catalog + empty scores -> error written in Spanish
+        // SAFETY: Output buffers are valid for their declared capacities.
+        let p = unsafe {
+            ayther_audio_pack_open(
+                std::ptr::null(),
+                false,
+                std::ptr::null(),
+                0,
+                es_locale.as_ptr(),
+                err_code.as_mut_ptr(),
+                err_code.len(),
+                err_msg.as_mut_ptr(),
+                err_msg.len(),
+            )
+        };
+        assert!(p.is_null());
+        let code = unsafe { CStr::from_ptr(err_code.as_ptr()) }
+            .to_str()
+            .unwrap();
+        assert!(!code.is_empty());
+
+        // Invalid UTF-8 catalog
+        let bad_utf8: [u8; 3] = [0xFF, 0xFE, 0x00];
+        let p = unsafe {
+            ayther_audio_pack_open(
+                bad_utf8.as_ptr().cast::<c_char>(),
+                false,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                err_code.as_mut_ptr(),
+                err_code.len(),
+                err_msg.as_mut_ptr(),
+                err_msg.len(),
+            )
+        };
+        assert!(p.is_null());
+        assert_eq!(
+            unsafe { CStr::from_ptr(err_code.as_ptr()) }
+                .to_str()
+                .unwrap(),
+            "CATALOG_PARSE_ERROR"
+        );
+
+        // Legacy audio_events rejected
+        let empty_cat = CString::new("").unwrap();
+        let p = unsafe {
+            ayther_audio_pack_open(
+                empty_cat.as_ptr(),
+                true,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                err_code.as_mut_ptr(),
+                err_code.len(),
+                err_msg.as_mut_ptr(),
+                err_msg.len(),
+            )
+        };
+        assert!(p.is_null());
+
+        // Valid catalog + invalid scores_bin
+        let pack = mini_ffi_pack();
+        let serialized = write_audio_pack(&pack).unwrap();
+        let cat_c = CString::new(serialized.catalog_toml.as_str()).unwrap();
+        let bad_scores = [0u8; 4];
+        let p = unsafe {
+            ayther_audio_pack_open(
+                cat_c.as_ptr(),
+                false,
+                bad_scores.as_ptr(),
+                bad_scores.len(),
+                std::ptr::null(),
+                err_code.as_mut_ptr(),
+                err_code.len(),
+                err_msg.as_mut_ptr(),
+                err_msg.len(),
+            )
+        };
+        assert!(p.is_null());
+
+        // Valid catalog + empty scores -> validate_pack failure
+        let mut pack_bad_ref = pack.clone();
+        pack_bad_ref.catalog.piece[0].score_id = "missing_score".to_string();
+        let ser_bad = write_audio_pack(&pack_bad_ref).unwrap();
+        let cat_bad_c = CString::new(ser_bad.catalog_toml.as_str()).unwrap();
+        let p = unsafe {
+            ayther_audio_pack_open(
+                cat_bad_c.as_ptr(),
+                false,
+                ser_bad.scores_bin.as_ptr(),
+                ser_bad.scores_bin.len(),
+                std::ptr::null(),
+                err_code.as_mut_ptr(),
+                err_code.len(),
+                err_msg.as_mut_ptr(),
+                err_msg.len(),
+            )
+        };
+        assert!(p.is_null());
+    }
+
+    #[test]
+    fn ffi_full_pack_inspection_and_null_guards() {
+        let pack = mini_ffi_pack();
+        let serialized = write_audio_pack(&pack).unwrap();
+        let cat_c = CString::new(serialized.catalog_toml.as_str()).unwrap();
+        let mut err_code = [0 as c_char; 64];
+        let mut err_msg = [0 as c_char; 256];
+
+        // Null guards for all accessors
+        unsafe {
+            ayther_audio_pack_free(std::ptr::null_mut());
+            assert_eq!(ayther_audio_pack_warning_count(std::ptr::null()), 0);
+            assert_eq!(
+                ayther_audio_pack_warning_at(std::ptr::null(), 0, std::ptr::null_mut(), 0),
+                0
+            );
+            assert_eq!(ayther_audio_pack_effects_limit(std::ptr::null()), 0);
+            assert_eq!(
+                ayther_audio_pack_content_identity(std::ptr::null(), std::ptr::null_mut(), 0),
+                0
+            );
+            assert_eq!(
+                ayther_audio_pack_export_catalog_toml(std::ptr::null(), std::ptr::null_mut(), 0),
+                0
+            );
+            assert_eq!(ayther_audio_pack_piece_count(std::ptr::null()), 0);
+            assert!(!ayther_audio_pack_piece_at(
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut()
+            ));
+            assert!(!ayther_audio_pack_piece_part_at(
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null_mut()
+            ));
+            assert_eq!(ayther_audio_pack_sequence_count(std::ptr::null()), 0);
+            assert!(!ayther_audio_pack_sequence_at(
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut()
+            ));
+            assert_eq!(ayther_audio_pack_score_count(std::ptr::null()), 0);
+            assert!(!ayther_audio_pack_score_at(
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut()
+            ));
+            assert!(!ayther_audio_pack_score_note_at(
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null_mut()
+            ));
+            assert!(!ayther_audio_pack_score_note_variant_at(
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                std::ptr::null_mut()
+            ));
+            assert!(!ayther_audio_pack_score_segment_at(
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null_mut()
+            ));
+            assert_eq!(
+                ayther_audio_pack_score_traversal_at(
+                    std::ptr::null(),
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0
+                ),
+                0
+            );
+        }
+
+        // Open valid RNF-3 pack
+        let handle = unsafe {
+            ayther_audio_pack_open(
+                cat_c.as_ptr(),
+                false,
+                serialized.scores_bin.as_ptr(),
+                serialized.scores_bin.len(),
+                std::ptr::null(),
+                err_code.as_mut_ptr(),
+                err_code.len(),
+                err_msg.as_mut_ptr(),
+                err_msg.len(),
+            )
+        };
+        assert!(
+            !handle.is_null(),
+            "open failed: {} - {}",
+            unsafe { CStr::from_ptr(err_code.as_ptr()) }.to_string_lossy(),
+            unsafe { CStr::from_ptr(err_msg.as_ptr()) }.to_string_lossy()
+        );
+
+        unsafe {
+            let warn_cnt = ayther_audio_pack_warning_count(handle);
+            let mut warn_buf = [0 as c_char; 256];
+            let _ = ayther_audio_pack_warning_at(handle, warn_cnt + 1, warn_buf.as_mut_ptr(), 256);
+
+            assert!(ayther_audio_pack_effects_limit(handle) > 0);
+            let mut id_buf = [0 as c_char; 128];
+            assert!(ayther_audio_pack_content_identity(handle, id_buf.as_mut_ptr(), 128) > 0);
+            assert_eq!(
+                ayther_audio_pack_content_identity(handle, id_buf.as_mut_ptr(), 0),
+                0
+            );
+
+            let toml_len = ayther_audio_pack_export_catalog_toml(handle, std::ptr::null_mut(), 0);
+            assert!(toml_len > 0);
+            let mut toml_buf = vec![0 as c_char; toml_len + 1];
+            assert_eq!(
+                ayther_audio_pack_export_catalog_toml(
+                    handle,
+                    toml_buf.as_mut_ptr(),
+                    toml_buf.len()
+                ),
+                toml_len
+            );
+
+            let piece_cnt = ayther_audio_pack_piece_count(handle);
+            assert!(piece_cnt > 0);
+            let mut piece_info = std::mem::MaybeUninit::<AytherAudioPackPieceInfo>::zeroed();
+            assert!(ayther_audio_pack_piece_at(
+                handle,
+                0,
+                piece_info.as_mut_ptr()
+            ));
+            assert!(!ayther_audio_pack_piece_at(
+                handle,
+                piece_cnt + 1,
+                piece_info.as_mut_ptr()
+            ));
+
+            let mut part_info = std::mem::MaybeUninit::<AytherAudioPackPartInfo>::zeroed();
+            assert!(ayther_audio_pack_piece_part_at(
+                handle,
+                0,
+                0,
+                part_info.as_mut_ptr()
+            ));
+            assert!(!ayther_audio_pack_piece_part_at(
+                handle,
+                0,
+                9999,
+                part_info.as_mut_ptr()
+            ));
+
+            let seq_cnt = ayther_audio_pack_sequence_count(handle);
+            assert!(seq_cnt > 0);
+            let mut seq_info = std::mem::MaybeUninit::<AytherAudioPackSequenceInfo>::zeroed();
+            assert!(ayther_audio_pack_sequence_at(
+                handle,
+                0,
+                seq_info.as_mut_ptr()
+            ));
+            assert!(!ayther_audio_pack_sequence_at(
+                handle,
+                seq_cnt + 1,
+                seq_info.as_mut_ptr()
+            ));
+
+            let score_cnt = ayther_audio_pack_score_count(handle);
+            assert!(score_cnt > 0);
+            let mut score_info = std::mem::MaybeUninit::<AytherAudioPackScoreInfo>::zeroed();
+            assert!(ayther_audio_pack_score_at(
+                handle,
+                0,
+                score_info.as_mut_ptr()
+            ));
+            assert!(!ayther_audio_pack_score_at(
+                handle,
+                score_cnt + 1,
+                score_info.as_mut_ptr()
+            ));
+
+            let mut note_info = std::mem::MaybeUninit::<AytherAudioPackNoteInfo>::zeroed();
+            assert!(ayther_audio_pack_score_note_at(
+                handle,
+                0,
+                0,
+                note_info.as_mut_ptr()
+            ));
+            assert!(!ayther_audio_pack_score_note_at(
+                handle,
+                0,
+                999_999,
+                note_info.as_mut_ptr()
+            ));
+
+            let mut var_info = std::mem::MaybeUninit::<AytherAudioPackNoteVariantInfo>::zeroed();
+            let _ = ayther_audio_pack_score_note_variant_at(handle, 0, 0, 0, var_info.as_mut_ptr());
+            assert!(!ayther_audio_pack_score_note_variant_at(
+                handle,
+                0,
+                0,
+                9999,
+                var_info.as_mut_ptr()
+            ));
+
+            let mut seg_info = std::mem::MaybeUninit::<AytherAudioPackSegmentInfo>::zeroed();
+            assert!(ayther_audio_pack_score_segment_at(
+                handle,
+                0,
+                0,
+                seg_info.as_mut_ptr()
+            ));
+            assert!(!ayther_audio_pack_score_segment_at(
+                handle,
+                0,
+                9999,
+                seg_info.as_mut_ptr()
+            ));
+
+            let mut trav_id = 0u32;
+            let mut seg_ids = [0u32; 16];
+            let seg_len = ayther_audio_pack_score_traversal_at(
+                handle,
+                0,
+                0,
+                &mut trav_id,
+                seg_ids.as_mut_ptr(),
+                16,
+            );
+            assert!(seg_len > 0);
+            assert_eq!(
+                ayther_audio_pack_score_traversal_at(
+                    handle,
+                    0,
+                    9999,
+                    &mut trav_id,
+                    seg_ids.as_mut_ptr(),
+                    16
+                ),
+                0
+            );
+
+            ayther_audio_pack_free(handle);
+        }
+    }
+}

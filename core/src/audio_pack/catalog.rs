@@ -1135,4 +1135,84 @@ content_identity = "legacy"
             "PACK_LEGACY_FORMAT_UNSUPPORTED"
         );
     }
+
+    #[test]
+    fn catalog_error_branches_and_helper_validation() {
+        let base = r#"
+[format]
+version_major = 2
+version_minor = 0
+fingerprint_contract = "ayther-fp-v1"
+content_identity = "game-id"
+
+[[piece]]
+id = "p1"
+score_id = "s1"
+lane = "main_music"
+parts = [{ id = 1, name = "lead", fixed = true, independent = false }]
+
+[[sequence]]
+id = "seq1"
+piece_id = "p1"
+score_id = "s1"
+hd_asset_path = "audio/p1.ogg"
+no_variant = "hd_unsynced"
+"#;
+        // 1. Format header errors
+        for bad in [
+            base.replace("version_major = 2", "version_major = \"2\""),
+            base.replace("version_minor = 0", "version_minor = \"0\""),
+            base.replace("version_minor = 0\n", ""),
+            base.replace("content_identity = \"game-id\"", "content_identity = \"\""),
+            base.replace(
+                "fingerprint_contract = \"ayther-fp-v1\"",
+                "fingerprint_contract = \"bad\"",
+            ),
+            base.replace("version_minor = 0", "version_minor = 99"),
+        ] {
+            assert!(parse_catalog_strict(&bad).is_err());
+        }
+
+        // 2. Field helper errors: empty/non-string/missing, non-bool, non-int, bad no_variant
+        for bad in [
+            base.replace("id = \"p1\"", "id = \"\""),
+            base.replace("id = \"p1\"", "id = 123"),
+            base.replace("id = \"p1\"\n", ""),
+            base.replace("piece_id = \"p1\"", "piece_id = \"\""),
+            base.replace("fixed = true", "fixed = \"yes\""),
+            base.replace("id = 1,", "id = \"1\","),
+            base.replace(
+                "no_variant = \"hd_unsynced\"",
+                "no_variant = \"bad_policy\"",
+            ),
+            format!("{base}extra_unknown = 1\n"),
+        ] {
+            assert!(parse_catalog_strict(&bad).is_err());
+        }
+
+        // 3. Conditions & correspondence_points error branches
+        let bad_cond_arr = format!("{base}conditions = \"not_array\"\n");
+        assert!(parse_catalog_strict(&bad_cond_arr).is_err());
+
+        let bad_cond_item = format!("{base}conditions = [123]\n");
+        assert!(parse_catalog_strict(&bad_cond_item).is_err());
+
+        let bad_cond_weight =
+            format!("{base}conditions = [{{ expression = \"hp > 0\", weight = 99 }}]\n");
+        assert!(parse_catalog_strict(&bad_cond_weight).is_err());
+
+        let bad_corr_arr = format!("{base}correspondence_points = \"not_array\"\n");
+        assert!(parse_catalog_strict(&bad_corr_arr).is_err());
+
+        let bad_corr_item = format!("{base}correspondence_points = [123]\n");
+        assert!(parse_catalog_strict(&bad_corr_item).is_err());
+
+        let neg_corr =
+            format!("{base}correspondence_points = [{{ score_tick = -1, hd_sample_pos = 0 }}]\n");
+        assert!(parse_catalog_strict(&neg_corr).is_err());
+
+        // 4. parse_hex_u64 invalid
+        assert!(parse_hex_u64("0xZZZ", "ctx").is_err());
+        assert_eq!(parse_hex_u64("0x1a", "ctx").unwrap(), 0x1a);
+    }
 }

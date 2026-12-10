@@ -766,4 +766,57 @@ mod tests {
         assert_eq!(on_seeded.trusted, 1);
         assert_eq!(on_seeded.pitch, 69);
     }
+
+    #[test]
+    fn dac_note_on_off_reset_clear_and_edge_cases() {
+        assert_eq!(midi_from_hz(0.0), NO_PITCH);
+        assert_eq!(midi_from_hz(-10.0), NO_PITCH);
+        assert_eq!(midi_from_hz(1.0e9), NO_PITCH);
+
+        let mut d = NoteStreamDetectorV2::default();
+        d.set_pal(true);
+
+        // Unknown chip write is ignored; 0x2B enables DAC + trust_change; 0x2A swing triggers ON.
+        d.process_frame(
+            0,
+            &[
+                AudioWrite {
+                    cycle: 10,
+                    addr: 0,
+                    data: 0,
+                    chip: 99,
+                },
+                fm_w(20, 0x2B, 0x80),
+                fm_w(30, 0x2A, 0x40),
+                fm_w(40, 0x2A, 0x60),
+            ],
+        );
+        assert!(
+            d.events()
+                .iter()
+                .any(|e| e.kind == NOTE_EVENT_V2_TRUST_CHANGE && e.channel == 5 && e.trusted == 1)
+        );
+        assert!(
+            d.events()
+                .iter()
+                .any(|e| e.kind == NOTE_EVENT_V2_ON && e.channel == 5 && e.pitch == NO_PITCH)
+        );
+
+        d.clear_events();
+        assert!(d.events().is_empty());
+
+        // 6 silent frames trigger DAC NOTE_EVENT_V2_OFF.
+        for f in 1..=DAC_GAP_FRAMES {
+            d.process_frame(f, &[]);
+        }
+        assert!(
+            d.events()
+                .iter()
+                .any(|e| e.kind == NOTE_EVENT_V2_OFF && e.channel == 5)
+        );
+
+        d.reset();
+        assert!(d.events().is_empty());
+        assert!(d.pal);
+    }
 }
