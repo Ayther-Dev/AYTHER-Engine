@@ -30,6 +30,7 @@
 // ---------------------------------------------------------------------------
 
 use crate::archive_vfs::{IDENTITY_CONTRACT, MANIFEST_SCHEMA, PACK_FORMAT};
+use crate::pack_identity_v2::validate_identity_v2;
 use crate::pack_security::{
     EntryMetadata, MAX_ENTRY_COUNT, validate_archive_metadata, validate_archive_size,
     validate_canonical_logical_path,
@@ -82,6 +83,10 @@ pub struct SessionCtx<'a> {
     pub engine_version: Option<&'a str>,
     /// Whether release signature policy must be enforced.
     pub release_build: bool,
+    /// Highest identity contract the Engine understands; `None` means this
+    /// build's [`IDENTITY_CONTRACT`]. Lets a test stand in for an older Engine
+    /// (spec 014, T-17).
+    pub identity_contract: Option<u32>,
 }
 
 /// Complete pack-validation report.
@@ -264,6 +269,10 @@ fn semver(s: &str) -> (u32, u32, u32) {
 pub fn affects_compatibility(code: &str) -> bool {
     // El contrato de identidad cambia qué significan los hashes del pack.
     code == "pack.identity_contract_too_new"
+        // Spec 014 (R-23): a contract 2 pack that breaks its identity rules
+        // or limits is not recognized as authored, so it must not load.
+        || code.starts_with("pack.identity.")
+        || code.starts_with("pack.limit.")
         || matches!(
             code.split('.').next().unwrap_or(""),
             // La sesión concreta: la ROM, la plataforma, el core, el motor.
@@ -557,21 +566,28 @@ pub fn validate_path(path: &str, ctx: &SessionCtx) -> Report {
     // -- contrato de identidad (RF-10.7) -------------------------------------
     // `[emulator]` es informativa y no se lee aquí: nunca rechaza. Solo el
     // contrato de identidad puede rechazar, y solo si es mayor que el nuestro.
-    if let Some(contract) = m
+    let supported_contract = ctx.identity_contract.unwrap_or(IDENTITY_CONTRACT);
+    let declared_contract = m
         .identity
         .as_ref()
         .and_then(|i| i.get("contract"))
-        .and_then(toml::Value::as_integer)
-        && contract > i64::from(IDENTITY_CONTRACT)
+        .and_then(toml::Value::as_integer);
+    if let Some(contract) = declared_contract
+        && contract > i64::from(supported_contract)
     {
         r.error(
             "pack.identity_contract_too_new",
             format!(
-                "el pack se horneó con el contrato de identidad {} y este AYTHER entiende                  hasta {} — hay que actualizar",
-                contract, IDENTITY_CONTRACT
+                "el pack se horneó con el contrato de identidad {} y este AYTHER entiende \
+                 hasta {} — hay que actualizar",
+                contract, supported_contract
             ),
         );
     }
+    // Spec 014 (RF-16.5): a contract 2 pack this Engine understands is
+    // recognized with the v2 rules, so they are validated below.
+    let identity_v2 =
+        declared_contract.is_some_and(|c| c >= 2 && c <= i64::from(supported_contract));
 
     // -- campos obligatorios -------------------------------------------------
     if m.pack.name.as_deref().unwrap_or("").is_empty() {
@@ -800,6 +816,29 @@ pub fn validate_path(path: &str, ctx: &SessionCtx) -> Report {
              por asset"
                 .to_string(),
         );
+    }
+
+    // -- reglas de identidad del contrato 2 (spec 014, RF-16.8, R-23) -------
+    // The Engine rejects a contract 2 pack whose recognition elements break
+    // the v2 rules, whoever baked it (RNF-5). The Drawings come from
+    // elements.toml or, in a pack without it, plane_sets.toml — the same
+    // document the session reads.
+    if identity_v2 {
+        let mut read = |name: &str| -> Option<String> {
+            if !names.iter().any(|n| n == name) {
+                return None;
+            }
+            let mut txt = String::new();
+            zip.by_name(name)
+                .map(|mut e| e.read_to_string(&mut txt))
+                .ok()
+                .map(|_| txt)
+        };
+        let drawings = read("elements.toml").or_else(|| read("plane_sets.toml"));
+        let poses = read("pose_substitutions.toml");
+        for f in validate_identity_v2(drawings.as_deref(), poses.as_deref()) {
+            r.error(f.code, f.message);
+        }
     }
 
     // --  los chequeos de AUTORÍA -------------------------------------
@@ -1492,6 +1531,7 @@ included = ["sprites", "holograma"]
             core_build_id: Some("test-build"),
             engine_version: None,
             release_build: false,
+            identity_contract: None,
         }
     }
 
@@ -1999,6 +2039,260 @@ supported = ["NTSC"]
             codes(&report).contains(&"security.policy"),
             "{:?}",
             codes(&report)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Spec 014, PT-6: the identity contract 2 rules on a whole pack.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod identity_v2_tests {
+    use super::*;
+    use crate::pack_builder::PackBuilder;
+    use crate::pack_identity_v2::{
+        CODE_ALL_TRANSPARENT, CODE_INDISTINGUISHABLE, CODE_LEGACY_SET, CODE_LIMIT_ELEMENTS,
+        CODE_LIMIT_MEMBERS, CODE_QUORUM_OUT_OF_RANGE, IDENTITY_V2_CODES,
+        transparent_cell_content_v2,
+    };
+
+    fn manifest(contract: Option<u32>, ayther_min: &str) -> String {
+        let mut m = format!(
+            "[pack]\nname = \"Test\"\nversion = \"1.0.0\"\ngame_id = \"crc32:7b905383\"\n\
+             ayther_min = \"{ayther_min}\"\nschema = 2\n\n[compat]\nrom_crc32 = \"7b905383\"\n\
+             platform = \"megadrive\"\n"
+        );
+        if let Some(c) = contract {
+            m += &format!("\n[identity]\ncontract = {c}\n");
+        }
+        m
+    }
+
+    fn bake(name: &str, manifest: &str, files: &[(&str, &str)]) -> String {
+        let dir = std::env::temp_dir().join("ay_validate_identity_v2");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.ay"));
+        let mut b = PackBuilder::new();
+        b.add_bytes("manifest.toml", manifest.as_bytes().to_vec());
+        // A readable 1x1 PNG header: signature, IHDR length, IHDR, width, height.
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+        b.add_bytes("graphics/a.png", png);
+        for (file, text) in files {
+            b.add_bytes(file, text.as_bytes().to_vec());
+        }
+        b.finish(true, &path).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    fn ctx<'a>() -> SessionCtx<'a> {
+        SessionCtx {
+            rom_crc32: Some(0x7b90_5383),
+            platform: Some("megadrive"),
+            ..Default::default()
+        }
+    }
+
+    fn error_codes(r: &Report) -> Vec<&'static str> {
+        r.errors().map(|f| f.code).collect()
+    }
+
+    const VALID_SET: &str = "[[set]]\nid = \"0x10\"\nplane = 0\nasset = \"graphics/a.png\"\n\
+                             tiles = \"0x1111:0,0:2:0|0x2222:1,0:2:0\"\n";
+    const LEGACY_POSE: &str =
+        "[[pose]]\nhashes = [\"0xAA\", \"0xBB\"]\nasset = \"graphics/a.png\"\n";
+
+    #[test]
+    fn a_valid_contract_2_pack_has_no_identity_errors() {
+        let p = bake(
+            "v2_valid",
+            &manifest(Some(2), "0.1.0"),
+            &[
+                ("plane_sets.toml", VALID_SET),
+                (
+                    "pose_substitutions.toml",
+                    "[[pose]]\nid = \"0x1\"\nasset = \"graphics/a.png\"\nmembers = \"0xAA:1,1:0,0:0\"\n",
+                ),
+            ],
+        );
+        let r = validate_path(&p, &ctx());
+        assert!(!r.has_errors(), "{:?}", r.findings);
+    }
+
+    /// IR-6.07: a legacy sprite set is an error in a contract 2 pack and
+    /// stays valid in a v1 pack (R-13: v1 packs keep their behaviour).
+    #[test]
+    fn ir607_legacy_set_only_in_v2() {
+        let files = [("pose_substitutions.toml", LEGACY_POSE)];
+        let v2 = validate_path(
+            &bake("legacy_v2", &manifest(Some(2), "0.1.0"), &files),
+            &ctx(),
+        );
+        assert!(
+            error_codes(&v2).contains(&CODE_LEGACY_SET),
+            "{:?}",
+            v2.findings
+        );
+        let v1 = validate_path(&bake("legacy_v1", &manifest(None, "0.1.0"), &files), &ctx());
+        assert!(!v1.has_errors(), "{:?}", v1.findings);
+        let v1_explicit = validate_path(
+            &bake("legacy_v1c", &manifest(Some(1), "0.1.0"), &files),
+            &ctx(),
+        );
+        assert!(!v1_explicit.has_errors(), "{:?}", v1_explicit.findings);
+    }
+
+    /// The Drawings come from elements.toml when the pack has it, as in the
+    /// session; a v1-format `tiles` there is a legacy element.
+    #[test]
+    fn v2_rules_read_elements_toml_first() {
+        let legacy_set = "[[set]]\nid = \"0x10\"\nplane = 0\nasset = \"graphics/a.png\"\n\
+                          tiles = \"0x1111:0,0|0x2222:1,0\"\n";
+        let p = bake(
+            "elements_first",
+            &manifest(Some(2), "0.1.0"),
+            &[
+                ("elements.toml", legacy_set),
+                ("plane_sets.toml", VALID_SET),
+            ],
+        );
+        assert!(error_codes(&validate_path(&p, &ctx())).contains(&CODE_LEGACY_SET));
+    }
+
+    /// IR-6.08: the six codes are compatibility errors, so a pack with any
+    /// of them is graded incompatible and does not run.
+    #[test]
+    fn ir608_new_codes_block_the_load() {
+        for code in IDENTITY_V2_CODES {
+            assert!(
+                affects_compatibility(code),
+                "{code} must affect compatibility"
+            );
+        }
+        let empty = transparent_cell_content_v2();
+        let cases: [(&str, String, &str); 4] = [
+            (
+                CODE_QUORUM_OUT_OF_RANGE,
+                format!("{VALID_SET}quorum = true\nquorum_pct = 101\n"),
+                "plane_sets.toml",
+            ),
+            (
+                CODE_ALL_TRANSPARENT,
+                format!(
+                    "[[set]]\nid = \"0x10\"\nplane = 0\nasset = \"graphics/a.png\"\n\
+                     tiles = \"0x{empty:016x}:0,0:2:0\"\n"
+                ),
+                "plane_sets.toml",
+            ),
+            (
+                CODE_INDISTINGUISHABLE,
+                format!("{VALID_SET}{}", VALID_SET.replace("0x10", "0x20")),
+                "plane_sets.toml",
+            ),
+            (
+                CODE_LEGACY_SET,
+                LEGACY_POSE.to_string(),
+                "pose_substitutions.toml",
+            ),
+        ];
+        for (i, (code, text, file)) in cases.iter().enumerate() {
+            let p = bake(
+                &format!("compat_{i}"),
+                &manifest(Some(2), "0.1.0"),
+                &[(file, text.as_str())],
+            );
+            let full = SessionCtx {
+                core_build_id: Some("test-build"),
+                ..ctx()
+            };
+            let v = compat_grade(&p, &full);
+            assert!(
+                error_codes(&v.report).contains(code),
+                "{code}: {:?}",
+                v.report.findings
+            );
+            assert_eq!(v.grade, CompatGrade::Incompatible, "{code}");
+            assert!(!v.grade.runnable(), "{code}");
+        }
+        // The two limits, through the same grading.
+        let many: String = (0..513)
+            .map(|k| format!("0x{:x}:{},{}:0:0", k + 1, k % 32, k / 32))
+            .collect::<Vec<_>>()
+            .join("|");
+        let big = format!(
+            "[[set]]\nid = \"0x10\"\nplane = 0\nasset = \"graphics/a.png\"\ntiles = \"{many}\"\n"
+        );
+        let p = bake(
+            "compat_members",
+            &manifest(Some(2), "0.1.0"),
+            &[("plane_sets.toml", &big)],
+        );
+        let v = compat_grade(&p, &ctx());
+        assert!(error_codes(&v.report).contains(&CODE_LIMIT_MEMBERS));
+        assert_eq!(v.grade, CompatGrade::Incompatible);
+        let sets: String = (0..8193)
+            .map(|i| {
+                format!(
+                    "[[set]]\nid = \"0x{:x}\"\nplane = 0\nasset = \"graphics/a.png\"\n\
+                     tiles = \"0x{:x}:0,0:0:0\"\n",
+                    i + 1,
+                    i + 1
+                )
+            })
+            .collect();
+        let p = bake(
+            "compat_elements",
+            &manifest(Some(2), "0.1.0"),
+            &[("plane_sets.toml", &sets)],
+        );
+        let v = compat_grade(&p, &ctx());
+        assert!(error_codes(&v.report).contains(&CODE_LIMIT_ELEMENTS));
+        assert_eq!(v.grade, CompatGrade::Incompatible);
+    }
+
+    /// IR-6.11 (T-17, E-12): an Engine older than this spec — simulated with
+    /// its version and its identity contract 1 — marks a contract 2 pack with
+    /// a higher `ayther_min` incompatible with both codes.
+    #[test]
+    fn ir611_contract_2_pack_on_an_older_engine() {
+        let p = bake(
+            "v2_on_old_engine",
+            &manifest(Some(2), "0.2.0"),
+            &[("plane_sets.toml", VALID_SET)],
+        );
+        let old_engine = SessionCtx {
+            core_build_id: Some("test-build"),
+            engine_version: Some("0.1.0"),
+            identity_contract: Some(1),
+            ..ctx()
+        };
+        let v = compat_grade(&p, &old_engine);
+        let codes = error_codes(&v.report);
+        assert!(codes.contains(&"engine.too_old"), "{codes:?}");
+        assert!(
+            codes.contains(&"pack.identity_contract_too_new"),
+            "{codes:?}"
+        );
+        assert_eq!(v.grade, CompatGrade::Incompatible);
+        // An Engine with the v1 contract does not apply the v2 rules.
+        assert!(
+            !codes.iter().any(|c| c.starts_with("pack.identity.")),
+            "{codes:?}"
+        );
+
+        // E-12, rc.22 row: an Engine that already knows contract 2 but is older
+        // than `ayther_min` only reports engine.too_old.
+        let rc22 = SessionCtx {
+            engine_version: Some("0.1.0"),
+            identity_contract: Some(2),
+            ..old_engine
+        };
+        let codes = error_codes(&compat_grade(&p, &rc22).report);
+        assert!(codes.contains(&"engine.too_old"), "{codes:?}");
+        assert!(
+            !codes.contains(&"pack.identity_contract_too_new"),
+            "{codes:?}"
         );
     }
 }

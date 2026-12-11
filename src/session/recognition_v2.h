@@ -44,8 +44,7 @@ read_identity_contract(std::string_view manifest_toml) noexcept;
 [[nodiscard]] std::uint64_t transparent_content_hash_v2() noexcept;
 
 /// The v2 Drawing catalog of a pack (IR-5.05b): one entry per `[[set]]` with
-/// v2 `tiles` members, in pack order. Options take their defaults until the
-/// pack carries them (IR-6.01).
+/// v2 `tiles` members, in pack order, with the set's v2 options (IR-6.01).
 [[nodiscard]] DrawingCatalogV2
 build_drawing_catalog_v2(std::span<const PackPlaneSet> sets);
 
@@ -58,6 +57,8 @@ struct PackPoseV2 {
   std::uint64_t id = 0;
   std::string asset;
   std::uint8_t rank = kRankPoseDefault;
+  bool quorum = false;          ///< `quorum` (RF-4.4, IR-6.01)
+  std::uint8_t quorum_pct = 90; ///< `quorum_pct`, 50..100 (RF-4.5)
   int width_px = 0;
   int height_px = 0;
   std::vector<AytherPoseMemberV2> members;

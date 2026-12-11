@@ -87,6 +87,24 @@ std::unique_ptr<Session> open(const std::vector<std::uint8_t> &rom,
   return std::move(*created);
 }
 
+/// Why the session refuses `pack`, or "" when it opens.
+std::string open_error(const std::vector<std::uint8_t> &rom,
+                       const std::string &pack, const std::string &registry) {
+  auto native = ayther::parity::megadrive_native_config(
+      rom, std::vector<std::uint8_t>(65536));
+  if (!native)
+    return "no Tessera megadrive backend";
+  Session::Config config;
+  config.provider = ayther::EmulationProvider::tessera_native;
+  config.native_config = std::move(*native);
+  config.enable_audio = false;
+  config.derive_core_pack = false;
+  config.pack_path = pack;
+  config.trust_registry = registry;
+  auto created = Session::create(config);
+  return created ? std::string{} : created.error.message;
+}
+
 /// What the pack-less session observes: the v1 identities of the red cell
 /// and of the green sprite.
 struct SceneIds {
@@ -348,6 +366,63 @@ void test_v2_pack_uses_v2_poses(const std::vector<std::uint8_t> &rom,
       "IR-5.05d: the v2 Pose is recognized by the v2 matcher and emits its HD");
 }
 
+/// IR-6.10 (RF-16.4, RF-16.5): the identity contract decides which rules
+/// apply to the same content. Declared as v1, the pack with a legacy Pose
+/// keeps loading (and gives the recorded recognition above); declared as v2,
+/// the new rules reject it. A v2 pack that meets them, with its v2 options,
+/// loads and is recognized; one with a threshold out of range does not.
+void test_v2_rules_coexist_with_v1(const std::vector<std::uint8_t> &rom,
+                                   const SceneIds &ids) {
+  {
+    Pack pack("coexist_legacy_as_v2", crc32(rom));
+    std::string error;
+    check(pack.bake(true, v2_plane_sets(), v1_poses(ids), error),
+          "the v2 pack with a v1 Pose bakes " + error);
+    const std::string why = open_error(rom, pack.path(), pack.registry());
+    std::printf("      v2 + v1 Pose: %s\n", why.c_str());
+    check(why.find("pack.identity.legacy_set") != std::string::npos,
+          "IR-6.10: a v1 Pose in a contract 2 pack is rejected (legacy_set)");
+  }
+  {
+    Pack pack("coexist_quorum_101", crc32(rom));
+    std::string error;
+    check(pack.bake(true, v2_plane_sets() + "quorum = true\nquorum_pct = 101\n",
+                    "", error),
+          "the v2 pack with quorum_pct 101 bakes " + error);
+    const std::string why = open_error(rom, pack.path(), pack.registry());
+    std::printf("      v2 + quorum_pct 101: %s\n", why.c_str());
+    check(why.find("pack.identity.quorum_out_of_range") != std::string::npos,
+          "IR-6.10: a contract 2 threshold out of range is rejected");
+  }
+  {
+    Pack pack("coexist_v2_options", crc32(rom));
+    std::string error;
+    const std::string options =
+        "quorum = true\nquorum_pct = 90\npalette_free = true\nmirror = true\n";
+    const std::string poses = v2_poses() + "quorum = true\nquorum_pct = 75\n";
+    check(pack.bake(true, v2_plane_sets() + options, poses, error),
+          "the v2 pack with v2 options bakes " + error);
+    auto s = open(rom, pack.path(), pack.registry());
+    if (!s)
+      return;
+    int drawing = 0;
+    int pose = 0;
+    for (int f = 0; f < kFrames; ++f) {
+      const ayther::FrameView &fv = s->step();
+      drawing += red_quad(fv) != nullptr ? 1 : 0;
+      for (std::uint32_t i = 0; i < fv.sprite_sub_count; ++i)
+        pose +=
+            std::string(fv.sprite_subs[i].asset_path) == "graphics/green.png"
+                ? 1
+                : 0;
+    }
+    std::printf("      v2 options: drawing frames=%d pose frames=%d\n", drawing,
+                pose);
+    check(drawing > 0 && pose > 0,
+          "IR-6.10: a v2 pack with its v2 options loads and is recognized");
+  }
+}
+
 } // namespace
 
 int main() try {
@@ -364,6 +439,7 @@ int main() try {
   test_v1_pack_keeps_recorded_recognition(rom, ids);
   test_v2_pack_uses_v2_drawings(rom);
   test_v2_pack_uses_v2_poses(rom, ids);
+  test_v2_rules_coexist_with_v1(rom, ids);
   return failures == 0 ? 0 : 1;
 } catch (const std::exception &e) {
   std::fprintf(stderr, "[FAIL] exception: %s\n", e.what());

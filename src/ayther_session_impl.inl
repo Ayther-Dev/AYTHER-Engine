@@ -4478,10 +4478,9 @@ struct AytherSession::Impl {
         poses_v2.reset(ayther_pose_catalog_v2_new());
         for (const session::PackPoseV2 &pose : poses) {
           if (ayther_pose_catalog_v2_add(
-                  poses_v2.get(), pose.id,
-                  static_cast<uint16_t>(pose.width_px),
-                  static_cast<uint16_t>(pose.height_px), pose.rank, 0, 100,
-                  pose.members.data(),
+                  poses_v2.get(), pose.id, static_cast<uint16_t>(pose.width_px),
+                  static_cast<uint16_t>(pose.height_px), pose.rank,
+                  pose.quorum ? 1 : 0, pose.quorum_pct, pose.members.data(),
                   static_cast<uint32_t>(pose.members.size())))
             pose_assets_v2[pose.id] = pose.asset;
         }
@@ -4658,10 +4657,10 @@ struct AytherSession::Impl {
                                         vram_ptr() ? vram_size() : 0U);
     const auto parsed_view = observer.cached_or_legacy_parsed_sprites(source());
     const std::span<const uint8_t> parsed(
-        parsed_view.data,
-        parsed_view.data ? static_cast<size_t>(parsed_view.count) *
-                               session::kParsedSpriteRecordSize
-                         : 0U);
+        parsed_view.data, parsed_view.data
+                              ? static_cast<size_t>(parsed_view.count) *
+                                    session::kParsedSpriteRecordSize
+                              : 0U);
     const auto outcome = observer.sprite_outcome(source());
     session::FrameObservation obs;
     obs.mode = session::compute_video_mode(regs);
@@ -4700,9 +4699,8 @@ struct AytherSession::Impl {
     const uint32_t n_matches = ayther_pose_resolve_v2(
         poses_v2.get(), apps.data(), static_cast<uint32_t>(apps.size()),
         static_cast<int16_t>(obs.mode.active_width),
-        static_cast<int16_t>(obs.mode.active_height),
-        outcome.available ? 1 : 0, matches.data(),
-        static_cast<uint32_t>(matches.size()), claims.data(),
+        static_cast<int16_t>(obs.mode.active_height), outcome.available ? 1 : 0,
+        matches.data(), static_cast<uint32_t>(matches.size()), claims.data(),
         static_cast<uint32_t>(claims.size()));
 
     std::vector<session::RecognitionCandidateV2> candidates;
@@ -4729,9 +4727,8 @@ struct AytherSession::Impl {
         const session::ObservedSpriteV2 &sp = obs.sprites[si];
         c.claimed_indices.push_back(si);
         session::PoseMemberClipV2 clip{};
-        clip.rect = session::ScreenRectV2{sp.screen_x, sp.screen_y,
-                                          sp.width_tiles * 8,
-                                          sp.height_tiles * 8};
+        clip.rect = session::ScreenRectV2{
+            sp.screen_x, sp.screen_y, sp.width_tiles * 8, sp.height_tiles * 8};
         clip.drawn_y0 = sp.drawn ? sp.drawn_y0 : 0;
         clip.drawn_y1 = sp.drawn ? sp.drawn_y1 : 0;
         c.pose_clips.push_back(clip);

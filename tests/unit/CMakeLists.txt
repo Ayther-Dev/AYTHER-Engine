@@ -55,6 +55,7 @@ foreach(_source IN ITEMS
         recognition_bench_test.cpp
         recognition_diag_v2_test.cpp
         recognition_resolution_v2_test.cpp
+        pack_v2_fields_test.cpp
         recorded_observation_test.cpp
         plane_set_split_test.cpp
         plane_sub_join_test.cpp
@@ -387,6 +388,8 @@ set_property(TEST ayther.unit.plane_set_match_v2_test APPEND PROPERTY
     LABELS "recognition")
 set_property(TEST ayther.unit.recognition_resolution_v2_test APPEND PROPERTY
     LABELS "recognition")
+set_property(TEST ayther.unit.pack_v2_fields_test APPEND PROPERTY
+    LABELS "recognition;pack-v2")
 
 add_test(
     NAME ayther.unit.recognition_explain_synthetic

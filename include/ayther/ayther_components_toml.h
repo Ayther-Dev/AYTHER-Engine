@@ -103,8 +103,14 @@ struct PackPlaneSet {
   /// Identity contract 2 members: the `tiles` of a pack whose manifest has
   /// `[identity] contract = 2`. Empty in v1 packs.
   std::vector<PackPlaneSetMemberV2> members_v2;
-  uint64_t font_id = 0; ///< glyph only
-  std::string ch;       ///< glyph only: UTF-8 code point
+  /// Identity contract 2 options (spec 014, plan 2.2, IR-6.01). Read and
+  /// baked only with the contract 2; absent keys keep these defaults.
+  bool quorum = false;       ///< `quorum`: partial match by quorum (RF-4.4)
+  uint8_t quorum_pct = 90;   ///< `quorum_pct`: 50..100 (RF-4.5)
+  bool palette_free = false; ///< `palette_free`: any palette (RF-12.3)
+  bool mirror = false;       ///< `mirror`: also mirrored (RF-13.3)
+  uint64_t font_id = 0;      ///< glyph only
+  std::string ch;            ///< glyph only: UTF-8 code point
   /// HUD RE-ANCHORING offset, in pixels. When the screen widens (16:9) the
   /// game keeps drawing its interface in the coordinates of the original
   /// screen, so a readout pinned to the left edge ends up floating towards

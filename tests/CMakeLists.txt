@@ -1077,7 +1077,7 @@ if(AYTHER_ENABLE_TESSERA)
     tessera_copy_runtime_dependencies(ayther_recognition_session_v2_test)
     set_tests_properties(ayther.integration.recognition_session_v2_test PROPERTIES
         TIMEOUT 300
-        LABELS "engine;native;integration;recognition")
+        LABELS "engine;native;integration;recognition;pack-v2")
     # TP-302.1-302.3: rewind, takes with keyframes and the emulator PCM on the
     # same scene, Tessera always and gpgx (with the rewind memory ratio) when
     # its core is there.

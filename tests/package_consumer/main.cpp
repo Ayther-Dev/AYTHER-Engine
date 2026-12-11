@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <system_error>
 #include <type_traits>
 
 namespace {
@@ -147,6 +148,59 @@ int main(int argc, char **argv) {
       std::cerr << "installed identity v2 FFI contract failed\n";
       return 1;
     }
+  }
+
+  // Identity contract 2 validation codes for the Lab (spec 014, IR-6.12):
+  // a contract 2 pack with a quorum threshold of 101 % reaches the installed
+  // validation API as pack.identity.quorum_out_of_range, a blocking error,
+  // with its user-facing text in English and Spanish.
+  {
+    const auto pack_path = std::filesystem::temp_directory_path() /
+                           "ayther_consumer_identity_v2.ay";
+    const std::string manifest =
+        "[pack]\nname = \"Consumer\"\nversion = \"1.0.0\"\n"
+        "ayther_min = \"0.1.0\"\nschema = 2\n\n[identity]\ncontract = 2\n";
+    const std::string sets =
+        "[[set]]\nid = \"0x10\"\nplane = 0\nasset = \"a.png\"\n"
+        "tiles = \"0x1111:0,0:2:0\"\nquorum = true\nquorum_pct = 101\n";
+    AytherPackBuilder *builder = ayther_pack_builder_new();
+    char build_error[256] = "";
+    const bool built =
+        builder != nullptr &&
+        ayther_pack_builder_add_bytes(
+            builder, "manifest.toml",
+            reinterpret_cast<const std::uint8_t *>(manifest.data()),
+            manifest.size()) &&
+        ayther_pack_builder_add_bytes(
+            builder, "plane_sets.toml",
+            reinterpret_cast<const std::uint8_t *>(sets.data()), sets.size()) &&
+        ayther_pack_builder_finish(builder, false, pack_path.string().c_str(),
+                                   build_error, sizeof(build_error));
+    ayther_pack_builder_free(builder);
+    if (!built) {
+      std::cerr << "installed pack builder failed: " << build_error << '\n';
+      return 1;
+    }
+    const auto report = ayther::engine::validate_pack(pack_path);
+    std::error_code removed;
+    std::filesystem::remove(pack_path, removed);
+    bool found = false;
+    if (report) {
+      for (const auto &finding : report->findings)
+        found = found || (finding.code == "pack.identity.quorum_out_of_range" &&
+                          finding.is_error());
+    }
+    const char *en =
+        ayther_pack_code_message("pack.identity.quorum_out_of_range", "en");
+    const char *es =
+        ayther_pack_code_message("pack.identity.quorum_out_of_range", "es");
+    if (!report || !found || !report->has_errors() || en == nullptr ||
+        es == nullptr || std::string(en) == es) {
+      std::cerr << "installed identity v2 validation contract failed\n";
+      return 1;
+    }
+    std::cout << "  identity v2 validation: pack.identity.quorum_out_of_range "
+                 "(blocking, en/es)\n";
   }
 
   std::cout << "AYTHER SDK " << ayther::sdk_version().str() << " / Engine "

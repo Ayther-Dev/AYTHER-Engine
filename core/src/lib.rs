@@ -53,6 +53,7 @@ pub mod instrument_map;
 pub mod memory_aob;
 pub mod pack_builder;
 pub mod pack_credits; // Pack provenance and credits for Play and Hub.
+pub mod pack_identity_v2; // Identity contract 2 rules of a pack (spec 014).
 pub mod pack_security;
 pub mod pack_trust;
 pub mod pack_validate; // Compatibility with the current session.
@@ -1168,6 +1169,7 @@ pub unsafe extern "C" fn ayther_pack_validate(
             core_build_id: core_id,
             engine_version: engine,
             release_build: release,
+            identity_contract: None,
         };
         let rep = validate_path(p, &sc);
         let has_err = rep.has_errors();
@@ -1313,6 +1315,39 @@ pub unsafe extern "C" fn ayther_pack_report_free(r: *mut AytherPackReport) {
     }
 }
 
+#[unsafe(no_mangle)]
+/// Returns the user-facing text of a validation `code` in the language of
+/// `locale_tag` (`"es"` selects Spanish; anything else, or null, English),
+/// or null when the code has no localized text. Covers the six identity
+/// contract 2 codes (spec 014, RNF-7, IR-6.12). The string is static: do not
+/// free it.
+/// # Safety
+///
+/// The caller must uphold the crate-level FFI safety contract documented at the
+/// crate root, including all pointer, buffer, lifetime, and ownership requirements.
+pub unsafe extern "C" fn ayther_pack_code_message(
+    code: *const std::os::raw::c_char,
+    locale_tag: *const std::os::raw::c_char,
+) -> *const std::os::raw::c_char {
+    use crate::audio_pack::l10n::PackLocale;
+    if code.is_null() {
+        return std::ptr::null();
+    }
+    // SAFETY: Both pointers are NUL-terminated strings per the FFI contract.
+    let (code, tag) = unsafe {
+        (
+            std::ffi::CStr::from_ptr(code).to_str().unwrap_or(""),
+            if locale_tag.is_null() {
+                ""
+            } else {
+                std::ffi::CStr::from_ptr(locale_tag).to_str().unwrap_or("")
+            },
+        )
+    };
+    crate::pack_identity_v2::localized_identity_message_c(code, PackLocale::from_tag(tag))
+        .map_or(std::ptr::null(), std::ffi::CStr::as_ptr)
+}
+
 // ---------------------------------------------------------------------------
 // Compatibility grade exposed through the FFI.
 //
@@ -1380,6 +1415,7 @@ pub unsafe extern "C" fn ayther_pack_compat(
                 core_build_id: cstr(c.core_build_id),
                 engine_version: cstr(c.engine_version),
                 release_build: c.release_build,
+                identity_contract: None,
             }
         };
 

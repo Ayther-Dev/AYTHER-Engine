@@ -185,8 +185,13 @@ DrawingCatalogV2 build_drawing_catalog_v2(std::span<const PackPlaneSet> sets) {
       member.transparent = m.content == transparent;
       members.push_back(member);
     }
+    DrawingOptionsV2 options{};
+    options.free_palette = s.palette_free;
+    options.allow_mirror = s.mirror;
+    options.quorum_enabled = s.quorum;
+    options.quorum_percent = s.quorum_pct;
     catalog.add(make_drawing_entry_v2(s.id, s.name, s.w_cells, s.h_cells,
-                                      DrawingOptionsV2{}, std::move(members)));
+                                      options, std::move(members)));
   }
   return catalog;
 }
@@ -224,6 +229,11 @@ std::vector<PackPoseV2> parse_poses_v2_toml(std::string_view text) {
     pose.rank =
         static_cast<std::uint8_t>((*t)["rank"].value<std::int64_t>().value_or(
             PackPoseV2::kRankPoseDefault));
+    // IR-6.01: the v2 options; the validator rejects an out-of-range
+    // quorum_pct, so it is only clamped here.
+    pose.quorum = (*t)["quorum"].value<bool>().value_or(false);
+    pose.quorum_pct = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
+        (*t)["quorum_pct"].value<std::int64_t>().value_or(90), 50, 100));
     const char *p = members->c_str();
     bool ok = true;
     while (*p != '\0' && ok) {

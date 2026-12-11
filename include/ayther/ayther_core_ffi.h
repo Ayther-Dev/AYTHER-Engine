@@ -255,6 +255,14 @@ const char *ayther_pack_report_message(const AytherPackReport *r, uint32_t i);
 /// same.
 bool ayther_pack_report_has_errors(const AytherPackReport *r);
 void ayther_pack_report_free(AytherPackReport *r);
+/// User-facing text of a finding `code` in the language of `locale_tag`
+/// ("es" = Spanish; anything else or NULL = English), or NULL when the code
+/// has no localized text. Covers the identity contract 2 codes of spec 014:
+/// pack.identity.quorum_out_of_range, pack.identity.all_transparent,
+/// pack.identity.indistinguishable, pack.identity.legacy_set,
+/// pack.limit.members and pack.limit.elements, all of them errors that block
+/// the load. Static storage: do not free.
+const char *ayther_pack_code_message(const char *code, const char *locale_tag);
 
 /// The compatibility GRADE, derived from the same report above.
 ///

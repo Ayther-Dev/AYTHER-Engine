@@ -10,6 +10,7 @@
 
 #include <toml++/toml.hpp>
 
+#include <algorithm>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
@@ -395,6 +396,18 @@ std::string bake_plane_sets_toml(const std::vector<PackPlaneSet> &sets,
         out += buf;
       }
       out += "\"\n";
+      // IR-6.01: only the options that differ from their default travel.
+      if (s.quorum)
+        out += "quorum = true\n";
+      if (s.quorum_pct != 90) {
+        std::snprintf(buf, sizeof(buf), "quorum_pct = %u\n",
+                      unsigned(s.quorum_pct));
+        out += buf;
+      }
+      if (s.palette_free)
+        out += "palette_free = true\n";
+      if (s.mirror)
+        out += "mirror = true\n";
     }
     // : el re-anclaje del HUD viaja SOLO si el autor lo movio — un
     // pack ya horneado no cambia un byte.
@@ -503,6 +516,14 @@ size_t parse_plane_sets_from(const toml::table &tbl,
     // Spec 014, IR-5.05b: with the identity contract 2,
     // tiles = "0xcontent:cx,cy:palette:flips|…".
     if (identity_contract >= 2) {
+      // IR-6.01: the v2 options, with their defaults when absent. An
+      // out-of-range quorum_pct is the validator's error
+      // (pack.identity.quorum_out_of_range); here it is only clamped.
+      d.quorum = (*s)["quorum"].value<bool>().value_or(false);
+      d.quorum_pct = uint8_t(std::clamp<int64_t>(
+          (*s)["quorum_pct"].value<int64_t>().value_or(90), 50, 100));
+      d.palette_free = (*s)["palette_free"].value<bool>().value_or(false);
+      d.mirror = (*s)["mirror"].value<bool>().value_or(false);
       const char *q = tiles->c_str();
       while (*q) {
         char *end = nullptr;
