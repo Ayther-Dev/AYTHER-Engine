@@ -204,6 +204,7 @@ add_library(ayther_engine STATIC EXCLUDE_FROM_ALL
     src/decode_limits.cpp
     src/log.cpp
     src/pack.cpp
+    src/acceptance.cpp
     src/psg_synth.cpp
     src/observation_source.cpp
     src/retro_runner.cpp
@@ -524,6 +525,9 @@ if(AYTHER_BUILD_ENGINE)
     add_subdirectory(
         "${PROJECT_SOURCE_DIR}/tools/recognition_explain"
         "${PROJECT_BINARY_DIR}/tools/recognition_explain")
+    add_subdirectory(
+        "${PROJECT_SOURCE_DIR}/tools/recognition_accept"
+        "${PROJECT_BINARY_DIR}/tools/recognition_accept")
 endif()
 
 if(AYTHER_BUILD_TESTS)

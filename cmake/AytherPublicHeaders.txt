@@ -39,6 +39,7 @@ engine/core_probe.hpp
 engine/engine.hpp
 engine/input.hpp
 engine/music_sequence.hpp
+engine/acceptance.hpp
 engine/pack.hpp
 engine/recognition_diag.hpp
 engine/vulkan_interop.hpp

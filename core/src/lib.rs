@@ -33,6 +33,8 @@
 // Raw C ABI wrappers remain for operations whose pointer and zero-copy semantics
 // are not represented by the typed `ffi` bridge.
 
+pub mod acceptance_reference; // Acceptance reference of a corpus take (spec 014, RF-19).
+pub mod acceptance_reference_ffi; // C ABI of the acceptance reference (spec 014, IR-7.04).
 pub mod animation;
 pub mod archive_vfs;
 #[cfg(test)]

@@ -1,0 +1,24 @@
+format = 1
+take_id = "synthetic"
+take = "Synthetic sample"
+provider = "tessera"
+
+[[elements]]
+id = "0x00000000000003e9"
+name = "Synthetic 1001"
+intervals = [[0, 0]]
+
+[[elements]]
+id = "0x00000000000003ea"
+name = "Synthetic 1002"
+intervals = [[1, 1]]
+
+[[elements]]
+id = "0x00000000000003eb"
+name = "Synthetic 1003"
+intervals = [[2, 2]]
+
+[[doubtful]]
+first = 2
+last = 2
+note = "edge"

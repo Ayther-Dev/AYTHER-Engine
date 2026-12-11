@@ -53,6 +53,7 @@ foreach(_source IN ITEMS
         plane_bands_test.cpp
         raster_bands_test.cpp
         recognition_bench_test.cpp
+        recognition_accept_test.cpp
         recognition_diag_v2_test.cpp
         recognition_resolution_v2_test.cpp
         pack_v2_fields_test.cpp
@@ -376,6 +377,10 @@ target_link_libraries(ayther_recognition_bench_test PRIVATE
     ayther_recognition_bench_lib)
 set_property(TEST ayther.unit.recognition_bench_test APPEND PROPERTY
     LABELS "recognition")
+target_link_libraries(ayther_recognition_accept_test PRIVATE
+    ayther_recognition_accept_lib)
+set_property(TEST ayther.unit.recognition_accept_test APPEND PROPERTY
+    LABELS "recognition")
 target_link_libraries(ayther_recognition_diag_v2_test PRIVATE
     ayther_recognition_explain_lib)
 set_property(TEST ayther.unit.recognition_diag_v2_test APPEND PROPERTY
@@ -400,6 +405,50 @@ set_tests_properties(ayther.unit.recognition_explain_synthetic PROPERTIES
     TIMEOUT 15
     LABELS "engine;native;unit;recognition"
     PASS_REGULAR_EXPRESSION "Near-matches.*Members of")
+
+# Spec 014, IR-7.07/IR-7.08: the acceptance runner on the synthetic sample.
+set(_ayther_accept_dir "${PROJECT_SOURCE_DIR}/tests/support/acceptance")
+set(_ayther_accept_obs "${PROJECT_BINARY_DIR}/generated/synthetic_observations.ayob")
+add_test(
+    NAME ayther.unit.recognition_accept_cli_help
+    COMMAND recognition_accept --help)
+set_tests_properties(ayther.unit.recognition_accept_cli_help PROPERTIES
+    TIMEOUT 15
+    LABELS "engine;native;unit;recognition"
+    PASS_REGULAR_EXPRESSION "--reference.*--obs.*--rom.*--take.*--pack")
+foreach(_case
+        "synthetic_pass|f14_valid.toml|0"
+        "synthetic_accepted|f14_accepted.toml|0"
+        "synthetic_missing|synthetic_missing.toml|1"
+        "invalid_reference|f14_truncated.toml|3")
+    string(REPLACE "|" ";" _case "${_case}")
+    list(GET _case 0 _name)
+    list(GET _case 1 _ref)
+    list(GET _case 2 _exit)
+    add_test(
+        NAME ayther.unit.recognition_accept_${_name}
+        COMMAND "${CMAKE_COMMAND}"
+            "-DACCEPT=$<TARGET_FILE:recognition_accept>"
+            "-DREFERENCE=${_ayther_accept_dir}/${_ref}"
+            "-DOBS=${_ayther_accept_obs}"
+            "-DEXPECTED_EXIT=${_exit}"
+            -P "${_ayther_accept_dir}/check_accept.cmake")
+    set_tests_properties(ayther.unit.recognition_accept_${_name} PROPERTIES
+        TIMEOUT 30
+        LABELS "engine;native;unit;recognition")
+endforeach()
+add_test(
+    NAME ayther.unit.recognition_accept_deterministic
+    COMMAND "${CMAKE_COMMAND}"
+        "-DACCEPT=$<TARGET_FILE:recognition_accept>"
+        "-DREFERENCE=${_ayther_accept_dir}/synthetic_missing.toml"
+        "-DOBS=${_ayther_accept_obs}"
+        -DEXPECTED_EXIT=1
+        "-DREPEAT_DIR=${CMAKE_CURRENT_BINARY_DIR}/recognition_accept_reports"
+        -P "${_ayther_accept_dir}/check_accept.cmake")
+set_tests_properties(ayther.unit.recognition_accept_deterministic PROPERTIES
+    TIMEOUT 30
+    LABELS "engine;native;unit;recognition")
 
 add_test(
     NAME ayther.unit.recognition_bench_cli_help

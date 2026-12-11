@@ -54,6 +54,8 @@ guides or contracts owned by AYTHER Runtime, Lab, Play CE, Web, or Tessera.
 | [Development environment](DEVELOPMENT_ENVIRONMENT.md) | Contributors | Windows and Linux toolchain installation and local setup |
 | [Build, test, and release](BUILD_TEST_RELEASE.md) | Contributors and release engineers | Presets, CTest, packages, CI, and release gates |
 | [Recognition benchmark](RECOGNITION_BENCH.md) | Contributors and QA | Reproducing headless recognition performance measurements (`recognition_bench`) |
+| [Recognition acceptance runner](RECOGNITION_ACCEPT.md) | Contributors and QA | Accepting the recognition of a corpus take against its reference (`recognition_accept`) |
+| [Acceptance reference](ACCEPTANCE_REFERENCE.md) | Lab and tool authors | Format 1 of the per-take acceptance reference, its validation and atomic write |
 | [Coverage policy](COVERAGE.md) | Contributors and release engineers | Per-language baselines, thresholds, exclusions, and reports |
 | [Generated dependency graph](DEPENDENCY_GRAPH.md) | Maintainers | Cargo and CMake dependency edges generated from the checkout |
 | [Current release go/no-go](RELEASE_GO_NO_GO_CURRENT.md) | Maintainers and release approvers | Current pre-release and stable-release decisions and their evidence |

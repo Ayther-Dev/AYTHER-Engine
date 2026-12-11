@@ -1157,6 +1157,7 @@ const FrameView &AytherSession::produce_frame() {
   };
 
   im.snap = {};
+  im.recognized_drawings.clear();
 
   //  EM-8.2: el ancho EFECTIVO del frame. Se resuelve acá, junto con el
   // resto de los gates y con la misma RAM, para que el ancho no pueda quedar
@@ -3783,6 +3784,7 @@ const FrameView &AytherSession::produce_frame() {
                   consumed[k] = 1;
                 for (const auto &m : def.members)
                   matched_hashes.insert(m.hash);
+                im.recognized_drawings.push_back(sid);
                 AytherSpriteSub substitution{};
                 std::snprintf(substitution.asset_path,
                               sizeof(substitution.asset_path), "%s",
@@ -3924,6 +3926,7 @@ const FrameView &AytherSession::produce_frame() {
                 rec.resolved.accepted[d];
             if (draw.kind_type != session::ElementKindV2::Drawing)
               continue;
+            im.recognized_drawings.push_back(draw.element_id);
             const auto set_it = im.plane_sets.find(draw.element_id);
             if (set_it == im.plane_sets.end() || set_it->second.asset.empty())
               continue;
@@ -11506,6 +11509,17 @@ uint32_t AytherSession::recognition_identity_contract() const noexcept {
 
 uint64_t AytherSession::recognition_v2_frame_count() const noexcept {
   return impl_->recognition_v2_frames;
+}
+
+std::vector<uint64_t> AytherSession::recognized_element_ids() const {
+  const Impl &im = *impl_;
+  std::vector<uint64_t> ids = im.recognized_drawings;
+  for (uint32_t i = 0; i < im.view.sprite_sub_count; ++i)
+    if (const uint64_t key = im.view.sprite_subs[i].pose_key; key != 0)
+      ids.push_back(key);
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  return ids;
 }
 
 void AytherSession::capture_recorded_observation(

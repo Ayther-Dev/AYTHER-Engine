@@ -16,6 +16,7 @@
 #include "../../tools/parity_bench/native_config.h"
 #include "pose_pack_fixture.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -423,6 +424,59 @@ void test_v2_rules_coexist_with_v1(const std::vector<std::uint8_t> &rom,
   }
 }
 
+/// IR-7.07: the acceptance runner reads the recognized elements of each frame
+/// from the session. They must follow the substitutions: the Drawing id in
+/// the frames with its quad, and the Pose in the frames with its sprite sub.
+void test_recognized_element_ids(const std::vector<std::uint8_t> &rom,
+                                 const SceneIds &ids) {
+  for (const bool v2 : {false, true}) {
+    Pack pack(v2 ? "accept_ids_v2" : "accept_ids_v1", crc32(rom));
+    std::string error;
+    check(pack.bake(v2, v2 ? v2_plane_sets() : v1_plane_sets(ids),
+                    v2 ? v2_poses() : v1_poses(ids), error),
+          "the acceptance-ids pack bakes " + error);
+    auto s = open(rom, pack.path(), pack.registry());
+    if (!s)
+      return;
+    int drawing_frames = 0;
+    int drawing_ids = 0;
+    int pose_frames = 0;
+    int pose_ids = 0;
+    int unsorted = 0;
+    for (int f = 0; f < kFrames; ++f) {
+      const ayther::FrameView &fv = s->step();
+      const std::vector<std::uint64_t> got = s->recognized_element_ids();
+      unsorted += std::ranges::is_sorted(got) &&
+                          std::ranges::adjacent_find(got) == got.end()
+                      ? 0
+                      : 1;
+      const bool has_drawing = red_quad(fv) != nullptr;
+      drawing_frames += has_drawing ? 1 : 0;
+      drawing_ids +=
+          has_drawing && std::ranges::find(got, kDrawingId) != got.end() ? 1
+                                                                         : 0;
+      for (std::uint32_t i = 0; i < fv.sprite_sub_count; ++i) {
+        if (std::string(fv.sprite_subs[i].asset_path) != "graphics/green.png")
+          continue;
+        ++pose_frames;
+        const std::uint64_t key = fv.sprite_subs[i].pose_key;
+        pose_ids += std::ranges::find(got, key) != got.end() &&
+                            (!v2 || key == 0x00000000000E0001ULL)
+                        ? 1
+                        : 0;
+        break;
+      }
+    }
+    std::printf("      %s ids: drawing %d/%d pose %d/%d\n", v2 ? "v2" : "v1",
+                drawing_ids, drawing_frames, pose_ids, pose_frames);
+    check(drawing_frames > 0 && drawing_ids == drawing_frames &&
+              pose_frames > 0 && pose_ids == pose_frames && unsorted == 0,
+          v2 ? "IR-7.07: the v2 session reports the recognized Drawing and Pose"
+             : "IR-7.07: the v1 session reports the recognized Drawing and "
+               "Pose");
+  }
+}
+
 } // namespace
 
 int main() try {
@@ -440,6 +494,7 @@ int main() try {
   test_v2_pack_uses_v2_drawings(rom);
   test_v2_pack_uses_v2_poses(rom, ids);
   test_v2_rules_coexist_with_v1(rom, ids);
+  test_recognized_element_ids(rom, ids);
   return failures == 0 ? 0 : 1;
 } catch (const std::exception &e) {
   std::fprintf(stderr, "[FAIL] exception: %s\n", e.what());

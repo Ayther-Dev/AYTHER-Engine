@@ -1,0 +1,36 @@
+# Runs recognition_accept and checks its exit code (spec 014, IR-7.07). With
+# REPEAT_DIR it runs twice and requires byte-identical reports (IR-7.08).
+#   -DACCEPT=<exe> -DREFERENCE=<toml> -DOBS=<ayob> -DEXPECTED_EXIT=<n>
+#   [-DREPEAT_DIR=<dir>]
+foreach(var ACCEPT REFERENCE OBS EXPECTED_EXIT)
+    if(NOT DEFINED ${var})
+        message(FATAL_ERROR "check_accept.cmake: ${var} is required")
+    endif()
+endforeach()
+
+set(runs 1)
+if(DEFINED REPEAT_DIR)
+    set(runs 2)
+    file(MAKE_DIRECTORY "${REPEAT_DIR}")
+endif()
+foreach(run RANGE 1 ${runs})
+    set(args --reference "${REFERENCE}" --obs "${OBS}")
+    if(DEFINED REPEAT_DIR)
+        list(APPEND args --out "${REPEAT_DIR}/report-${run}.md")
+    endif()
+    execute_process(COMMAND "${ACCEPT}" ${args}
+        RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    message("${out}${err}")
+    if(NOT code STREQUAL "${EXPECTED_EXIT}")
+        message(FATAL_ERROR "recognition_accept exited ${code}, expected ${EXPECTED_EXIT}")
+    endif()
+endforeach()
+if(DEFINED REPEAT_DIR)
+    file(READ "${REPEAT_DIR}/report-1.md" first)
+    file(READ "${REPEAT_DIR}/report-2.md" second)
+    if(NOT first STREQUAL second)
+        message(FATAL_ERROR "the two reports differ")
+    endif()
+    message("${first}")
+    message("IR-7.08: the two reports are identical")
+endif()

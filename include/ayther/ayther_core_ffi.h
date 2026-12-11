@@ -264,6 +264,58 @@ void ayther_pack_report_free(AytherPackReport *r);
 /// the load. Static storage: do not free.
 const char *ayther_pack_code_message(const char *code, const char *locale_tag);
 
+/// Acceptance reference of a corpus take (spec 014, RF-19, IR-7.04). Format
+/// in docs/ACCEPTANCE_REFERENCE.md. Strings returned stay valid until the
+/// handle is changed or freed. The C++ API is ayther/engine/acceptance.hpp.
+typedef struct AytherAcceptanceReference AytherAcceptanceReference;
+#define AYTHER_ACCEPTANCE_MISSING 0u
+#define AYTHER_ACCEPTANCE_EXTRA 1u
+AytherAcceptanceReference *ayther_acceptance_new(void);
+/// Never NULL: on failure ayther_acceptance_error_code is non-NULL.
+AytherAcceptanceReference *ayther_acceptance_read(const char *path_utf8);
+/// Validates and writes atomically; false records the error on the handle.
+bool ayther_acceptance_write(AytherAcceptanceReference *h,
+                             const char *path_utf8);
+void ayther_acceptance_free(AytherAcceptanceReference *h);
+const char *ayther_acceptance_error_code(const AytherAcceptanceReference *h);
+const char *ayther_acceptance_error_message(const AytherAcceptanceReference *h);
+const char *ayther_acceptance_take_id(const AytherAcceptanceReference *h);
+const char *ayther_acceptance_take(const AytherAcceptanceReference *h);
+const char *ayther_acceptance_provider(const AytherAcceptanceReference *h);
+void ayther_acceptance_set_take(AytherAcceptanceReference *h,
+                                const char *take_id, const char *take);
+uint32_t ayther_acceptance_element_count(const AytherAcceptanceReference *h);
+bool ayther_acceptance_element(const AytherAcceptanceReference *h, uint32_t i,
+                               uint64_t *id, uint32_t *interval_count);
+const char *ayther_acceptance_element_name(const AytherAcceptanceReference *h,
+                                           uint32_t i);
+bool ayther_acceptance_element_interval(const AytherAcceptanceReference *h,
+                                        uint32_t i, uint32_t k, uint32_t *first,
+                                        uint32_t *last);
+uint32_t ayther_acceptance_add_element(AytherAcceptanceReference *h,
+                                       uint64_t id, const char *name);
+bool ayther_acceptance_add_interval(AytherAcceptanceReference *h, uint32_t i,
+                                    uint32_t first, uint32_t last);
+uint32_t ayther_acceptance_doubtful_count(const AytherAcceptanceReference *h);
+bool ayther_acceptance_doubtful(const AytherAcceptanceReference *h, uint32_t i,
+                                uint32_t *first, uint32_t *last);
+const char *ayther_acceptance_doubtful_note(const AytherAcceptanceReference *h,
+                                            uint32_t i);
+void ayther_acceptance_add_doubtful(AytherAcceptanceReference *h,
+                                    uint32_t first, uint32_t last,
+                                    const char *note);
+uint32_t ayther_acceptance_accepted_count(const AytherAcceptanceReference *h);
+bool ayther_acceptance_accepted(const AytherAcceptanceReference *h, uint32_t i,
+                                uint64_t *element, uint32_t *first,
+                                uint32_t *last, uint32_t *kind);
+const char *
+ayther_acceptance_accepted_reason(const AytherAcceptanceReference *h,
+                                  uint32_t i);
+bool ayther_acceptance_add_accepted(AytherAcceptanceReference *h,
+                                    uint64_t element, uint32_t first,
+                                    uint32_t last, uint32_t kind,
+                                    const char *reason);
+
 /// The compatibility GRADE, derived from the same report above.
 ///
 /// It exists alongside `ayther_pack_validate` because the question is

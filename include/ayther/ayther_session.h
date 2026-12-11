@@ -2772,6 +2772,13 @@ public:
   /// v1 packs, whose recognition stays the frozen v1 one (DT-9).
   [[nodiscard]] uint64_t recognition_v2_frame_count() const noexcept;
 
+  /// Elements recognized in the last produced frame, sorted and without
+  /// repeats: the Drawings (plane sets, v1 and v2) and the Poses of the
+  /// sprite substitutions (their pose_key; the element id with contract 2).
+  /// The acceptance runner compares them with the reference (spec 014,
+  /// RF-19.3). Elements without an HD asset are recognized too.
+  [[nodiscard]] std::vector<uint64_t> recognized_element_ids() const;
+
   /// Captures the current frame's VDP observation and v1 recognition state into
   /// a RecordedFrameObservation (DT-11, R-18).
   void capture_recorded_observation(uint32_t frame_index,

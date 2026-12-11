@@ -4640,6 +4640,9 @@ struct AytherSession::Impl {
   session::DrawingCatalogV2 drawings_v2;
   /// Frames recognized by the v2 pipeline (IR-5.05c).
   uint64_t recognition_v2_frames = 0;
+  /// Drawings recognized by the last produce_frame (v1 sets and v2 Drawings),
+  /// for the acceptance runner (spec 014, IR-7.07). Cleared per produce.
+  std::vector<uint64_t> recognized_drawings;
   /// The pack's v2 Pose catalog and the asset of each Pose (IR-5.05d).
   PoseCatalogV2Ptr poses_v2;
   std::unordered_map<uint64_t, std::string> pose_assets_v2;

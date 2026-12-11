@@ -24,6 +24,7 @@
 #include <ayther/ayther_sdk.h>
 #include <ayther/ayther_sdk_version.h>
 #include <ayther/ayther_session.h>
+#include <ayther/engine/acceptance.hpp>
 #include <ayther/engine/engine.hpp>
 
 #include <cstdlib>
@@ -201,6 +202,44 @@ int main(int argc, char **argv) {
     }
     std::cout << "  identity v2 validation: pack.identity.quorum_out_of_range "
                  "(blocking, en/es)\n";
+  }
+
+  // Acceptance reference for the Lab (spec 014, IR-7.04): write, read back,
+  // edit and write again through the installed API.
+  {
+    namespace eng = ayther::engine;
+    const auto path = std::filesystem::temp_directory_path() /
+                      "ayther_consumer_acceptance.toml";
+    eng::AcceptanceReference reference;
+    reference.take_id = "consumer";
+    reference.take = "Consumer take";
+    reference.elements.push_back({0x0E0911, "Explosion 11", {{24700, 24745}}});
+    reference.doubtful.push_back({24700, 24700, "edge"});
+    reference.accepted.push_back({0x0E0911, 24701, 24701,
+                                  eng::AcceptanceDiscrepancyKind::missing,
+                                  "frame in the middle of a DMA update"});
+    const auto written = eng::write_acceptance_reference(path, reference);
+    auto read = eng::read_acceptance_reference(path);
+    bool ok = static_cast<bool>(written) && static_cast<bool>(read) &&
+              read->take_id == "consumer" && read->elements.size() == 1 &&
+              read->elements[0].intervals.size() == 1 &&
+              read->accepted.size() == 1 && read->provider == "tessera";
+    if (ok) {
+      read->elements[0].intervals.push_back({31002, 31002});
+      const auto rewritten = eng::write_acceptance_reference(path, *read);
+      const auto again = eng::read_acceptance_reference(path);
+      ok = static_cast<bool>(rewritten) && static_cast<bool>(again) &&
+           again->elements[0].intervals.size() == 2 &&
+           again->elements[0].intervals[1].first == 31002;
+    }
+    std::error_code removed;
+    std::filesystem::remove(path, removed);
+    if (!ok) {
+      std::cerr << "installed acceptance reference round trip failed\n";
+      return 1;
+    }
+    std::cout
+        << "  acceptance reference: write, read, edit, write (format 1)\n";
   }
 
   std::cout << "AYTHER SDK " << ayther::sdk_version().str() << " / Engine "
