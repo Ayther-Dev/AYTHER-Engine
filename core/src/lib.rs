@@ -48,6 +48,7 @@ pub mod ffi;
 pub mod file_watcher;
 pub mod game_profile;
 pub mod identity_kat; // Pure identities and known-answer tests.
+pub mod identity_v2; // Identity contract v2 functions and quorum arithmetic.
 pub mod instrument_map;
 pub mod memory_aob;
 pub mod pack_builder;
@@ -55,6 +56,8 @@ pub mod pack_credits; // Pack provenance and credits for Play and Hub.
 pub mod pack_security;
 pub mod pack_trust;
 pub mod pack_validate; // Compatibility with the current session.
+pub mod pose_match_v2; // Pose matcher v2 (spec 014, M-4, PT-4).
+pub mod pose_match_v2_ffi; // C ABI of the Pose matcher v2 (spec 014, IR-5.05d).
 pub mod ram_anchor;
 pub mod rom_patch; // User-supplied IPS/BPS patches applied in memory.
 pub mod script_env;
@@ -4418,6 +4421,116 @@ pub unsafe extern "C" fn ayther_sprite_pattern_hash(bytes: *const u8, n: u32) ->
         }
         identity_kat::sprite_pattern_hash(std::slice::from_raw_parts(bytes, n as usize))
     }
+}
+
+/// Computes the identity v2 sprite hash over `n = w * h * 32` pattern bytes.
+/// Includes `(w, h)` and is invariant to horizontal/vertical flips.
+/// Returns 0 on null, invalid dimensions, or mismatched length.
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `bytes` must point to at least `n` readable bytes when non-null.
+pub unsafe extern "C" fn ayther_sprite_pattern_hash_v2(
+    bytes: *const u8,
+    n: u32,
+    w: u8,
+    h: u8,
+) -> u64 {
+    unsafe {
+        if bytes.is_null() {
+            return 0;
+        }
+        identity_v2::sprite_pattern_hash_v2(std::slice::from_raw_parts(bytes, n as usize), w, h)
+    }
+}
+
+/// Computes the identity v2 palette-independent plane cell content hash over
+/// 32 pattern bytes. Returns 0 on null.
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `tile_bytes_32` must point to at least 32 readable bytes when non-null.
+pub unsafe extern "C" fn ayther_plane_cell_content_hash_v2(tile_bytes_32: *const u8) -> u64 {
+    unsafe {
+        if tile_bytes_32.is_null() {
+            return 0;
+        }
+        let slice = std::slice::from_raw_parts(tile_bytes_32, 32);
+        let arr: &[u8; 32] = slice.try_into().unwrap_or(&[0u8; 32]);
+        identity_v2::plane_cell_content_hash_v2(arr)
+    }
+}
+
+/// Returns `true` when all 32 pattern bytes (64 nibbles) are zero.
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `tile_bytes_32` must point to at least 32 readable bytes when non-null.
+pub unsafe extern "C" fn ayther_is_pattern_transparent(tile_bytes_32: *const u8) -> bool {
+    unsafe {
+        if tile_bytes_32.is_null() {
+            return false;
+        }
+        identity_v2::is_pattern_transparent(std::slice::from_raw_parts(tile_bytes_32, 32))
+    }
+}
+
+/// Returns `true` when all `n` sprite pattern bytes are zero.
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `bytes` must point to at least `n` readable bytes when non-null.
+pub unsafe extern "C" fn ayther_is_sprite_transparent(bytes: *const u8, n: u32) -> bool {
+    unsafe {
+        if bytes.is_null() || n == 0 {
+            return false;
+        }
+        identity_v2::is_sprite_transparent(std::slice::from_raw_parts(bytes, n as usize))
+    }
+}
+
+/// Counts non-zero 4-bit pixels across `n` pattern bytes.
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `bytes` must point to at least `n` readable bytes when non-null.
+pub unsafe extern "C" fn ayther_count_opaque_pixels(bytes: *const u8, n: u32) -> u32 {
+    unsafe {
+        if bytes.is_null() || n == 0 {
+            return 0;
+        }
+        identity_v2::count_opaque_pixels(std::slice::from_raw_parts(bytes, n as usize))
+    }
+}
+
+/// Returns `true` when `bytes` has between 1 and 4 non-zero 4-bit pixels inclusive.
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `bytes` must point to at least `n` readable bytes when non-null.
+pub unsafe extern "C" fn ayther_is_nearly_transparent(bytes: *const u8, n: u32) -> bool {
+    unsafe {
+        if bytes.is_null() || n == 0 {
+            return false;
+        }
+        identity_v2::is_nearly_transparent(std::slice::from_raw_parts(bytes, n as usize))
+    }
+}
+
+/// Computes the quorum minimum required matching members (RF-4.6, RF-4.7, R-5).
+#[unsafe(no_mangle)]
+pub extern "C" fn ayther_quorum_required(visible_significant: u32, threshold_pct: u32) -> u32 {
+    identity_v2::quorum_required(visible_significant, threshold_pct)
+}
+
+/// Returns `true` when `matched` satisfies the quorum requirement (RF-4.6, RF-4.7, R-5).
+#[unsafe(no_mangle)]
+pub extern "C" fn ayther_quorum_met(
+    matched: u32,
+    visible_significant: u32,
+    threshold_pct: u32,
+) -> bool {
+    identity_v2::quorum_met(matched, visible_significant, threshold_pct)
 }
 /// Sets the visible display area for the active video mode.
 ///

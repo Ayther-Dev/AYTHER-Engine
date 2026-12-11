@@ -36,6 +36,10 @@
 // ROM comercial no lo puede correr un tercero, que es justamente para quien
 // existe esto (BYOR: el SDK no distribuye ROMs).
 
+use crate::identity_v2::{
+    TRANSPARENT_CELL_CONTENT_HASH_V2, is_nearly_transparent, plane_cell_content_hash_vram_v2,
+    sprite_hash_v2,
+};
 use crate::vram_sprite::{palette_signature, pose_key_with_flips};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -161,7 +165,7 @@ const FM_SLOT_OPERATOR: [u8; 4] = [0, 2, 1, 3];
 
 /// Version of the identity contract (`AYTHER_IDENTITY_CONTRACT` in
 /// `ayther_identity_contract.h`). Changes only when an identity changes.
-pub const IDENTITY_CONTRACT: u32 = 1;
+pub const IDENTITY_CONTRACT: u32 = 2;
 
 /// One known-answer identity test vector.
 pub struct Kat {
@@ -394,6 +398,34 @@ pub fn vectors() -> Vec<Kat> {
             case_description: "canal 4 (banco 1)",
             expected: fm_signature(&synthetic_fm_registers(), 4),
         },
+        Kat {
+            id: "sprite_v2",
+            case_description: "tile 3, 2x2 (v2 con dimensiones y canonizado de volteo)",
+            expected: sprite_hash_v2(&synthetic_vram(4096), 3, 2, 2),
+        },
+        Kat {
+            id: "sprite_v2",
+            case_description: "tile 3, 4x1 (mismas tiles que 2x2, huella distinta en v2)",
+            expected: sprite_hash_v2(&synthetic_vram(4096), 3, 4, 1),
+        },
+        Kat {
+            id: "plane_cell_v2",
+            case_description: "patron 1, contenido v2 sin paleta (igual para paletas 0 y 2)",
+            expected: plane_cell_content_hash_vram_v2(&synthetic_vram(4096), 1),
+        },
+        Kat {
+            id: "plane_cell_v2_transparent",
+            case_description: "patron transparente (32 bytes en 0)",
+            expected: TRANSPARENT_CELL_CONTENT_HASH_V2,
+        },
+        Kat {
+            id: "nearly_transparent_v2",
+            case_description: "patron casi transparente (4 pixeles opacos -> 1, 5 -> 0)",
+            expected: u64::from(is_nearly_transparent(&[
+                0x12, 0x34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0,
+            ])),
+        },
     ]
 }
 
@@ -478,6 +510,18 @@ mod tests {
             fm_signature(&synthetic_fm_registers(), 4),
             0xa144_8c41_1d57_2053
         );
+    }
+
+    #[test]
+    fn v2_hashes_are_pinned() {
+        let vram = synthetic_vram(4096);
+        assert_eq!(sprite_hash_v2(&vram, 3, 2, 2), 0xec42_0f9a_f1a9_8a34);
+        assert_eq!(sprite_hash_v2(&vram, 3, 4, 1), 0xc550_711d_a73b_07ad);
+        assert_eq!(
+            plane_cell_content_hash_vram_v2(&vram, 1),
+            0xfcbd_e66b_a122_24e3
+        );
+        assert_eq!(TRANSPARENT_CELL_CONTENT_HASH_V2, 0x171b_b79d_c8e1_8503);
     }
 
     /// El word-swap del tile de plano NO es decorativo: con la VRAM sintética,

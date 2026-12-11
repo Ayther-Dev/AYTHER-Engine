@@ -66,6 +66,9 @@
 namespace ayther {
 
 struct AytherRecording; // ayther_recording.h — deterministic .arp take (R7)
+namespace session {
+struct RecordedFrameObservation;
+}
 
 // A tile of one VDP plane (A/B/Window) present this frame — deduplicated by
 // pattern content (not by cell). Identity by pattern hash (+ palette), stable
@@ -2752,6 +2755,31 @@ public:
   size_t work_ram_size() const noexcept;
   // Export the tile hasher's catalog to a TOML file (authoring convenience).
   void dump_tile_catalog(const char *path) const;
+
+  // -- Recognition timing (R-17, DT-10) ------------------------------------
+  /// Enables or disables per-frame recognition timing. Disabled by default so
+  /// normal gameplay incurs zero measurement overhead.
+  void set_recognition_timer_enabled(bool enabled) noexcept;
+  [[nodiscard]] bool recognition_timer_enabled() const noexcept;
+  void clear_recognition_timer_samples() noexcept;
+  [[nodiscard]] std::vector<double> recognition_timer_samples_ms() const;
+
+  /// Identity contract of the loaded pack (spec 014, IR-5.05a): 1 for v1 packs
+  /// (and without a pack), 2 for packs baked for the v2 recognition. It
+  /// selects the recognition pipeline (RF-16.4, RF-16.5).
+  [[nodiscard]] uint32_t recognition_identity_contract() const noexcept;
+  /// Frames this session recognized with the v2 pipeline (IR-5.05c): 0 for
+  /// v1 packs, whose recognition stays the frozen v1 one (DT-9).
+  [[nodiscard]] uint64_t recognition_v2_frame_count() const noexcept;
+
+  /// Captures the current frame's VDP observation and v1 recognition state into
+  /// a RecordedFrameObservation (DT-11, R-18).
+  void capture_recorded_observation(uint32_t frame_index,
+                                    session::RecordedFrameObservation &out);
+
+  /// Runs PlaneSetMatcher::diagnose() on the current frame for `set_id` and
+  /// returns the best candidate's matched/visible counts and failing members.
+  [[nodiscard]] std::string diagnose_plane_set_v1(uint64_t set_id) const;
 
 private:
   AytherSession(); ///< use create()

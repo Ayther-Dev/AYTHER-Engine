@@ -62,6 +62,8 @@
 #include "session/pose_depth.h"
 #include "session/raster_bands.h"
 #include "session/raster_line_state.h"
+#include "session/recognition_v2.h"
+#include "session/recorded_observation.h"
 #include "session/recording_controller.h"
 #include "session/render_observation_builder.h"
 #include "session/sprite_line_limits.h"
@@ -110,6 +112,8 @@ using SpriteHasherPtr =
 using SpriteSubPtr =
     unique_handle<AytherSpriteSubstitutor, &ayther_sprite_sub_free>;
 using PoseSubPtr = unique_handle<PoseSetSubstitutor, &ayther_pose_sub_free>;
+using PoseCatalogV2Ptr =
+    unique_handle<AytherPoseCatalogV2, &ayther_pose_catalog_v2_free>;
 using TweenPtr = unique_handle<TweenPlayer, &ayther_tween_free>;
 using AudioHasherPtr =
     unique_handle<AytherAudioHasher, &ayther_audio_hasher_free>;
@@ -2239,6 +2243,8 @@ const FrameView &AytherSession::produce_frame() {
     }
   }
 
+  const auto t_recognition_start =
+      im.recognition_timer_enabled ? clk::now() : clk::time_point{};
   const auto t_sprite = clk::now();
   uint32_t n_sprite_occs = 0;
   if (im.sprite_hasher) {
@@ -3666,7 +3672,10 @@ const FrameView &AytherSession::produce_frame() {
         // Original dejaría agujeros: con el HD apagado no corre. El
         // flag se lee POR PRODUCE (produce_frame también corre en el
         // re-render bare del compose y en export_frame).
-        if (im.hd_enabled && im.sub_on(Subsystem::Planes) //
+        // Spec 014 (IR-5.05c, DT-9): a pack with the identity contract 2
+        // takes the v2 branch below; this v1 matcher stays as it was.
+        if (im.identity_contract < 2 && im.hd_enabled &&
+            im.sub_on(Subsystem::Planes) //
             && !im.plane_sets.empty() && npick > 0) {
           // (`consumed` ya viene dimensionado con lo que reclamaron
           //  las entidades de mayor rango — no se pisa.)
@@ -3866,6 +3875,161 @@ const FrameView &AytherSession::produce_frame() {
             if (added)
               im.plane_tile_suppress_any = true;
           }
+        }
+
+        // ── Spec 014, IR-5.05c: the v2 Drawing pipeline (RF-16.5). The
+        // observation, the matcher, the resolution by ranks and the
+        // composition plan of session/recognition_v2.h. The HD quad covers
+        // the element's complete area clipped by the Window (RF-3.4,
+        // RF-14.2) and split by the VDP priority of its claimed cells; only
+        // the claimed members lose their original (R-7, RF-3.5).
+        if (im.identity_contract >= 2 && im.hd_enabled &&
+            im.sub_on(Subsystem::Planes) && im.drawings_v2.size() > 0 &&
+            npick > 0) {
+          const std::span<const uint8_t> regs(
+              im.regs_ptr(), im.regs_ptr() ? im.regs_size() : 0U);
+          const std::span<const uint8_t> vram(
+              im.vram_ptr(), im.vram_ptr() ? im.vram_size() : 0U);
+          const uint8_t *vsram_p = im.vsram_ptr();
+          const std::span<const uint8_t> vsram(
+              vsram_p, vsram_p ? im.observer.vsram_size(im.source()) : 0U);
+          session::FrameObservation obs;
+          obs.mode = session::compute_video_mode(regs);
+          obs.window = session::compute_window_rect(regs, obs.mode);
+          obs.cells = session::build_plane_cells_v2(vram, vsram, regs, obs.mode,
+                                                    obs.window);
+          const session::FrameRecognitionV2 rec =
+              session::recognize_frame_v2(std::move(obs), im.drawings_v2,
+                                          session::plane_dims_from_regs(regs));
+          ++im.recognition_v2_frames;
+
+          // v2 cell → v1 pick-list cell at the same screen position: the
+          // per-cell claim the element compose honours (plane_cell_claimed).
+          std::unordered_map<uint64_t, uint32_t> pick_at;
+          pick_at.reserve(npick);
+          const auto pos_key = [](uint8_t plane, int x, int y) {
+            return (uint64_t(plane) << 48) |
+                   (uint64_t(uint32_t(x) & 0xFFFFFFu) << 24) |
+                   uint64_t(uint32_t(y) & 0xFFFFFFu);
+          };
+          for (uint32_t i = 0; i < npick; ++i)
+            pick_at.emplace(pos_key(im.plane_cells[i].plane,
+                                    im.plane_cells[i].screen_x,
+                                    im.plane_cells[i].screen_y),
+                            i);
+
+          for (std::size_t d = 0; d < rec.plan.hd_draws.size(); ++d) {
+            const session::HdDrawCmdV2 &draw = rec.plan.hd_draws[d];
+            const session::RecognitionCandidateV2 &cand =
+                rec.resolved.accepted[d];
+            if (draw.kind_type != session::ElementKindV2::Drawing)
+              continue;
+            const auto set_it = im.plane_sets.find(draw.element_id);
+            if (set_it == im.plane_sets.end() || set_it->second.asset.empty())
+              continue;
+            const auto &def = set_it->second;
+            const session::ScreenRectV2 &full = draw.full_rect;
+            if (full.empty())
+              continue;
+            std::vector<session::SetCell> set_cells;
+            set_cells.reserve(cand.claimed_indices.size());
+            uint8_t anchor_palette = 0;
+            bool anchor_priority = false;
+            for (std::size_t k = 0; k < cand.claimed_indices.size(); ++k) {
+              const session::ObservedCellV2 &c =
+                  rec.obs.cells[cand.claimed_indices[k]];
+              if (k == 0) {
+                anchor_palette = c.palette;
+                anchor_priority = c.priority;
+              }
+              set_cells.push_back(session::SetCell{
+                  static_cast<uint16_t>((c.screen_x - full.x) / 8),
+                  static_cast<uint16_t>((c.screen_y - full.y) / 8),
+                  static_cast<uint8_t>(c.priority ? 1 : 0)});
+            }
+            const int w_cells = full.width / 8;
+            const int h_cells = full.height / 8;
+            const std::vector<session::SetQuad> quads =
+                session::split_set_by_priority(
+                    static_cast<uint16_t>(w_cells),
+                    static_cast<uint16_t>(h_cells), set_cells,
+                    static_cast<uint8_t>(anchor_priority ? 1 : 0));
+            const bool has_reference =
+                def.ref_rgb[0] || def.ref_rgb[1] || def.ref_rgb[2];
+            for (const session::SetQuad &q : quads) {
+              const session::ScreenRectV2 quad{
+                  full.x + q.x * 8, full.y + q.y * 8, q.w * 8, q.h * 8};
+              for (const session::ScreenRectV2 &vis : draw.visible_rects) {
+                const int x0 = (std::max)(quad.x, vis.x);
+                const int y0 = (std::max)(quad.y, vis.y);
+                const int x1 =
+                    (std::min)(quad.x + quad.width, vis.x + vis.width);
+                const int y1 =
+                    (std::min)(quad.y + quad.height, vis.y + vis.height);
+                if (x1 <= x0 || y1 <= y0)
+                  continue;
+                AytherSpriteSub part{};
+                std::snprintf(part.asset_path, sizeof(part.asset_path), "%s",
+                              def.asset.c_str());
+                part.screen_x = static_cast<int16_t>(x0 + def.off_x);
+                part.screen_y = static_cast<int16_t>(y0 + def.off_y);
+                part.w_px = static_cast<uint16_t>(x1 - x0);
+                part.h_px = static_cast<uint16_t>(y1 - y0);
+                part.w_tiles = static_cast<uint8_t>((x1 - x0 + 7) / 8);
+                part.h_tiles = static_cast<uint8_t>((y1 - y0 + 7) / 8);
+                part.u0 = float(x0 - full.x) / float(full.width);
+                part.v0 = float(y0 - full.y) / float(full.height);
+                part.uw = float(x1 - x0) / float(full.width);
+                part.vh = float(y1 - y0) / float(full.height);
+                part.mirror = cand.mirrored ? 1U : 0U;
+                part.palette = has_reference ? anchor_palette : 0xFF;
+                part.synth_pal = 0xFF;
+                if (has_reference)
+                  std::memcpy(part.ref_rgb, def.ref_rgb, 3);
+                setq[q.priority].push_back(part);
+                setq_plane[q.priority].push_back(cand.plane);
+              }
+            }
+          }
+
+          // R-7: claim exactly the suppressed members. The identity channel
+          // (0x105, by plane/pattern/palette) is used only for a pattern
+          // whose every occurrence on screen is claimed, so content that
+          // belongs to no element keeps its original.
+          std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> by_key;
+          for (std::size_t ci = 0; ci < rec.obs.cells.size(); ++ci) {
+            const session::ObservedCellV2 &c = rec.obs.cells[ci];
+            if (!c.visible && !rec.plan.suppressed_cells[ci])
+              continue;
+            const uint32_t key = (uint32_t(c.plane) << 16) |
+                                 (uint32_t(c.pattern) << 2) | (c.palette & 3u);
+            auto &[seen, claimed] = by_key[key];
+            ++seen;
+            if (rec.plan.suppressed_cells[ci]) {
+              ++claimed;
+              const auto hit =
+                  pick_at.find(pos_key(c.plane, c.screen_x, c.screen_y));
+              if (hit != pick_at.end() && hit->second < consumed.size())
+                consumed[hit->second] = 1;
+            }
+          }
+          bool added = false;
+          for (const auto &[key, counts] : by_key) {
+            if (counts.second == 0 || counts.second != counts.first)
+              continue;
+            if (!added && !im.plane_tile_suppress_any)
+              std::memset(im.plane_tile_suppress_want, 0,
+                          sizeof(im.plane_tile_suppress_want));
+            const uint32_t plane = key >> 16;
+            const uint32_t k = key & 0xFFFFu;
+            if (plane > 2)
+              continue;
+            im.plane_tile_suppress_want[plane * 1024u + (k >> 3)] |=
+                (1u << (k & 7u));
+            added = true;
+          }
+          if (added)
+            im.plane_tile_suppress_any = true;
         }
 
         // ── Emisión por lane: 1×1 (celdas con asset NO consumidas) +
@@ -4119,6 +4283,13 @@ const FrameView &AytherSession::produce_frame() {
         ayther_tile_sub_resolve(im.tile_sub.get(), im.tile_occs, n_tile_occs,
                                 im.tile_subs, kMaxTileSubs);
 
+  if (im.recognition_timer_enabled) {
+    im.recognition_timer_samples_ms.push_back(
+        std::chrono::duration<double, std::milli>(clk::now() -
+                                                  t_recognition_start)
+            .count());
+  }
+
   // E1 CROMÁTICO (fundido + cambio de color): promedio RGB por línea de
   // paleta desde la CRAM viva (canales de 3 bits, colores 1-15) + el
   // factor ESCALAR clásico (luma Rec.601 / peak-hold), que queda como
@@ -4295,7 +4466,13 @@ const FrameView &AytherSession::produce_frame() {
     // occurrences (`sprite_claimed`), así que resolver y descartar dejaría
     // esos sprites fuera también del per-sprite — apagar metasprites se
     // llevaría puestos los sprites sueltos que quedan debajo.
-    if (im.pose_sub && im.sub_on(Subsystem::Metasprites)) {
+    // Spec 014, IR-5.05d: a pack with the identity contract 2 resolves its
+    // Poses with the v2 matcher (Impl::resolve_poses_v2); v1 is unchanged.
+    if (im.identity_contract >= 2) {
+      if (im.poses_v2 && im.sub_on(Subsystem::Metasprites) &&
+          ayther_pose_catalog_v2_len(im.poses_v2.get()) > 0)
+        n_pose = im.resolve_poses_v2(n_sprite_occs);
+    } else if (im.pose_sub && im.sub_on(Subsystem::Metasprites)) {
       // Límite de la tolerancia off-screen = área visible del MODO vivo
       // (256/320 × 224/240): las occurrences desaparecen en el borde
       // visible, no en la holgura 336/240 del hasher.
@@ -11305,6 +11482,177 @@ size_t AytherSession::work_ram_size() const noexcept {
 
 void AytherSession::dump_tile_catalog(const char *path) const {
   ayther_tile_hasher_dump_toml(impl_->tile_hasher.get(), path);
+}
+
+void AytherSession::set_recognition_timer_enabled(bool enabled) noexcept {
+  impl_->recognition_timer_enabled = enabled;
+}
+
+bool AytherSession::recognition_timer_enabled() const noexcept {
+  return impl_->recognition_timer_enabled;
+}
+
+void AytherSession::clear_recognition_timer_samples() noexcept {
+  impl_->recognition_timer_samples_ms.clear();
+}
+
+std::vector<double> AytherSession::recognition_timer_samples_ms() const {
+  return impl_->recognition_timer_samples_ms;
+}
+
+uint32_t AytherSession::recognition_identity_contract() const noexcept {
+  return impl_->identity_contract;
+}
+
+uint64_t AytherSession::recognition_v2_frame_count() const noexcept {
+  return impl_->recognition_v2_frames;
+}
+
+void AytherSession::capture_recorded_observation(
+    uint32_t frame_index, session::RecordedFrameObservation &out) {
+  Impl &im = *impl_;
+  out = {};
+  out.frame_index = frame_index;
+  out.video_mode = (im.view.fb_width <= 256 && im.view.fb_width > 0) ? 0 : 1;
+
+  if (const uint8_t *p = im.vram_ptr(); p && im.vram_size() > 0) {
+    out.vram.assign(p, p + im.vram_size());
+  }
+  if (const uint8_t *p = im.cram_ptr(); p && im.cram_size() > 0) {
+    out.cram.assign(p, p + im.cram_size());
+  }
+  if (const uint8_t *p = im.vsram_ptr();
+      p && im.observer.vsram_size(im.source()) > 0) {
+    out.vsram.assign(p, p + im.observer.vsram_size(im.source()));
+  }
+  if (const uint8_t *p = im.regs_ptr(); p && im.regs_size() > 0) {
+    out.vdp_regs.assign(p, p + im.regs_size());
+  }
+  const auto parsed = im.observer.parsed_sprites(im.source());
+  if (parsed.data && parsed.count > 0) {
+    const std::size_t bytes = static_cast<std::size_t>(parsed.count) * 10u;
+    out.parsed_sprites.assign(parsed.data, parsed.data + bytes);
+  }
+  if (im.native) {
+    std::array<uint8_t, 80> outcome{};
+    uint64_t gen = 0;
+    if (im.source().read_region(
+            0x2000, 0, outcome.data(), static_cast<uint32_t>(outcome.size()),
+            AYTHER_GENERATION_ANY, &gen) == AYTHER_STATUS_OK) {
+      out.has_sprite_outcome = true;
+      out.sprite_outcome.assign(outcome.begin(), outcome.end());
+    }
+  }
+
+  for (uint32_t i = 0; i < im.view.sprite_sub_count; ++i) {
+    const AytherSpriteSub &sub = im.view.sprite_subs[i];
+    session::RecordedRecognizedElement el;
+    el.element_id = static_cast<uint64_t>(i);
+    el.kind = 1;
+    el.screen_x = sub.screen_x;
+    el.screen_y = sub.screen_y;
+    out.recognition.elements.push_back(std::move(el));
+  }
+}
+
+std::string AytherSession::diagnose_plane_set_v1(uint64_t set_id) const {
+  const Impl &im = *impl_;
+  const auto set_it = im.plane_sets.find(set_id);
+  if (set_it == im.plane_sets.end()) {
+    return {};
+  }
+  const auto &def = set_it->second;
+  if (def.members.empty() || im.view.plane_cell_count == 0) {
+    return {};
+  }
+
+  const int sw =
+      im.view.fb_width > 0 ? static_cast<int>(im.view.fb_width) : 320;
+  const int sh =
+      im.view.fb_height > 0 ? static_cast<int>(im.view.fb_height) : 224;
+  const std::span<const PlaneCellHit> cells(im.view.plane_cells,
+                                            im.view.plane_cell_count);
+  const session::PlaneSetMatcher matcher{cells, sw, sh};
+  const std::vector<uint8_t> consumed(cells.size(), 0);
+
+  // Build hash index to anchor on the least-frequent non-zero-count member.
+  std::unordered_map<uint64_t, std::vector<uint32_t>> by_hash;
+  by_hash.reserve(cells.size());
+  for (uint32_t i = 0; i < cells.size(); ++i) {
+    by_hash[cells[i].hash].push_back(i);
+  }
+
+  std::size_t best_anchor_member = 0;
+  std::size_t best_freq = SIZE_MAX;
+  for (std::size_t m = 0; m < def.members.size(); ++m) {
+    const auto it = by_hash.find(def.members[m].hash);
+    const std::size_t freq = it == by_hash.end() ? 0 : it->second.size();
+    if (freq > 0 && freq < best_freq) {
+      best_freq = freq;
+      best_anchor_member = m;
+    }
+  }
+  if (best_freq == SIZE_MAX) {
+    return {};
+  }
+
+  session::PlaneSetMatchDiag best_diag;
+  bool has_best = false;
+  for (const uint32_t cell_idx :
+       by_hash.at(def.members[best_anchor_member].hash)) {
+    auto diag =
+        matcher.diagnose(def.members, best_anchor_member, cell_idx, consumed);
+    if (!has_best || diag.matched_count > best_diag.matched_count) {
+      best_diag = std::move(diag);
+      has_best = true;
+    }
+  }
+  if (!has_best || best_diag.matched_count == 0) {
+    return {};
+  }
+
+  std::ostringstream os;
+  os << "matched=" << best_diag.matched_count << "/" << best_diag.visible_count
+     << " (total_members=" << def.members.size() << ")";
+  if (best_diag.occurrence) {
+    os << " COMPLETE at (" << best_diag.occurrence->origin_x << ","
+       << best_diag.occurrence->origin_y << ")";
+  } else {
+    std::size_t fail_diff = 0;
+    std::size_t fail_occ = 0;
+    std::size_t not_vis = 0;
+    for (const auto &m : best_diag.members) {
+      if (m.status == session::PlaneSetMemberStatus::DifferentContent)
+        ++fail_diff;
+      else if (m.status == session::PlaneSetMemberStatus::Occupied)
+        ++fail_occ;
+      else if (m.status == session::PlaneSetMemberStatus::NotVisible)
+        ++not_vis;
+    }
+    os << " FAILED (diff=" << fail_diff << ", occupied=" << fail_occ
+       << ", not_visible=" << not_vis << ")";
+    int listed = 0;
+    for (const auto &m : best_diag.members) {
+      if (m.status != session::PlaneSetMemberStatus::Matched &&
+          m.status != session::PlaneSetMemberStatus::NotVisible) {
+        if (listed < 12) {
+          os << "\n  - member[" << m.member_index << "] (" << m.cx << ","
+             << m.cy << ") screen=(" << m.screen_x << "," << m.screen_y << ")"
+             << " status="
+             << (m.status == session::PlaneSetMemberStatus::Occupied
+                     ? "Occupied"
+                     : "DifferentContent")
+             << " expected=0x" << std::hex << m.expected_hash << " actual=0x"
+             << m.actual_hash << std::dec;
+        }
+        ++listed;
+      }
+    }
+    if (listed > 12) {
+      os << "\n  ... (" << (listed - 12) << " more failing members)";
+    }
+  }
+  return os.str();
 }
 
 } // namespace ayther

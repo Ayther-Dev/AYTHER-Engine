@@ -68,7 +68,7 @@ add_test(
     NAME ayther.package.engine_public_contract
     COMMAND "${CMAKE_COMMAND}"
         "-DAYTHER_ENGINE_PUBLIC_DIR=${PROJECT_SOURCE_DIR}/include/ayther/engine"
-        "-DAYTHER_ENGINE_PUBLIC_HEADERS=audio_fact_queue.hpp;audio_hd_state.hpp;audio_initial_snapshot.hpp;audio_observation_close.hpp;audio_observation_overflow.hpp;audio_observation_v2.hpp;audio_observation_worker.hpp;audio_observer.hpp;audio_pcm_queue.hpp;audio_production_limit.hpp;audio_recognition.hpp;capabilities.hpp;core_probe.hpp;engine.hpp;input.hpp;music_sequence.hpp;native_emulation.hpp;pack.hpp;render_observer.hpp;visual_state.hpp;vulkan_interop.hpp"
+        "-DAYTHER_ENGINE_PUBLIC_HEADERS=audio_fact_queue.hpp;audio_hd_state.hpp;audio_initial_snapshot.hpp;audio_observation_close.hpp;audio_observation_overflow.hpp;audio_observation_v2.hpp;audio_observation_worker.hpp;audio_observer.hpp;audio_pcm_queue.hpp;audio_production_limit.hpp;audio_recognition.hpp;capabilities.hpp;core_probe.hpp;engine.hpp;input.hpp;music_sequence.hpp;native_emulation.hpp;pack.hpp;recognition_diag.hpp;render_observer.hpp;visual_state.hpp;vulkan_interop.hpp"
         -P "${PROJECT_SOURCE_DIR}/tools/check_engine_public_contract.cmake")
 set_tests_properties(ayther.package.engine_public_contract PROPERTIES
     TIMEOUT 30
@@ -1067,6 +1067,17 @@ if(AYTHER_ENABLE_TESSERA)
     set_tests_properties(ayther.integration.tessera_native_subsystems PROPERTIES
         TIMEOUT 300
         LABELS "engine;native;integration;panorama;lua;audio")
+    # Spec 014, IR-5.05: the v2 recognition pipeline behind the pack identity
+    # contract, and the v1 pack keeping its recorded recognition (T-16).
+    ayther_add_native_test(
+        "${PROJECT_SOURCE_DIR}/tests/integration/recognition_session_v2_test.cpp" integration)
+    target_include_directories(ayther_recognition_session_v2_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tools/common"
+        "${PROJECT_SOURCE_DIR}/tests/support")
+    tessera_copy_runtime_dependencies(ayther_recognition_session_v2_test)
+    set_tests_properties(ayther.integration.recognition_session_v2_test PROPERTIES
+        TIMEOUT 300
+        LABELS "engine;native;integration;recognition")
     # TP-302.1-302.3: rewind, takes with keyframes and the emulator PCM on the
     # same scene, Tessera always and gpgx (with the rewind memory ratio) when
     # its core is there.
@@ -1080,4 +1091,22 @@ if(AYTHER_ENABLE_TESSERA)
     set_tests_properties(ayther.integration.tessera_native_state PROPERTIES
         TIMEOUT 600
         LABELS "engine;native;integration;rewind;replay;audio")
+    ayther_add_native_test(
+        "${PROJECT_SOURCE_DIR}/tests/integration/recognition_timer_test.cpp" integration)
+    target_include_directories(ayther_recognition_timer_test SYSTEM PRIVATE
+        "${AYTHER_TESSERA_TEST_SOURCE_DIR}/third_party/cache/doctest-2.5.3/include")
+    target_compile_options(ayther_recognition_timer_test PRIVATE /EHsc)
+    target_compile_definitions(ayther_recognition_timer_test PRIVATE
+        AYTHER_FX02_PROGRAM="${AYTHER_TESSERA_TEST_FIXTURE_DIR}/fx02/program.md")
+    tessera_copy_runtime_dependencies(ayther_recognition_timer_test)
+    set_tests_properties(ayther.integration.recognition_timer_test PROPERTIES
+        LABELS "engine;native;integration;recognition")
+endif()
+
+if(AYTHER_BUILD_ENGINE)
+    ayther_add_native_test(
+        "${PROJECT_SOURCE_DIR}/tests/integration/recognition_corpus_gate_test.cpp" integration)
+    set_tests_properties(ayther.integration.recognition_corpus_gate_test PROPERTIES
+        SKIP_RETURN_CODE 77
+        LABELS "engine;native;integration;recognition-corpus")
 endif()

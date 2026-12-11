@@ -976,6 +976,71 @@ uint64_t ayther_palette_signature(const uint16_t *words, uint32_t n,
 /// sprite detector assigns (AytherRecording::kSpriteHashAlgo); spec 007 uses
 /// it to verify a stored element record. 0 for NULL, 0 or a non-multiple of 32.
 uint64_t ayther_sprite_pattern_hash(const uint8_t *bytes, uint32_t n);
+/// Identity v2 sprite hash over `n = w * h * 32` pattern bytes. Includes
+/// `(w, h)` and is invariant to horizontal/vertical flips. 0 on invalid input.
+uint64_t ayther_sprite_pattern_hash_v2(const uint8_t *bytes, uint32_t n,
+                                       uint8_t w, uint8_t h);
+/// Identity v2 palette-independent plane cell content hash over 32 bytes.
+uint64_t ayther_plane_cell_content_hash_v2(const uint8_t *tile_bytes_32);
+
+// -- Pose matcher v2 (spec 014, IR-5.05d) ------------------------------------
+struct AytherPoseCatalogV2; // opaque
+/// One member of a v2 Pose: flip-invariant v2 hash with dimensions, offset
+/// from the Pose origin in pixels, captured flips and transparency (R-3).
+struct AytherPoseMemberV2 {
+  uint64_t hash;
+  int16_t dx, dy;
+  uint8_t w_tiles, h_tiles;
+  uint8_t h_flip, v_flip;
+  uint8_t transparent;
+};
+/// One observed sprite of the frame (session/frame_observation.h).
+struct AytherSpriteAppearanceV2 {
+  uint64_t hash;
+  int16_t screen_x, screen_y;
+  int16_t drawn_y0, drawn_y1; ///< drawn lines [y0, y1) (DT-2)
+  uint8_t slot, w_tiles, h_tiles, h_flip, v_flip, palette;
+  uint8_t transparent, drawn, partial_line_drop, excused_by_outcome;
+};
+/// One resolved Pose instance; its claimed appearances are
+/// `claimed[claimed_first .. claimed_first + claimed_count)`.
+struct AytherPoseMatchV2 {
+  uint64_t element_id;
+  int16_t origin_x, origin_y;
+  uint16_t width_px, height_px;
+  uint32_t matched_count, visible_count;
+  uint32_t claimed_first, claimed_count;
+  uint8_t rank, complete, orientation, quorum_enabled, quorum_percent;
+};
+AytherPoseCatalogV2 *ayther_pose_catalog_v2_new(void);
+void ayther_pose_catalog_v2_free(AytherPoseCatalogV2 *catalog);
+bool ayther_pose_catalog_v2_add(AytherPoseCatalogV2 *catalog, uint64_t id,
+                                uint16_t width_px, uint16_t height_px,
+                                uint8_t rank, uint8_t quorum_enabled,
+                                uint8_t quorum_percent,
+                                const AytherPoseMemberV2 *members, uint32_t n);
+uint32_t ayther_pose_catalog_v2_len(const AytherPoseCatalogV2 *catalog);
+/// Disjoint Pose instances of one frame (RF-6, R-12). Returns the instances
+/// written to `out_matches`; claims go flattened to `out_claimed`.
+uint32_t ayther_pose_resolve_v2(
+    const AytherPoseCatalogV2 *catalog, const AytherSpriteAppearanceV2 *apps,
+    uint32_t n_apps, int16_t active_width, int16_t active_height,
+    uint8_t sprite_outcome_available, AytherPoseMatchV2 *out_matches,
+    uint32_t match_cap, uint32_t *out_claimed, uint32_t claimed_cap);
+/// Returns true if all 32 pattern bytes (64 nibbles) are zero.
+bool ayther_is_pattern_transparent(const uint8_t *tile_bytes_32);
+/// Returns true if all `n` sprite pattern bytes are zero.
+bool ayther_is_sprite_transparent(const uint8_t *bytes, uint32_t n);
+/// Counts non-zero 4-bit pixels across `n` pattern bytes.
+uint32_t ayther_count_opaque_pixels(const uint8_t *bytes, uint32_t n);
+/// Returns true if `bytes` has 1..=4 non-zero 4-bit pixels.
+bool ayther_is_nearly_transparent(const uint8_t *bytes, uint32_t n);
+/// Computes the quorum minimum required matching members (RF-4.6, RF-4.7, R-5).
+uint32_t ayther_quorum_required(uint32_t visible_significant,
+                                uint32_t threshold_pct);
+/// Returns true when `matched` satisfies the quorum requirement.
+bool ayther_quorum_met(uint32_t matched, uint32_t visible_significant,
+                       uint32_t threshold_pct);
 /// Clears every live pose override (it does not touch the pack catalogue).
 void ayther_pose_sub_clear_overrides(PoseSetSubstitutor *p);
 /// VISIBLE display area according to the live video mode (the frame's fb;

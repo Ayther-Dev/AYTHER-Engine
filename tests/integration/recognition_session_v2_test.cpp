@@ -1,0 +1,371 @@
+// Spec 014, IR-5.05: the v2 recognition pipeline in the session, behind the
+// pack identity contract (RF-16.4, RF-16.5, DT-9).
+//
+// The scene is the canonical synthetic ROM (tools/common/synth_rom.h) on the
+// native Tessera provider: one red Plane A cell at (32, 32) and one green
+// 1x1 sprite at (100, 64). Two packs describe the same two elements:
+//   - v1: no [identity] contract, `tiles` and pose_substitutions.toml;
+//   - v2: [identity] contract = 2, whose `tiles` and Pose `members` are v2.
+//
+// IR-5.05e (T-16 in the session): the v1 pack must give exactly the
+// recognition pinned before the v2 branch existed in produce_frame.
+#include <ayther/ayther_core_ffi.h>
+#include <ayther/ayther_session.h>
+
+#include "../../tools/common/synth_rom.h"
+#include "../../tools/parity_bench/native_config.h"
+#include "pose_pack_fixture.h"
+
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+int failures = 0;
+void check(bool condition, const std::string &message) {
+  if (!condition)
+    ++failures;
+  std::printf("[%s] %s\n", condition ? "PASS" : "FAIL", message.c_str());
+}
+
+using Session = ayther::AytherSession;
+
+constexpr int kFrames = 40;
+constexpr std::uint64_t kDrawingId = 0x0000000000D0A001ULL;
+
+std::vector<std::uint8_t> build_rom() {
+  const auto path =
+      std::filesystem::temp_directory_path() / "ayther_recognition_v2.md";
+  ayther::synth::Rom rom("AYTHER RECOGNITION V2");
+  ayther::synth::program_canonical(rom, true);
+  if (!rom.save(path))
+    return {};
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+/// The CRC-32 the pack declares as its `game_id` (rom.game_id_mismatch).
+std::uint32_t crc32(const std::vector<std::uint8_t> &bytes) {
+  std::uint32_t c = 0xFFFFFFFFU;
+  for (const std::uint8_t b : bytes) {
+    c ^= b;
+    for (int k = 0; k < 8; ++k)
+      c = (c >> 1) ^ (0xEDB88320U & (0U - (c & 1U)));
+  }
+  return ~c;
+}
+
+std::unique_ptr<Session> open(const std::vector<std::uint8_t> &rom,
+                              const std::string &pack = {},
+                              const std::string &registry = {}) {
+  auto native = ayther::parity::megadrive_native_config(
+      rom, std::vector<std::uint8_t>(65536));
+  if (!native) {
+    check(false, "the Tessera package has a megadrive backend");
+    return nullptr;
+  }
+  Session::Config config;
+  config.provider = ayther::EmulationProvider::tessera_native;
+  config.native_config = std::move(*native);
+  config.enable_audio = false;
+  config.derive_core_pack = false;
+  config.pack_path = pack;
+  config.trust_registry = registry;
+  auto created = Session::create(config);
+  if (!created) {
+    check(false, "the session opens (" + created.error.message + ")");
+    return nullptr;
+  }
+  return std::move(*created);
+}
+
+/// What the pack-less session observes: the v1 identities of the red cell
+/// and of the green sprite.
+struct SceneIds {
+  std::uint64_t cell_hash = 0;
+  std::uint64_t sprite_hash = 0;
+  int sprite_x = 0;
+  int sprite_y = 0;
+};
+
+SceneIds observe(const std::vector<std::uint8_t> &rom) {
+  SceneIds ids;
+  auto s = open(rom);
+  if (!s)
+    return ids;
+  const ayther::FrameView *fv = nullptr;
+  for (int f = 0; f < 10; ++f)
+    fv = &s->step();
+  for (std::uint32_t i = 0; fv && i < fv->plane_cell_count; ++i) {
+    const ayther::PlaneCellHit &c = fv->plane_cells[i];
+    if (c.plane == 0 && c.screen_x == 32 && c.screen_y == 32)
+      ids.cell_hash = c.hash;
+  }
+  for (std::uint32_t i = 0; fv && i < fv->sprite_occ_count; ++i) {
+    ids.sprite_hash = fv->sprite_occs[i].hash;
+    ids.sprite_x = fv->sprite_occs[i].screen_x;
+    ids.sprite_y = fv->sprite_occs[i].screen_y;
+  }
+  return ids;
+}
+
+class Pack {
+public:
+  Pack(const char *name, std::uint32_t rom_crc) : pack_(name), crc_(rom_crc) {}
+
+  bool bake(bool identity_v2, const std::string &plane_sets,
+            const std::string &poses, std::string &error) {
+    char game_id[32];
+    std::snprintf(game_id, sizeof(game_id), "crc32:%08" PRIx32, crc_);
+    std::string manifest =
+        "[pack]\nname = \"recognition_v2\"\nversion = \"0.0.1\"\n"
+        "game_id = \"" +
+        std::string(game_id) +
+        "\"\nayther_min = \"0.1.0\"\nauthor = \"AYTHER tests\"\nlicense = "
+        "\"MIT\"\n"
+        "\n[regions]\ndefault = \"NTSC\"\nsupported = [\"NTSC\"]\n";
+    if (identity_v2)
+      manifest += "\n[identity]\ncontract = 2\n";
+    bool ok = add("manifest.toml", manifest) &&
+              add("plane_sets.toml", plane_sets) &&
+              add("pose_substitutions.toml", poses);
+    const auto red = ayther::test::solid_png(8, 8, 0xFF0000FFU);
+    const auto green = ayther::test::solid_png(8, 8, 0xFF00FF00U);
+    ok = ok && pack_.add_bytes("graphics/red.png", red.data(), red.size());
+    ok =
+        ok && pack_.add_bytes("graphics/green.png", green.data(), green.size());
+    char buffer[256] = "";
+    ok = ok && pack_.finish(buffer, sizeof(buffer));
+    error = buffer;
+    return ok;
+  }
+  [[nodiscard]] std::string path() const { return pack_.pack_path(); }
+  [[nodiscard]] std::string registry() const { return pack_.registry_path(); }
+
+private:
+  bool add(const char *name, const std::string &text) {
+    return pack_.add_bytes(
+        name, reinterpret_cast<const std::uint8_t *>(text.data()), text.size());
+  }
+  ayther::test::TrustedPackFixture pack_;
+  std::uint32_t crc_ = 0;
+};
+
+std::string v1_plane_sets(const SceneIds &ids) {
+  return "[[set]]\nid = \"" + ayther::test::hash_hex(kDrawingId) +
+         "\"\nname = \"Red\"\ntype = \"drawing\"\nplane = 0\n"
+         "w_cells = 1\nh_cells = 1\nasset = \"graphics/red.png\"\n"
+         "tiles = \"" +
+         ayther::test::hash_hex(ids.cell_hash) + ":0,0\"\n";
+}
+
+std::string v1_poses(const SceneIds &ids) {
+  return "[[pose]]\nhashes = [\"" + ayther::test::hash_hex(ids.sprite_hash) +
+         "\"]\nasset = \"graphics/green.png\"\nrel = \"0,0\"\ndims = \"8,8\"\n";
+}
+
+/// The v2 content of a pattern filled with one colour index (synth_rom's
+/// vdp_fill_tile): what the Lab bakes into a contract 2 `tiles` (RF-12.1).
+std::uint64_t filled_content(std::uint8_t index) {
+  std::uint8_t tile[32];
+  const std::uint8_t n = index & 0x0F;
+  for (std::uint8_t &b : tile)
+    b = static_cast<std::uint8_t>((n << 4) | n);
+  return ayther_plane_cell_content_hash_v2(tile);
+}
+
+std::string v2_plane_sets() {
+  return "[[set]]\nid = \"" + ayther::test::hash_hex(kDrawingId) +
+         "\"\nname = \"Red\"\ntype = \"drawing\"\nplane = 0\n"
+         "w_cells = 1\nh_cells = 1\nasset = \"graphics/red.png\"\n"
+         "tiles = \"" +
+         ayther::test::hash_hex(filled_content(1)) + ":0,0:0:0\"\n";
+}
+
+/// The v2 hash of the 1x1 green sprite (tile filled with colour 2).
+std::uint64_t green_sprite_v2() {
+  std::uint8_t tile[32];
+  for (std::uint8_t &b : tile)
+    b = 0x22;
+  return ayther_sprite_pattern_hash_v2(tile, 32, 1, 1);
+}
+
+std::string v2_poses() {
+  return "[[pose]]\nid = \"0x00000000000E0001\"\nasset = "
+         "\"graphics/green.png\"\nmembers = \"" +
+         ayther::test::hash_hex(green_sprite_v2()) + ":1,1:0,0:0\"\n";
+}
+
+constexpr std::uint64_t kFnvOffset = 14695981039346656037ULL;
+void mix(std::uint64_t &h, std::uint64_t v, int bytes) {
+  for (int i = 0; i < bytes; ++i) {
+    h ^= (v >> (i * 8)) & 0xFFU;
+    h *= 1099511628211ULL;
+  }
+}
+
+void mix_subs(std::uint64_t &h, const AytherSpriteSub *subs, std::uint32_t n) {
+  mix(h, n, 4);
+  for (std::uint32_t i = 0; i < n; ++i) {
+    const AytherSpriteSub &s = subs[i];
+    for (const char *p = s.asset_path; *p != '\0'; ++p)
+      mix(h, static_cast<unsigned char>(*p), 1);
+    mix(h, static_cast<std::uint16_t>(s.screen_x), 2);
+    mix(h, static_cast<std::uint16_t>(s.screen_y), 2);
+    mix(h, s.w_tiles, 1);
+    mix(h, s.h_tiles, 1);
+    mix(h, s.w_px, 2);
+    mix(h, s.h_px, 2);
+    mix(h, s.mirror, 1);
+  }
+}
+
+/// R-18 summary of what the session recognized and substitutes: the plane
+/// substitutions and the sprite substitutions of every frame.
+struct RunSummary {
+  std::uint64_t digest = kFnvOffset;
+  int frames_with_drawing = 0;
+  int frames_with_pose = 0;
+};
+
+RunSummary run(Session &s) {
+  RunSummary out;
+  for (int f = 0; f < kFrames; ++f) {
+    const ayther::FrameView &fv = s.step();
+    mix_subs(out.digest, fv.plane_tile_subs, fv.plane_tile_sub_count);
+    mix_subs(out.digest, fv.sprite_subs, fv.sprite_sub_count);
+    for (std::uint32_t i = 0; i < fv.plane_tile_sub_count; ++i)
+      if (std::string(fv.plane_tile_subs[i].asset_path) == "graphics/red.png") {
+        ++out.frames_with_drawing;
+        break;
+      }
+    for (std::uint32_t i = 0; i < fv.sprite_sub_count; ++i)
+      if (std::string(fv.sprite_subs[i].asset_path) == "graphics/green.png") {
+        ++out.frames_with_pose;
+        break;
+      }
+  }
+  return out;
+}
+
+/// Pinned on 2026-12-10 with the v1 pipeline BEFORE the v2 branch was added
+/// to produce_frame (IR-5.05e, R-18): the v1 pack must keep giving it.
+constexpr std::uint64_t kExpectedV1Digest = 0x8b0b380112ac11e9ULL;
+
+void test_v1_pack_keeps_recorded_recognition(
+    const std::vector<std::uint8_t> &rom, const SceneIds &ids) {
+  Pack pack("recognition_v1", crc32(rom));
+  std::string error;
+  check(pack.bake(false, v1_plane_sets(ids), v1_poses(ids), error),
+        "the v1 pack bakes " + error);
+  auto s = open(rom, pack.path(), pack.registry());
+  if (!s)
+    return;
+  check(s->recognition_identity_contract() == 1,
+        "IR-5.05a: a pack without [identity] contract is contract 1");
+  const RunSummary r = run(*s);
+  std::printf("      v1 digest = 0x%016" PRIx64 " drawing=%d pose=%d\n",
+              r.digest, r.frames_with_drawing, r.frames_with_pose);
+  check(r.frames_with_drawing > 0 && r.frames_with_pose > 0,
+        "IR-5.05e: the v1 pack recognizes the Drawing and the Pose");
+  check(r.digest == kExpectedV1Digest,
+        "IR-5.05e / T-16: the v1 recognition equals the recorded one");
+  check(s->recognition_v2_frame_count() == 0,
+        "IR-5.05e: the v1 pack never enters the v2 pipeline");
+}
+
+/// The red cell's HD quad of one frame, or nullptr.
+const AytherSpriteSub *red_quad(const ayther::FrameView &fv) {
+  for (std::uint32_t i = 0; i < fv.plane_tile_sub_count; ++i)
+    if (std::string(fv.plane_tile_subs[i].asset_path) == "graphics/red.png")
+      return &fv.plane_tile_subs[i];
+  return nullptr;
+}
+
+void test_v2_pack_uses_v2_drawings(const std::vector<std::uint8_t> &rom) {
+  Pack pack("recognition_v2_drawing", crc32(rom));
+  std::string error;
+  check(pack.bake(true, v2_plane_sets(), "", error),
+        "the v2 Drawing pack bakes " + error);
+  auto s = open(rom, pack.path(), pack.registry());
+  if (!s)
+    return;
+  check(s->recognition_identity_contract() == 2,
+        "IR-5.05a: the session reads [identity] contract = 2");
+  int frames_with_quad = 0;
+  bool quad_ok = true;
+  for (int f = 0; f < kFrames; ++f) {
+    const ayther::FrameView &fv = s->step();
+    if (const AytherSpriteSub *q = red_quad(fv)) {
+      ++frames_with_quad;
+      quad_ok = quad_ok && q->screen_x == 32 && q->screen_y == 32 &&
+                q->w_px == 8 && q->h_px == 8;
+    }
+  }
+  std::printf("      v2 frames=%llu quads=%d\n",
+              static_cast<unsigned long long>(s->recognition_v2_frame_count()),
+              frames_with_quad);
+  check(s->recognition_v2_frame_count() > 0,
+        "IR-5.05c: the v2 pack is recognized by the v2 pipeline");
+  check(frames_with_quad > 0 && quad_ok,
+        "IR-5.05c: the v2 Drawing emits its HD over its complete area");
+}
+
+void test_v2_pack_uses_v2_poses(const std::vector<std::uint8_t> &rom,
+                                const SceneIds &ids) {
+  Pack pack("recognition_v2_pose", crc32(rom));
+  std::string error;
+  check(pack.bake(true, v2_plane_sets(), v2_poses(), error),
+        "the v2 Drawing + Pose pack bakes " + error);
+  auto s = open(rom, pack.path(), pack.registry());
+  if (!s)
+    return;
+  int frames_with_pose = 0;
+  bool quad_ok = true;
+  for (int f = 0; f < kFrames; ++f) {
+    const ayther::FrameView &fv = s->step();
+    for (std::uint32_t i = 0; i < fv.sprite_sub_count; ++i) {
+      const AytherSpriteSub &q = fv.sprite_subs[i];
+      if (std::string(q.asset_path) != "graphics/green.png")
+        continue;
+      ++frames_with_pose;
+      quad_ok = quad_ok && q.screen_x == ids.sprite_x &&
+                q.screen_y == ids.sprite_y && q.w_px == 8 && q.h_px == 8;
+    }
+  }
+  std::printf("      v2 pose frames=%d at (%d,%d)\n", frames_with_pose,
+              ids.sprite_x, ids.sprite_y);
+  check(
+      frames_with_pose > 0 && quad_ok,
+      "IR-5.05d: the v2 Pose is recognized by the v2 matcher and emits its HD");
+}
+
+} // namespace
+
+int main() try {
+  const std::vector<std::uint8_t> rom = build_rom();
+  check(!rom.empty(), "the synthetic ROM builds");
+  if (rom.empty())
+    return 1;
+  const SceneIds ids = observe(rom);
+  check(ids.cell_hash != 0 && ids.sprite_hash != 0,
+        "the scene shows the red cell and the green sprite");
+  if (ids.cell_hash == 0 || ids.sprite_hash == 0)
+    return 1;
+
+  test_v1_pack_keeps_recorded_recognition(rom, ids);
+  test_v2_pack_uses_v2_drawings(rom);
+  test_v2_pack_uses_v2_poses(rom, ids);
+  return failures == 0 ? 0 : 1;
+} catch (const std::exception &e) {
+  std::fprintf(stderr, "[FAIL] exception: %s\n", e.what());
+  return 1;
+}

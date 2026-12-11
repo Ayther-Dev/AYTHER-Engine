@@ -4046,6 +4046,10 @@ struct AytherSession::Impl {
     for (const uint64_t id : pack_kin_ids)
       kinematics.erase(id);
     pack_set_ids.clear();
+    drawings_v2.clear(); // spec 014: the v2 catalogs leave with their pack
+    poses_v2.reset();
+    pose_assets_v2.clear();
+    identity_contract = 1;
     pack_seq_ids.clear();
     pack_screen_ids.clear();
     pack_pano_ids.clear();
@@ -4119,6 +4123,20 @@ struct AytherSession::Impl {
     for (auto &s : element_enhance_pack)
       s.clear();
     rebuild_enhance_sets();
+    // Spec 014, IR-5.05a: the identity contract chooses the recognition
+    // pipeline (RF-16.4, RF-16.5). No pack, or a manifest without the key,
+    // keeps the frozen v1 pipeline (DT-9).
+    identity_contract = 1;
+    if (p) {
+      const int64_t n = ayther_pack_file_size(p, "manifest.toml");
+      if (n > 0) {
+        std::string manifest(static_cast<size_t>(n), '\0');
+        ayther_pack_read(p, "manifest.toml",
+                         reinterpret_cast<uint8_t *>(manifest.data()),
+                         manifest.size());
+        identity_contract = session::read_identity_contract(manifest);
+      }
+    }
     ayther_script_set_pack(script.get(), p);
     ayther_tile_sub_load_pack(tile_sub.get(), p);
     ayther_tile_sub_load_pack_named(plane_sub.get(), p,
@@ -4387,10 +4405,10 @@ struct AytherSession::Impl {
     std::vector<PackEnhance> pk_enh; //
     if (const std::string t = read_text("elements.toml"); !t.empty()) {
       parse_elements_toml(t, pk_scr, pk_pans, pk_kins, pk_seqs, pk_sets,
-                          pk_fonts, &pk_enh);
+                          pk_fonts, &pk_enh, identity_contract);
     } else {
       if (const std::string t2 = read_text("plane_sets.toml"); !t2.empty())
-        parse_plane_sets_toml(t2, pk_sets, pk_fonts);
+        parse_plane_sets_toml(t2, pk_sets, pk_fonts, identity_contract);
       if (const std::string t2 = read_text("screens.toml"); !t2.empty())
         parse_screens_toml(t2, pk_scr);
       if (const std::string t2 = read_text("panoramas.toml"); !t2.empty())
@@ -4443,6 +4461,31 @@ struct AytherSession::Impl {
         pack_set_ids.push_back(s.id);
       }
       rebuild_plane_set_order();
+      // Spec 014, IR-5.05b: with the identity contract 2 the Drawings are
+      // recognized from their v2 `tiles` members (session/recognition_v2.h);
+      // `plane_sets` keeps their asset, plane and offsets.
+      drawings_v2 = identity_contract >= 2
+                        ? session::build_drawing_catalog_v2(pk_sets)
+                        : session::DrawingCatalogV2{};
+    }
+    // Spec 014, IR-5.05d: the v2 Poses (`members` of pose_substitutions).
+    poses_v2.reset();
+    pose_assets_v2.clear();
+    if (identity_contract >= 2) {
+      const std::string t = read_text("pose_substitutions.toml");
+      const auto poses = session::parse_poses_v2_toml(t);
+      if (!poses.empty()) {
+        poses_v2.reset(ayther_pose_catalog_v2_new());
+        for (const session::PackPoseV2 &pose : poses) {
+          if (ayther_pose_catalog_v2_add(
+                  poses_v2.get(), pose.id,
+                  static_cast<uint16_t>(pose.width_px),
+                  static_cast<uint16_t>(pose.height_px), pose.rank, 0, 100,
+                  pose.members.data(),
+                  static_cast<uint32_t>(pose.members.size())))
+            pose_assets_v2[pose.id] = pose.asset;
+        }
+      }
     }
     // CUADROS (CU001): pantallas estáticas completas.
     {
@@ -4590,4 +4633,169 @@ struct AytherSession::Impl {
     }
     ayther_sf2_trim_cache();
   }
+
+  // Spec 014: identity contract of the loaded pack (IR-5.05a). 1 = the frozen
+  // v1 recognition (DT-9); 2 = the v2 pipeline of session/recognition_v2.h.
+  uint32_t identity_contract = 1;
+  /// The pack's v2 Drawing catalog (IR-5.05b); empty unless contract >= 2.
+  session::DrawingCatalogV2 drawings_v2;
+  /// Frames recognized by the v2 pipeline (IR-5.05c).
+  uint64_t recognition_v2_frames = 0;
+  /// The pack's v2 Pose catalog and the asset of each Pose (IR-5.05d).
+  PoseCatalogV2Ptr poses_v2;
+  std::unordered_map<uint64_t, std::string> pose_assets_v2;
+
+  /// Spec 014, IR-5.05d: the v2 Poses of this frame. Observation of the
+  /// parsed sprites (drawn lines and SPRITE_OUTCOME), the Rust matcher, the
+  /// common resolution (R-6, RF-5) and the composition plan: one HD
+  /// sub-quad per visible rectangle, with the lines the VDP does not draw
+  /// cut out (RF-8.3), and the claimed sprites marked (R-7). Writes the
+  /// subs at sprite_subs[0, n) and returns n.
+  uint32_t resolve_poses_v2(uint32_t n_occs) {
+    const std::span<const uint8_t> regs(regs_ptr(),
+                                        regs_ptr() ? regs_size() : 0U);
+    const std::span<const uint8_t> vram(vram_ptr(),
+                                        vram_ptr() ? vram_size() : 0U);
+    const auto parsed_view = observer.cached_or_legacy_parsed_sprites(source());
+    const std::span<const uint8_t> parsed(
+        parsed_view.data,
+        parsed_view.data ? static_cast<size_t>(parsed_view.count) *
+                               session::kParsedSpriteRecordSize
+                         : 0U);
+    const auto outcome = observer.sprite_outcome(source());
+    session::FrameObservation obs;
+    obs.mode = session::compute_video_mode(regs);
+    obs.sprite_outcome_available = outcome.available;
+    obs.sprites = session::build_observed_sprites_v2(
+        parsed, vram, obs.mode, outcome.available,
+        std::span<const uint8_t>(outcome.data,
+                                 outcome.available ? outcome.count : 0U));
+    if (drawings_v2.size() == 0)
+      ++recognition_v2_frames;
+    if (obs.sprites.empty())
+      return 0;
+
+    std::vector<AytherSpriteAppearanceV2> apps(obs.sprites.size());
+    for (size_t i = 0; i < obs.sprites.size(); ++i) {
+      const session::ObservedSpriteV2 &sp = obs.sprites[i];
+      AytherSpriteAppearanceV2 &a = apps[i];
+      a.hash = sp.content_hash;
+      a.screen_x = static_cast<int16_t>(sp.screen_x);
+      a.screen_y = static_cast<int16_t>(sp.screen_y);
+      a.drawn_y0 = sp.drawn_y0;
+      a.drawn_y1 = sp.drawn_y1;
+      a.slot = sp.slot;
+      a.w_tiles = sp.width_tiles;
+      a.h_tiles = sp.height_tiles;
+      a.h_flip = sp.h_flip ? 1 : 0;
+      a.v_flip = sp.v_flip ? 1 : 0;
+      a.palette = sp.palette;
+      a.transparent = sp.transparent ? 1 : 0;
+      a.drawn = sp.drawn ? 1 : 0;
+      a.partial_line_drop = sp.partial_line_drop ? 1 : 0;
+      a.excused_by_outcome = sp.excused ? 1 : 0;
+    }
+    std::vector<AytherPoseMatchV2> matches(apps.size());
+    std::vector<uint32_t> claims(apps.size());
+    const uint32_t n_matches = ayther_pose_resolve_v2(
+        poses_v2.get(), apps.data(), static_cast<uint32_t>(apps.size()),
+        static_cast<int16_t>(obs.mode.active_width),
+        static_cast<int16_t>(obs.mode.active_height),
+        outcome.available ? 1 : 0, matches.data(),
+        static_cast<uint32_t>(matches.size()), claims.data(),
+        static_cast<uint32_t>(claims.size()));
+
+    std::vector<session::RecognitionCandidateV2> candidates;
+    candidates.reserve(n_matches);
+    for (uint32_t m = 0; m < n_matches; ++m) {
+      const AytherPoseMatchV2 &r = matches[m];
+      session::RecognitionCandidateV2 c{};
+      c.kind_type = session::ElementKindV2::Pose;
+      c.rank = r.rank;
+      c.complete = r.complete != 0;
+      c.matched_count = r.matched_count;
+      c.visible_count = r.visible_count;
+      c.area = uint32_t(r.width_px) * r.height_px;
+      c.element_id = r.element_id;
+      c.quorum_enabled = r.quorum_enabled != 0;
+      c.quorum_percent = r.quorum_percent;
+      c.origin_x = r.origin_x;
+      c.origin_y = r.origin_y;
+      c.width_px = r.width_px;
+      c.height_px = r.height_px;
+      c.pose_orientation = r.orientation;
+      for (uint32_t k = 0; k < r.claimed_count; ++k) {
+        const uint32_t si = claims[r.claimed_first + k];
+        const session::ObservedSpriteV2 &sp = obs.sprites[si];
+        c.claimed_indices.push_back(si);
+        session::PoseMemberClipV2 clip{};
+        clip.rect = session::ScreenRectV2{sp.screen_x, sp.screen_y,
+                                          sp.width_tiles * 8,
+                                          sp.height_tiles * 8};
+        clip.drawn_y0 = sp.drawn ? sp.drawn_y0 : 0;
+        clip.drawn_y1 = sp.drawn ? sp.drawn_y1 : 0;
+        c.pose_clips.push_back(clip);
+      }
+      candidates.push_back(std::move(c));
+    }
+    static const session::DrawingCatalogV2 kNoDrawings;
+    const session::FrameCellIndexV2 no_cells;
+    const session::ResolutionResultV2 resolved = session::resolve_candidates_v2(
+        std::move(candidates), kNoDrawings, no_cells, 0, obs.sprites.size());
+    const session::CompositionPlanV2 plan =
+        session::build_composition_plan_v2(obs, resolved);
+
+    uint32_t n = 0;
+    for (size_t d = 0; d < plan.hd_draws.size(); ++d) {
+      const session::HdDrawCmdV2 &draw = plan.hd_draws[d];
+      const session::RecognitionCandidateV2 &cand = resolved.accepted[d];
+      const auto asset = pose_assets_v2.find(draw.element_id);
+      if (asset == pose_assets_v2.end() || draw.full_rect.empty())
+        continue;
+      const session::ScreenRectV2 &full = draw.full_rect;
+      const uint32_t first = n;
+      const uint8_t palette =
+          cand.claimed_indices.empty()
+              ? 0xFF
+              : obs.sprites[cand.claimed_indices.front()].palette;
+      for (const session::ScreenRectV2 &vis : draw.visible_rects) {
+        if (n >= kMaxSpriteOccs)
+          break;
+        AytherSpriteSub &s = sprite_subs[n];
+        std::memset(&s, 0, sizeof(s));
+        std::snprintf(s.asset_path, sizeof(s.asset_path), "%s",
+                      asset->second.c_str());
+        s.screen_x = static_cast<int16_t>(vis.x);
+        s.screen_y = static_cast<int16_t>(vis.y);
+        s.w_px = static_cast<uint16_t>(vis.width);
+        s.h_px = static_cast<uint16_t>(vis.height);
+        s.w_tiles = static_cast<uint8_t>((vis.width + 7) / 8);
+        s.h_tiles = static_cast<uint8_t>((vis.height + 7) / 8);
+        s.u0 = float(vis.x - full.x) / float(full.width);
+        s.v0 = float(vis.y - full.y) / float(full.height);
+        s.uw = float(vis.width) / float(full.width);
+        s.vh = float(vis.height) / float(full.height);
+        s.mirror = static_cast<uint8_t>(cand.pose_orientation & 3U);
+        s.palette = palette;
+        s.synth_pal = 0xFF;
+        s.pose_key = draw.element_id;
+        ++n;
+      }
+      if (n == first)
+        continue;
+      for (const uint32_t si : cand.claimed_indices) {
+        const uint8_t slot = obs.sprites[si].slot;
+        for (uint32_t o = 0; o < n_occs; ++o)
+          if (sprite_occs[o].slot == slot) {
+            sprite_claimed[o] = 1;
+            pose_owner[o] = first;
+          }
+      }
+    }
+    return n;
+  }
+
+  // Recognition timing instrumentation (R-17, DT-10): disabled by default.
+  bool recognition_timer_enabled = false;
+  std::vector<double> recognition_timer_samples_ms;
 };

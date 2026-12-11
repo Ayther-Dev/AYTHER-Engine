@@ -22,8 +22,8 @@ void check(bool condition, const char *message) {
 } // namespace
 
 int main() {
-  static_assert(AYTHER_IDENTITY_CONTRACT == 1);
-  check(AYTHER_IDENTITY_CONTRACT == 1, "identity contract version is 1");
+  static_assert(AYTHER_IDENTITY_CONTRACT == 2);
+  check(AYTHER_IDENTITY_CONTRACT == 2, "identity contract version is 2");
 
   std::vector<uint8_t> vram(4096);
   for (size_t i = 0; i < vram.size(); ++i)
@@ -125,5 +125,53 @@ int main() {
         "FM event, channel 4, matches the published vector");
   check(fm_identity(0, true) == 0x2dcd729ba7e4081aULL,
         "FM instrument, channel 0, matches the published vector");
+
+  // Identity v2 KAT vectors (spec 014, T-01):
+  std::vector<uint8_t> spr_v2(4 * 32);
+  for (size_t i = 0; i < spr_v2.size(); ++i) {
+    spr_v2[i] = vram[3 * 32 + i];
+  }
+  const uint64_t h_2x2 =
+      ayther_sprite_pattern_hash_v2(spr_v2.data(), spr_v2.size(), 2, 2);
+  const uint64_t h_4x1 =
+      ayther_sprite_pattern_hash_v2(spr_v2.data(), spr_v2.size(), 4, 1);
+  check(h_2x2 == 0xec420f9af1a98a34ULL,
+        "v2 sprite hash (tile 3, 2x2) matches the published vector");
+  check(h_4x1 == 0xc550711da73b07adULL,
+        "v2 sprite hash (tile 3, 4x1) matches the published vector");
+  check(h_2x2 != h_4x1,
+        "v2 sprite hash distinguishes 2x2 and 4x1 with identical tiles");
+
+  check(ayther_plane_cell_content_hash_v2(tile.data()) == 0xfcbde66ba12224e3ULL,
+        "v2 plane cell content hash (pattern 1) matches the published vector");
+  const std::vector<uint8_t> zero_tile(32, 0);
+  check(ayther_plane_cell_content_hash_v2(zero_tile.data()) ==
+            0x171bb79dc8e18503ULL,
+        "v2 transparent cell content hash matches the published vector");
+  check(ayther_is_pattern_transparent(zero_tile.data()),
+        "zero tile is reported as transparent");
+  check(!ayther_is_pattern_transparent(tile.data()),
+        "non-zero tile is not reported as transparent");
+
+  std::vector<uint8_t> four_opaque(32, 0);
+  four_opaque[0] = 0x12;
+  four_opaque[1] = 0x34;
+  check(ayther_count_opaque_pixels(four_opaque.data(), 32) == 4 &&
+            ayther_is_nearly_transparent(four_opaque.data(), 32),
+        "4 opaque pixels is nearly transparent");
+  four_opaque[2] = 0x50;
+  check(ayther_count_opaque_pixels(four_opaque.data(), 32) == 5 &&
+            !ayther_is_nearly_transparent(four_opaque.data(), 32),
+        "5 opaque pixels is not nearly transparent");
+
+  // Quorum arithmetic (E-3, RF-4.6, RF-4.7):
+  check(ayther_quorum_required(7, 90) == 7 &&
+            ayther_quorum_required(10, 50) == 5 &&
+            ayther_quorum_required(4, 75) == 4 &&
+            ayther_quorum_required(3, 50) == 3 &&
+            ayther_quorum_required(0, 90) == 0 &&
+            ayther_quorum_met(5, 10, 50) && !ayther_quorum_met(4, 10, 50) &&
+            !ayther_quorum_met(0, 0, 90),
+        "quorum FFI matches E-3 and boundary cases");
   return failures ? 1 : 0;
 }

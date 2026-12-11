@@ -42,6 +42,10 @@
 //     w_cells = 3 · h_cells = 2     # bbox
 //     asset   = "cofre.png"         # basename (the bake routes it to the tier)
 //     tiles   = "0x<hash>:cx,cy|…"  # members with a RELATIVE offset in cells
+//     # With `[identity] contract = 2` in manifest.toml the same key carries
+//     # the v2 members (spec 014): "0x<content>:cx,cy:palette:flips|…", where
+//     # content is the palette-independent v2 cell hash, palette is 0..3 and
+//     # flips is bit 0 = H, bit 1 = V.
 //     font    = "0x<16hex>" · ch = "A"    # type="glifo" only
 //
 //   The FLIPS observed at capture time are deliberately NOT baked: the plane
@@ -73,6 +77,18 @@ struct PackPlaneSetMember {
   int16_t cx = 0, cy = 0;
 };
 
+/// Member of a Drawing for the identity contract 2 (spec 014, IR-5.05b): the
+/// cell content WITHOUT the palette (`ayther_plane_cell_content_hash_v2`), its
+/// offset in cells, and the palette and flips compared apart (RF-12.1,
+/// RF-13.1). Transparent members travel too: the matcher excuses them (R-3).
+struct PackPlaneSetMemberV2 {
+  uint64_t content = 0;
+  int16_t cx = 0, cy = 0;
+  uint8_t palette = 0; ///< 0..3
+  bool h_flip = false;
+  bool v_flip = false;
+};
+
 /// A multi-tile element of the Paint catalogue, exactly as it travels in the
 /// pack.
 struct PackPlaneSet {
@@ -84,6 +100,9 @@ struct PackPlaneSet {
   uint16_t w_cells = 0, h_cells = 0;
   std::string asset; ///< basename inside the pack
   std::vector<PackPlaneSetMember> members;
+  /// Identity contract 2 members: the `tiles` of a pack whose manifest has
+  /// `[identity] contract = 2`. Empty in v1 packs.
+  std::vector<PackPlaneSetMemberV2> members_v2;
   uint64_t font_id = 0; ///< glyph only
   std::string ch;       ///< glyph only: UTF-8 code point
   /// HUD RE-ANCHORING offset, in pixels. When the screen widens (16:9) the
@@ -121,8 +140,12 @@ std::string bake_animations_toml(const std::vector<AnimationDef> &defs);
 /// Sets with more than `kMaxPlaneSetMembers` members, with no members, or with
 /// no asset are SKIPPED (the caller reports it). Fonts with no glyphs are
 /// emitted anyway: they are cheap and they serve the charmap.
+/// `identity_contract` (spec 014) chooses what `tiles` carries: the v1
+/// `members` (1, the default, byte-identical to before) or the v2
+/// `members_v2` (2). A set without members of that contract is skipped.
 std::string bake_plane_sets_toml(const std::vector<PackPlaneSet> &sets,
-                                 const std::vector<PackPlaneFont> &fonts);
+                                 const std::vector<PackPlaneFont> &fonts,
+                                 uint32_t identity_contract = 1);
 
 // -- Parsing (pack → session) ------------------------------------------------
 /// Defines in `into` every animation of the TOML (define() replaces by
@@ -325,9 +348,12 @@ uint32_t plane_sequence_total(const uint16_t *durations, uint32_t n,
 /// Reads `plane_sets.toml`. Returns the number of valid sets (with members and
 /// an asset); invalid ones are discarded silently, like the rest of the pack
 /// parsers. The fonts come out through `out_fonts` (which may be empty).
+/// `identity_contract` is the pack's `[identity] contract` (spec 014): with 2,
+/// `tiles` is read as v2 members into `members_v2`; otherwise as v1.
 size_t parse_plane_sets_toml(const std::string &text,
                              std::vector<PackPlaneSet> &out_sets,
-                             std::vector<PackPlaneFont> &out_fonts);
+                             std::vector<PackPlaneFont> &out_fonts,
+                             uint32_t identity_contract = 1);
 
 /// -- elements.toml -----------------------------------------------------------
 ///
@@ -366,7 +392,8 @@ std::string bake_elements_toml(const std::vector<PackScreen> &screens,
                                const std::vector<PackPlaneSequence> &seqs,
                                const std::vector<PackPlaneSet> &sets,
                                const std::vector<PackPlaneFont> &fonts,
-                               const std::vector<PackEnhance> &enh = {});
+                               const std::vector<PackEnhance> &enh = {},
+                               uint32_t identity_contract = 1);
 
 /// Reads the single document in one parse pass. Returns the total of valid
 /// entries across every family. `enh` may be nullptr: a consumer that enhances
@@ -375,6 +402,7 @@ size_t parse_elements_toml(
     const std::string &text, std::vector<PackScreen> &screens,
     std::vector<PackPanorama> &pans, std::vector<PackKinematic> &kins,
     std::vector<PackPlaneSequence> &seqs, std::vector<PackPlaneSet> &sets,
-    std::vector<PackPlaneFont> &fonts, std::vector<PackEnhance> *enh = nullptr);
+    std::vector<PackPlaneFont> &fonts, std::vector<PackEnhance> *enh = nullptr,
+    uint32_t identity_contract = 1);
 
 } // namespace ayther

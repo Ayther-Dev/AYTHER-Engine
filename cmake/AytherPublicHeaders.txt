@@ -40,5 +40,6 @@ engine/engine.hpp
 engine/input.hpp
 engine/music_sequence.hpp
 engine/pack.hpp
+engine/recognition_diag.hpp
 engine/vulkan_interop.hpp
 engine/native_emulation.hpp

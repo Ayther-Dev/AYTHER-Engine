@@ -31,6 +31,9 @@ foreach(_source IN ITEMS
         emulation_generation_test.cpp
         failure_escalation_test.cpp
         frame_composability_test.cpp
+        frame_obs_fixture_test.cpp
+        frame_observation_planes_test.cpp
+        frame_observation_sprites_test.cpp
         frame_view_digest_test.cpp
         identity_contract_kat_test.cpp
         log_test.cpp
@@ -44,9 +47,15 @@ foreach(_source IN ITEMS
         parallax_bands_test.cpp
         parsed_sprite_join_test.cpp
         plane_set_match_test.cpp
+        plane_set_match_v2_test.cpp
+        plane_set_match_diag_test.cpp
         plane_set_order_test.cpp
         plane_bands_test.cpp
         raster_bands_test.cpp
+        recognition_bench_test.cpp
+        recognition_diag_v2_test.cpp
+        recognition_resolution_v2_test.cpp
+        recorded_observation_test.cpp
         plane_set_split_test.cpp
         plane_sub_join_test.cpp
         pose_anchor_order_test.cpp
@@ -351,3 +360,58 @@ foreach(_symptom IN ITEMS A1 A2 A3 A4 A5 A6 A7 A8 A9 A10 A11 A12)
         TIMEOUT   30
         LABELS    "engine;native;unit;known_issue")
 endforeach()
+
+set_property(TEST ayther.unit.identity_contract_kat_test APPEND PROPERTY
+    LABELS "identity-v2")
+set_property(TEST ayther.unit.plane_set_match_test APPEND PROPERTY
+    LABELS "recognition;recognition-perf-synthetic")
+set_property(TEST ayther.unit.frame_obs_fixture_test APPEND PROPERTY
+    LABELS "recognition")
+set_property(TEST ayther.unit.frame_observation_planes_test APPEND PROPERTY
+    LABELS "recognition")
+set_property(TEST ayther.unit.frame_observation_sprites_test APPEND PROPERTY
+    LABELS "recognition")
+target_link_libraries(ayther_recognition_bench_test PRIVATE
+    ayther_recognition_bench_lib)
+set_property(TEST ayther.unit.recognition_bench_test APPEND PROPERTY
+    LABELS "recognition")
+target_link_libraries(ayther_recognition_diag_v2_test PRIVATE
+    ayther_recognition_explain_lib)
+set_property(TEST ayther.unit.recognition_diag_v2_test APPEND PROPERTY
+    LABELS "recognition")
+set_property(TEST ayther.unit.recorded_observation_test APPEND PROPERTY
+    LABELS "recognition")
+set_property(TEST ayther.unit.plane_set_match_diag_test APPEND PROPERTY
+    LABELS "recognition")
+set_property(TEST ayther.unit.plane_set_match_v2_test APPEND PROPERTY
+    LABELS "recognition")
+set_property(TEST ayther.unit.recognition_resolution_v2_test APPEND PROPERTY
+    LABELS "recognition")
+
+add_test(
+    NAME ayther.unit.recognition_explain_synthetic
+    COMMAND recognition_explain
+        --obs "${PROJECT_BINARY_DIR}/generated/synthetic_observations.ayob"
+        --frame 0)
+set_tests_properties(ayther.unit.recognition_explain_synthetic PROPERTIES
+    TIMEOUT 15
+    LABELS "engine;native;unit;recognition"
+    PASS_REGULAR_EXPRESSION "Near-matches.*Members of")
+
+add_test(
+    NAME ayther.unit.recognition_bench_cli_help
+    COMMAND recognition_bench --help)
+set_tests_properties(ayther.unit.recognition_bench_cli_help PROPERTIES
+    TIMEOUT 15
+    LABELS "engine;native;unit;recognition"
+    PASS_REGULAR_EXPRESSION "--rom.*--take.*--pack.*--runs.*--out")
+
+add_test(
+    NAME ayther.unit.recognition_bench_cli_invalid
+    COMMAND recognition_bench --unknown-flag)
+set_tests_properties(ayther.unit.recognition_bench_cli_invalid PROPERTIES
+    TIMEOUT 15
+    LABELS "engine;native;unit;recognition"
+    WILL_FAIL TRUE)
+set_property(TEST ayther.unit.pack_api_test APPEND PROPERTY
+    LABELS "pack-v2")

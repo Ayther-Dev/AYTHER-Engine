@@ -35,6 +35,12 @@ public:
     bool complete = true;
   };
 
+  struct SpriteOutcomeView {
+    const uint8_t *data = nullptr;
+    uint32_t count = 0;
+    bool available = false;
+  };
+
   /// A captured ABI view is authoritative even when it is empty or marks an
   /// incomplete frame. Only the absence of a captured view permits legacy.
   [[nodiscard]] static constexpr ParsedSpritesView
@@ -66,6 +72,7 @@ public:
                                const ayther_frame_snapshot_v1 &snapshot,
                                bool legacy_fallback);
   ParsedSpritesView parsed_sprites(ObservationSource &runner);
+  SpriteOutcomeView sprite_outcome(ObservationSource &runner);
 
   [[nodiscard]] bool snapshot_available() const noexcept {
     return snapshot_ok_;
@@ -115,10 +122,12 @@ private:
   bool system_logged_ = false;
   bool raster_overflow_logged_ = false;
   bool raster_unsupported_logged_ = false;
+  bool sprite_outcome_unavailable_logged_ = false;
   std::vector<uint8_t> vram_;
   std::vector<uint8_t> cram_;
   std::vector<uint8_t> regs_;
   std::vector<uint8_t> vsram_;
+  std::vector<uint8_t> sprite_outcome_;
   std::vector<ayther_sprite_v1> sprites_;
   std::vector<uint8_t> sprite_bytes_le_;
   mutable std::vector<uint8_t> legacy_sprite_bytes_le_;

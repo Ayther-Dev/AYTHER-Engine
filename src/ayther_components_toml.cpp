@@ -24,7 +24,8 @@ namespace ayther {
 // Declarados acá porque cada wrapper precede a su `_from`.
 size_t parse_plane_sets_from(const toml::table &tbl,
                              std::vector<PackPlaneSet> &out_sets,
-                             std::vector<PackPlaneFont> &out_fonts);
+                             std::vector<PackPlaneFont> &out_fonts,
+                             uint32_t identity_contract);
 size_t parse_screens_from(const toml::table &tbl, std::vector<PackScreen> &out);
 size_t parse_panoramas_from(const toml::table &tbl,
                             std::vector<PackPanorama> &out);
@@ -336,13 +337,18 @@ parse_audio_event_fades(const std::string &text) {
 // -- plane_sets.toml (Dibujos CU002 · Glifos CU005) --------------------------
 
 std::string bake_plane_sets_toml(const std::vector<PackPlaneSet> &sets,
-                                 const std::vector<PackPlaneFont> &fonts) {
+                                 const std::vector<PackPlaneFont> &fonts,
+                                 uint32_t identity_contract) {
+  const bool v2 = identity_contract >= 2;
   std::string out =
       "# plane_sets.toml — Dibujos y Glifos: sustitución HD por ELEMENTO\n"
       "# multi-tile de plano. Horneado por el Deliver de Ayther Lab; cargado\n"
       "# por AytherSession (define_plane_set). Los offsets son en CELDAS,\n"
       "# relativos al top-left del conjunto. Los flips NO viajan: el hash de\n"
       "# tile de plano es flip-invariante y el matcher no los exige.\n";
+  if (v2)
+    out += "# [identity] contract = 2 (spec 014): tiles = "
+           "\"0xcontenido:cx,cy:paleta:flips|…\"\n";
   char buf[512];
   for (const PackPlaneFont &f : fonts) {
     if (!f.id)
@@ -354,9 +360,9 @@ std::string bake_plane_sets_toml(const std::vector<PackPlaneSet> &sets,
     out += buf;
   }
   for (const PackPlaneSet &s : sets) {
-    if (!s.id || s.asset.empty() || s.members.empty())
-      continue;
-    if (s.members.size() > kMaxPlaneSetMembers)
+    const size_t n_members = v2 ? s.members_v2.size() : s.members.size();
+    if (!s.id || s.asset.empty() || n_members == 0 ||
+        n_members > kMaxPlaneSetMembers)
       continue;
     out += "\n[[set]]\n";
     append_hex(out, "id", s.id);
@@ -367,14 +373,29 @@ std::string bake_plane_sets_toml(const std::vector<PackPlaneSet> &sets,
                   unsigned(s.plane), unsigned(s.w_cells), unsigned(s.h_cells),
                   s.asset.c_str());
     out += buf;
-    out += "tiles = \"";
-    for (size_t i = 0; i < s.members.size(); ++i) {
-      const PackPlaneSetMember &m = s.members[i];
-      std::snprintf(buf, sizeof(buf), "%s0x%016" PRIx64 ":%d,%d", i ? "|" : "",
-                    m.hash, int(m.cx), int(m.cy));
-      out += buf;
+    if (!v2) {
+      out += "tiles = \"";
+      for (size_t i = 0; i < s.members.size(); ++i) {
+        const PackPlaneSetMember &m = s.members[i];
+        std::snprintf(buf, sizeof(buf), "%s0x%016" PRIx64 ":%d,%d",
+                      i ? "|" : "", m.hash, int(m.cx), int(m.cy));
+        out += buf;
+      }
+      out += "\"\n";
+    } else {
+      // Spec 014, IR-5.05b: with the identity contract 2, `tiles` carries
+      // "0xcontent:cx,cy:palette:flips|…", flips bit 0 = H, bit 1 = V.
+      out += "tiles = \"";
+      for (size_t i = 0; i < s.members_v2.size(); ++i) {
+        const PackPlaneSetMemberV2 &m = s.members_v2[i];
+        std::snprintf(buf, sizeof(buf), "%s0x%016" PRIx64 ":%d,%d:%u:%u",
+                      i ? "|" : "", m.content, int(m.cx), int(m.cy),
+                      unsigned(m.palette & 3U),
+                      unsigned((m.h_flip ? 1U : 0U) | (m.v_flip ? 2U : 0U)));
+        out += buf;
+      }
+      out += "\"\n";
     }
-    out += "\"\n";
     // : el re-anclaje del HUD viaja SOLO si el autor lo movio — un
     // pack ya horneado no cambia un byte.
     if (s.off_x || s.off_y) {
@@ -403,7 +424,8 @@ std::string bake_plane_sets_toml(const std::vector<PackPlaneSet> &sets,
 
 size_t parse_plane_sets_toml(const std::string &text,
                              std::vector<PackPlaneSet> &out_sets,
-                             std::vector<PackPlaneFont> &out_fonts) {
+                             std::vector<PackPlaneFont> &out_fonts,
+                             uint32_t identity_contract) {
   toml::table tbl;
   try {
     tbl = toml::parse(text);
@@ -413,12 +435,13 @@ size_t parse_plane_sets_toml(const std::string &text,
                        "plane_sets.toml: parse error: %s", e.what());
     return 0;
   }
-  return parse_plane_sets_from(tbl, out_sets, out_fonts);
+  return parse_plane_sets_from(tbl, out_sets, out_fonts, identity_contract);
 }
 
 size_t parse_plane_sets_from(const toml::table &tbl,
                              std::vector<PackPlaneSet> &out_sets,
-                             std::vector<PackPlaneFont> &out_fonts) {
+                             std::vector<PackPlaneFont> &out_fonts,
+                             uint32_t identity_contract) {
   if (const toml::array *fs = tbl["font"].as_array()) {
     for (const toml::node &n : *fs) {
       const toml::table *f = n.as_table();
@@ -474,11 +497,47 @@ size_t parse_plane_sets_from(const toml::table &tbl,
         p2 = end + 1;
       }
     }
-    // tiles = "0xhash:cx,cy|0xhash:cx,cy|…"
     const auto tiles = (*s)["tiles"].value<std::string>();
     if (!tiles || tiles->empty())
       continue;
-    const char *p = tiles->c_str();
+    // Spec 014, IR-5.05b: with the identity contract 2,
+    // tiles = "0xcontent:cx,cy:palette:flips|…".
+    if (identity_contract >= 2) {
+      const char *q = tiles->c_str();
+      while (*q) {
+        char *end = nullptr;
+        PackPlaneSetMemberV2 m;
+        m.content = std::strtoull(q, &end, 0);
+        if (end == q || *end != ':')
+          break;
+        q = end + 1;
+        m.cx = int16_t(std::strtol(q, &end, 10));
+        if (end == q || *end != ',')
+          break;
+        q = end + 1;
+        m.cy = int16_t(std::strtol(q, &end, 10));
+        if (end == q || *end != ':')
+          break;
+        q = end + 1;
+        m.palette = uint8_t(std::strtoul(q, &end, 10) & 3U);
+        if (end == q || *end != ':')
+          break;
+        q = end + 1;
+        const unsigned long flips = std::strtoul(q, &end, 10);
+        if (end == q)
+          break;
+        m.h_flip = (flips & 1U) != 0;
+        m.v_flip = (flips & 2U) != 0;
+        d.members_v2.push_back(m);
+        q = end;
+        if (*q == '|')
+          ++q;
+        else if (*q != '\0')
+          break;
+      }
+    }
+    // tiles = "0xhash:cx,cy|0xhash:cx,cy|…"
+    const char *p = identity_contract >= 2 ? "" : tiles->c_str();
     while (*p) {
       char *end = nullptr;
       const uint64_t h = std::strtoull(p, &end, 0);
@@ -504,11 +563,19 @@ size_t parse_plane_sets_from(const toml::table &tbl,
       if (*p == '|')
         ++p;
     }
-    if (d.members.empty() || d.members.size() > kMaxPlaneSetMembers)
+    if ((d.members.empty() && d.members_v2.empty()) ||
+        d.members.size() > kMaxPlaneSetMembers ||
+        d.members_v2.size() > kMaxPlaneSetMembers)
       continue;
     if (!d.w_cells || !d.h_cells) { // bbox derivable si el pack no lo trae
       int16_t mx = 0, my = 0;
       for (const auto &m : d.members) {
+        if (m.cx > mx)
+          mx = m.cx;
+        if (m.cy > my)
+          my = m.cy;
+      }
+      for (const auto &m : d.members_v2) {
         if (m.cx > mx)
           mx = m.cx;
         if (m.cy > my)
@@ -1250,7 +1317,8 @@ std::string bake_elements_toml(const std::vector<PackScreen> &screens,
                                const std::vector<PackPlaneSequence> &seqs,
                                const std::vector<PackPlaneSet> &sets,
                                const std::vector<PackPlaneFont> &fonts,
-                               const std::vector<PackEnhance> &enh) {
+                               const std::vector<PackEnhance> &enh,
+                               uint32_t identity_contract) {
   std::string out =
       "# elements.toml — las Identidades autorables de Pintar, en UN "
       "documento.\n"
@@ -1277,7 +1345,7 @@ std::string bake_elements_toml(const std::vector<PackScreen> &screens,
   out += bake_panoramas_toml(pans);
   out += bake_kinematics_toml(kins);
   out += bake_plane_sequences_toml(seqs);
-  out += bake_plane_sets_toml(sets, fonts);
+  out += bake_plane_sets_toml(sets, fonts, identity_contract);
   // : al FINAL y sólo si hay marcas — un pack sin «Mejorar por software»
   // hornea exactamente los mismos bytes que antes de la feature.
   out += bake_enhance_toml(enh);
@@ -1288,7 +1356,8 @@ size_t parse_elements_toml(
     const std::string &text, std::vector<PackScreen> &screens,
     std::vector<PackPanorama> &pans, std::vector<PackKinematic> &kins,
     std::vector<PackPlaneSequence> &seqs, std::vector<PackPlaneSet> &sets,
-    std::vector<PackPlaneFont> &fonts, std::vector<PackEnhance> *enh) {
+    std::vector<PackPlaneFont> &fonts, std::vector<PackEnhance> *enh,
+    uint32_t identity_contract) {
   // UNA sola pasada de toml::parse. Delegar en los cinco `parse_*_toml`
   // habría sido dos líneas, pero parsea el mismo documento cinco veces — y
   // una Panorámica larga es ~1 MB de celdas, así que eso es tiempo de
@@ -1311,7 +1380,7 @@ size_t parse_elements_toml(
   n += parse_panoramas_from(tbl, pans);
   n += parse_kinematics_from(tbl, kins);
   n += parse_plane_sequences_from(tbl, seqs);
-  n += parse_plane_sets_from(tbl, sets, fonts);
+  n += parse_plane_sets_from(tbl, sets, fonts, identity_contract);
   if (enh)
     n += parse_enhance_from(tbl, *enh); //
   return n;

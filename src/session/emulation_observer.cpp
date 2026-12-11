@@ -320,6 +320,47 @@ EmulationObserver::parsed_sprites(ObservationSource &runner) {
   return {legacy_sprite_bytes_le_.data(), legacy_count, false, true};
 }
 
+EmulationObserver::SpriteOutcomeView
+EmulationObserver::sprite_outcome(ObservationSource &runner) {
+  auto log_unavailable_once = [&]() {
+    if (!sprite_outcome_unavailable_logged_) {
+      sprite_outcome_unavailable_logged_ = true;
+      ayther::log::write(ayther::log::Severity::Warning, "session",
+                         "sprite_outcome_unavailable",
+                         "sprite outcome unavailable: line-drop tolerance "
+                         "disabled");
+    }
+  };
+
+  if (!snapshot_ok_ || !runner.has_ayther_v1() ||
+      !runner.has_capability(AYTHER_CAP_SPRITE_OUTCOME_V1)) {
+    log_unavailable_once();
+    sprite_outcome_.clear();
+    return {nullptr, 0, false};
+  }
+
+  const size_t abi_size =
+      runner.abi_region_bytes(AYTHER_REGION_SPRITE_OUTCOME);
+  if (abi_size == 0) {
+    log_unavailable_once();
+    sprite_outcome_.clear();
+    return {nullptr, 0, false};
+  }
+
+  sprite_outcome_.resize(abi_size);
+  const auto result = runner.read_region_v1(
+      AYTHER_REGION_SPRITE_OUTCOME, sprite_outcome_.data(),
+      static_cast<uint32_t>(abi_size), snapshot_.snapshot_generation);
+  if (!result.ok()) {
+    log_unavailable_once();
+    sprite_outcome_.clear();
+    return {nullptr, 0, false};
+  }
+
+  return {sprite_outcome_.data(),
+          static_cast<uint32_t>(sprite_outcome_.size()), true};
+}
+
 std::optional<EmulationObserver::ParsedSpritesView>
 EmulationObserver::cached_parsed_sprites() const noexcept {
   if (!snapshot_ok_ || !sprite_cache_valid_)

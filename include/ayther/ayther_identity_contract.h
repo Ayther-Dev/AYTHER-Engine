@@ -11,4 +11,4 @@
 // contract` key of the generated vectors; ayther.unit.identity_contract_kat
 // pins all three.
 // ---------------------------------------------------------------------------
-#define AYTHER_IDENTITY_CONTRACT 1
+#define AYTHER_IDENTITY_CONTRACT 2

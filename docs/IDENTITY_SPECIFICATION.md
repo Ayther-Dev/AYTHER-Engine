@@ -1,6 +1,6 @@
 # Pack identity specification
 
-**Status:** implemented public contract; identity contract `1`; pre-release and not frozen
+**Status:** implemented public contract; identity contract `2`; pre-release and not frozen
 
 **Last verified:** 2026-11-19
 
@@ -25,7 +25,7 @@ game assets, emulator cores, or derivative content. See
 ## Contract version and providers
 
 `AYTHER_IDENTITY_CONTRACT` (`include/ayther/ayther_identity_contract.h`) is
-`1`. It is mirrored by `IDENTITY_CONTRACT` in `core/src/identity_kat.rs` and by
+`2`. It is mirrored by `IDENTITY_CONTRACT` in `core/src/identity_kat.rs` and by
 the `[identity] contract` key of the generated vectors;
 `tests/unit/identity_contract_kat_test.cpp` pins all three. The number changes only
 when an identity function changes, which invalidates published packs.
@@ -479,3 +479,32 @@ The following mistakes compile and run but produce incompatible packs:
 An independent implementation should run the published KATs before consuming
 real content. ROM-based comparison is useful integration evidence but cannot
 replace redistribution-safe synthetic vectors.
+
+## Identity contract version 2
+
+Packs declaring `[identity] contract = 2` use the v2 identities (`core/src/identity_v2.rs`) while v1 packs keep their frozen v1 rules unchanged:
+
+- **Sprite identity v2 (`sprite_pattern_hash_v2` / `ayther_sprite_pattern_hash_v2`):**
+  - Expands the `w × h` (`1..=4` tiles) 4-bpp column-major sprite into 4-bit pixel nibbles under all four `(h_flip, v_flip)` orientations.
+  - Selects the lexicographically minimum `(w * 8) × (h * 8)` nibble array across the four orientations so the hash is flip-invariant.
+  - Hashes `[w, h, canonical_pixels...]` with `xxh3_64` (seed 0), distinguishing different `(w, h)` dimensions (e.g. `2×2` vs `4×1`) even with identical tile bytes.
+  - Member flips are stored and compared separately per member.
+- **Plane cell content v2 (`plane_cell_content_hash_v2` / `ayther_plane_cell_content_hash_v2`):**
+  - FNV-1a-64 (`AY_FNV_SEED`, `AY_FNV_PRIME`) over the 32 pattern bytes (with `offset ^ 1` bus word-swap when read from VRAM), **without** mixing the palette line.
+  - Palette and flip bits are compared separately per member.
+- **Transparency and near-transparency:**
+  - A pattern is transparent (`ayther_is_pattern_transparent`) iff all 32 bytes (all 64 nibbles) are `0`; its v2 content hash is `0x171bb79dc8e18503`.
+  - A sprite is transparent (`ayther_is_sprite_transparent`) iff all its tiles are transparent.
+  - A plane cell with pattern index `0` is treated as transparent regardless of pattern bytes.
+  - A member with `1..=4` non-zero 4-bit pixels (`ayther_count_opaque_pixels`, `ayther_is_nearly_transparent`) is flagged as nearly transparent at bake time.
+- **Quorum arithmetic (`ayther_quorum_required`, `ayther_quorum_met`):**
+  - `required = max(ceil(threshold_pct * visible_significant / 100), min(4, visible_significant))`, clamped to `visible_significant` (`0` when `visible_significant == 0`).
+
+### Published v2 KAT vectors
+
+| Vector | Expected 64-bit hash |
+|---|---:|
+| Sprite v2, tile 3, `2×2` | `0xec420f9af1a98a34` |
+| Sprite v2, tile 3, `4×1` | `0xc550711da73b07ad` |
+| Plane cell content v2, pattern 1 (palette-independent) | `0xfcbde66ba12224e3` |
+| Transparent cell content v2 (32 zero bytes) | `0x171bb79dc8e18503` |

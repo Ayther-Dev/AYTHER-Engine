@@ -194,7 +194,11 @@ add_library(ayther_engine STATIC EXCLUDE_FROM_ALL
     src/ayther_sdk.cpp
     src/ayther_sdk_version.cpp
     src/ayther_session.cpp
+    src/session/frame_observation.cpp
     src/session/native_presentation.cpp
+    src/session/plane_set_match_v2.cpp
+    src/session/recognition_v2.cpp
+    src/session/recorded_observation.cpp
     src/ayther_session_impl.inl
     src/ayther_video.cpp
     src/decode_limits.cpp
@@ -511,6 +515,15 @@ if(AYTHER_BUILD_ENGINE)
         "${PROJECT_SOURCE_DIR}/tools/rnf2_baseline_bench"
         "${PROJECT_BINARY_DIR}/tools/rnf2_baseline_bench"
         EXCLUDE_FROM_ALL)
+    add_subdirectory(
+        "${PROJECT_SOURCE_DIR}/tools/recognition_bench"
+        "${PROJECT_BINARY_DIR}/tools/recognition_bench")
+    add_subdirectory(
+        "${PROJECT_SOURCE_DIR}/tools/generate_synthetic_obs"
+        "${PROJECT_BINARY_DIR}/tools/generate_synthetic_obs")
+    add_subdirectory(
+        "${PROJECT_SOURCE_DIR}/tools/recognition_explain"
+        "${PROJECT_BINARY_DIR}/tools/recognition_explain")
 endif()
 
 if(AYTHER_BUILD_TESTS)

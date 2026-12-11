@@ -1322,6 +1322,33 @@ determinism_contract = "x"
     }
 
     #[test]
+    fn identity_contract_2_accepted_and_3_rejected() {
+        let p2 = bake(
+            "identity_v2",
+            &provenance_manifest("[identity]\ncontract = 2\n"),
+        );
+        let r2 = validate_path(&p2, &SessionCtx::default());
+        assert!(
+            !r2.errors()
+                .any(|f| f.code == "pack.identity_contract_too_new"),
+            "contract 2 should not fail with pack.identity_contract_too_new: {:?}",
+            r2.findings
+        );
+
+        let p3 = bake(
+            "identity_v3",
+            &provenance_manifest("[identity]\ncontract = 3\n"),
+        );
+        let r3 = validate_path(&p3, &SessionCtx::default());
+        assert!(
+            r3.errors()
+                .any(|f| f.code == "pack.identity_contract_too_new"),
+            "contract 3 must fail with pack.identity_contract_too_new: {:?}",
+            r3.findings
+        );
+    }
+
+    #[test]
     fn identity_contract_equal_or_absent_is_fine() {
         for (name, extra) in [
             (

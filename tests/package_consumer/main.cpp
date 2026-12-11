@@ -132,6 +132,23 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  // Identity v2 & quorum API contract for Lab/consumers (IR-1.09).
+  {
+    const std::uint8_t zero_tile[32]{};
+    const std::uint8_t four_tiles[4 * 32]{};
+    if (ayther_plane_cell_content_hash_v2(zero_tile) == 0U ||
+        ayther_sprite_pattern_hash_v2(four_tiles, sizeof(four_tiles), 2, 2) ==
+            0U ||
+        !ayther_is_pattern_transparent(zero_tile) ||
+        !ayther_is_sprite_transparent(four_tiles, sizeof(four_tiles)) ||
+        ayther_count_opaque_pixels(zero_tile, 32) != 0U ||
+        ayther_is_nearly_transparent(zero_tile, 32) ||
+        ayther_quorum_required(7, 90) != 7U || !ayther_quorum_met(7, 7, 90)) {
+      std::cerr << "installed identity v2 FFI contract failed\n";
+      return 1;
+    }
+  }
+
   std::cout << "AYTHER SDK " << ayther::sdk_version().str() << " / Engine "
             << engine_version.major << '.' << engine_version.minor << '.'
             << engine_version.patch << '\n';
