@@ -465,6 +465,38 @@ void test_ir505d_parse_poses_v2() {
         "IR-5.05d: the Pose box is the union of its members");
 }
 
+// --- IR-11.11 ------------------------------------------------------------
+
+void test_ir1111_pose_id_matches_v1() {
+  // As the Lab bakes them: `hashes` (v1), `flips` and the v2 `members`, no
+  // `id`. The third entry repeats the first one's hashes and flips.
+  const std::string text =
+      "[[pose]]\nhashes = [\"0x6577cae766d7815f\", \"0xf3d2b912a1607329\"]\n"
+      "members = \"0xAA:1,1:0,0:0|0xBB:1,1:8,0:1\"\nflips = \"0|1\"\n"
+      "asset = \"graphics/a.png\"\n"
+      "[[pose]]\nmembers = \"0xCC:1,1:0,0:0\"\nasset = \"graphics/b.png\"\n"
+      "[[pose]]\nhashes = [\"0x6577cae766d7815f\", \"0xf3d2b912a1607329\"]\n"
+      "members = \"0xDD:1,1:0,0:0|0xEE:1,1:8,0:0\"\nflips = \"0|1\"\n"
+      "asset = \"graphics/c.png\"\n";
+  const auto poses = parse_poses_v2_toml(text);
+  const std::uint64_t hashes[2] = {0x6577cae766d7815fULL,
+                                   0xf3d2b912a1607329ULL};
+  const std::uint8_t flips[2] = {0, 1};
+  const std::uint64_t v1_key = ayther_pose_key(hashes, flips, 2);
+  check(poses.size() == 3 && v1_key > 3 && poses[0].id == v1_key,
+        "IR-11.11: a Pose without id takes the v1 identity of its hashes and "
+        "flips");
+  check(v1_key != ayther_pose_key(hashes, nullptr, 2),
+        "IR-11.11: mixed flips are part of the identity, as in v1");
+  check(poses.size() == 3 && poses[1].id == 2,
+        "IR-11.11: without hashes the Pose keeps its position");
+  check(poses.size() == 3 && poses[2].id == 3 && poses[2].v1_key == v1_key,
+        "IR-11.11: a repeated v1 identity keeps the position, ids stay unique, "
+        "and the entry still knows its v1 identity");
+  check(poses.size() == 3 && poses[0].v1_key == v1_key && poses[1].v1_key == 0,
+        "IR-11.11: v1_key is 0 for an entry without hashes");
+}
+
 // --- IR-5.06 / IR-5.07 / T-13 ---------------------------------------------
 
 void test_ir506_ir507_t13_composition() {
@@ -757,6 +789,7 @@ int main() {
   test_ir505a_read_identity_contract();
   test_ir505b_v2_tiles_round_trip();
   test_ir505d_parse_poses_v2();
+  test_ir1111_pose_id_matches_v1();
   test_ir506_ir507_t13_composition();
   test_ir508_e10_window_clip();
   test_ir509_e8_pose_line_clip();

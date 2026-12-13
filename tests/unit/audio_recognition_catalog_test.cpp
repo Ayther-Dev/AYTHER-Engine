@@ -70,6 +70,22 @@ int main() {
         "score_0 loaded with 65536 notes, 256 segments, 256 traversals",
         failures);
 
+  // Spec 015: the session's catalog carries what places the HD audio: part
+  // links, correspondence points and tempo variants with their own points.
+  const CatalogSequence *seq0 = cat.find_sequence("seq_0");
+  check(seq0 != nullptr && seq0->part_id == 1u, "seq_0 plays part 1 (part_id)",
+        failures);
+  check(seq0 != nullptr && seq0->correspondence_points.size() == 1024 &&
+            seq0->correspondence_points[3].score_tick == 30 &&
+            seq0->correspondence_points[3].hd_sample_pos == 3 * 7350,
+        "seq_0 loads its 1024 correspondence points", failures);
+  check(seq0 != nullptr && seq0->tempo_variants.size() == 8 &&
+            seq0->tempo_variants[0].hd_asset_path ==
+                "audio/hd/rnf3_tempo_0.ogg" &&
+            seq0->tempo_variants[0].ratio_q32 == (102ULL << 32) / 100 &&
+            seq0->tempo_variants[7].correspondence_points.size() == 1024,
+        "seq_0 loads its 8 tempo variants and their points", failures);
+
   // T-1.19 (T-FMT-9): export catalog and reload to verify round-trip equality.
   const std::string exported = Catalog::export_catalog_toml(pack);
   check(!exported.empty(), "exported catalog TOML is non-empty", failures);

@@ -198,6 +198,8 @@ add_library(ayther_engine STATIC EXCLUDE_FROM_ALL
     src/session/native_presentation.cpp
     src/session/plane_set_match_v2.cpp
     src/session/recognition_v2.cpp
+    src/session/audio_decision_player.cpp
+    src/session/audio_recognition_adapter.cpp
     src/session/recorded_observation.cpp
     src/ayther_session_impl.inl
     src/ayther_video.cpp
@@ -463,6 +465,7 @@ if(AYTHER_BUILD_ENGINE)
         PRIVATE
             $<BUILD_INTERFACE:Ayther::core>
             $<BUILD_INTERFACE:audio_recognition>
+            $<INSTALL_INTERFACE:Ayther::audio_recognition>
             $<BUILD_INTERFACE:ayther::ymfm>
             $<INSTALL_INTERFACE:Ayther::ymfm>
             Threads::Threads

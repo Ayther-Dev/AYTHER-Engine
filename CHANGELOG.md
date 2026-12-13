@@ -15,6 +15,40 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ## [Unreleased]
 
+### Added
+
+- **Identity contract 2 (spec 014, image recognition).** Packs that declare `[identity] contract = 2` are recognized with the v2 rules; contract 1 packs keep the frozen v1 matcher and give the same recognition as before (checked on the Golden Axe corpus: 0 R-18 differences over 11 059 frames).
+  - v2 identities: flip-invariant sprite hash with its dimensions, palette-independent plane cell content hash, transparency and near-transparency helpers, and quorum arithmetic (`core/src/identity_v2.rs`, C ABI in `ayther_core_ffi.h`).
+  - v2 Drawing and Pose matchers: transparent members excused, per-member visibility (Window, masking, per-line drop), opt-in partial matching (`quorum`, `quorum_pct`), `palette_free` with a uniform palette mapping, `mirror`, and Poses in their four orientations.
+  - Resolution by rank and the RF-5.1 tie-break, re-evaluation with the members left free, and composition that keeps unclaimed original content (R-7).
+  - Pack v2 fields and validation: `pack.identity.*` errors (legacy sets, quorum out of range, all-transparent and indistinguishable elements) and `pack.limit.*`.
+  - Frame diagnosis on demand: `AytherSession::diagnose_recognition_v2` returns the near-matches with each member's state and the candidates that lost by rank or tie-break (`include/ayther/engine/recognition_diag.hpp`). The rules and the member states are in [Identity specification](docs/IDENTITY_SPECIFICATION.md#identity-contract-version-2).
+  - Acceptance reference (`docs/ACCEPTANCE_REFERENCE.md`): format 1, validated reading, atomic writing, C ABI and C++ API (`include/ayther/engine/acceptance.hpp`).
+  - `tools/recognition_accept`: compares a take's recognition with a reference and reports missing and extra elements, doubtful frames and accepted discrepancies (exit 0/1/2/3). It is installed to `bin` with a synthetic sample under `share/ayther/acceptance-sample` ([Recognition acceptance](docs/RECOGNITION_ACCEPT.md)).
+  - Recorded observations (`.ayob`, DT-11), `tools/recognition_explain`, and `tools/recognition_bench` with the recognition timer (R-17), percentiles over 5 runs, the power-plan precheck, `--record-obs`, `--diagnose-set` and `--compare-obs` (frame-by-frame non-regression against a recording, exit 3 on any difference).
+  - T-19, the 8192-element synthetic load test, reports under CTest and fails with `--check-regression` when it is more than 20 % slower than its reference (D-18).
+  - `ayther_pose_key`: the identity the v1 sprite channel gives a pack `[[pose]]` (its `hashes` and `flips`). A v2 Pose without `id` takes it instead of its position in the file, so `recognized_element_ids` names a Pose alike with v1 and v2 packs and `recognition_accept --v1-pack` compares them; a Pose repeating another's v1 identity keeps a unique id and reports the shared identity.
+
+- **Audio recognition in the session and the audio pack builder (spec 015).**
+  - A session whose pack carries audio of the current format runs the recognition model on every frame's chip writes and plays what it decides on the HD mixer. Pieces, parts, independent Sequences, effects and voices start and stop as the model decides, the original channels it replaces are muted, and the game-volume factor is applied. With HD audio off the model keeps following and plays nothing, and when HD comes back the voices resume where the music is.
+  - Replays feed the model with the frames they run bare, so the replay of a take decides and plays in every frame what the live game did.
+  - `FrameView` gains `audio_model_voice_count` and `audio_notes` / `audio_note_count`, the note events the model received.
+  - `AytherSession::set_audio_note_capture` publishes those notes without an audio pack. `set_audio_pack_memory` / `clear_audio_pack_memory` load authored audio from memory, with loose HD assets, for the Lab's preview.
+  - Audio pack builder: the `ayther_audio_pack_builder_*` C ABI and `include/ayther/engine/audio_pack_builder.hpp`. It writes `audio/catalog.toml` and `audio/scores.bin` to a folder (atomically) or to memory, validated by the reader with the same rejection codes, and builds a score from captured note events ([Audio pack format](docs/AUDIO_PACK_FORMAT.md#7-writing-a-pack)). New code `AUDIO_PACK_WRITE_FAILED` for write failures.
+  - `AudioPlayer::play_model_voice`, `stop_model_voice` and `set_model_voice_game_gain`.
+  - Audio pack format: a `[[sequence]]` names the part of its piece it plays with `part_id`, required when the piece has more than one part. A missing, unknown or repeated part link, or a `piece_id` that names no piece, is rejected with `CROSS_PART_LINK_INVALID`. `AytherAudioPackSequenceInfo` gains `has_part_id`, `part_id` and `is_alternative`.
+  - Tempo changes during a piece (D-8 of spec 013) play as decided: `tempo_variant_change` carries `tempo_mode` and `variant_index`; the session moves the piece's voices to the variant's recording at the same position, turns the HD off and lets the original sound when there is no variant and `no_variant = original`, and brings the recordings back when the game returns to the score's tempo. The session's catalog now loads each Sequence's correspondence points and tempo variants from the pack (`ayther_audio_pack_sequence_correspondence_at`, `ayther_audio_pack_sequence_tempo_variant_at`, `ayther_audio_pack_sequence_tempo_variant_correspondence_at`, `AytherAudioPackTempoVariantInfo`); before, a real pack placed the HD audio without them.
+  - Takes carry the full chip settings (`.arp` v12 `audio_chip_snapshot`: FM, PSG, DAC and the trusted channels) of the moment they start, from a chip shadow the session keeps of the live game; splits and crops get the settings at their first frame, and replays seed the model with them at frame 0 and at keyframes. `ayther_audio_stream_v2_chip_snapshot` reads them from a v2 detector, and `AytherRecording::slice` takes them.
+  - The session converts score and game time to HD positions at each asset's native sample rate (`AudioPlayer::model_asset_rate`), so assets that are not 48 kHz enter, resume and relocate where the music is.
+
+### Changed
+
+- The v2 Drawing matcher proposes placements from member pairs with a fallback for uncovered ones (DT-13), and reuses each Drawing's result between frames when none of its cells changed (DT-14). On Golden Axe the v2 p95 is 0.97 ms with an idle machine (91.6 % of the v1 baseline).
+
+### Fixed
+
+- Audio recognition: a main piece recognized by its opening is tracked from the score position the game is at (first score tick plus the time since the opening's first note), not from the game tick of that note; far from the session's first frame the piece used to close on the next frame. When late entry or a resumption opens a piece, the opening windows it had already heard are dropped, so that same pass no longer restarts the piece (`self_restart`) once they complete.
+
 ## [0.1.0-rc.30] - 2026-11-26
 
 Performance release for HD emulation and pose/plane-set resolution in `produce_frame()`, plus the updated project license/notice layout.

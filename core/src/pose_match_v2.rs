@@ -569,21 +569,56 @@ pub fn match_pose_candidates_v2(
     consumed: &[bool],
     cfg: PoseFrameConfigV2,
 ) -> Vec<PoseMatchResultV2> {
+    if consumed.len() != appearances.len() {
+        return Vec::new();
+    }
+    let index = SpriteFrameIndexV2::new(appearances, consumed);
+    match_pose_candidates_indexed_v2(pose, appearances, consumed, cfg, &index)
+}
+
+/// The sprites of one frame by content hash and by position (spec 014,
+/// IR-8.07). Built once per frame and shared by every Pose of the catalog;
+/// `by_hash` holds the drawn, non-transparent, unconsumed appearances.
+#[derive(Debug, Default)]
+pub struct SpriteFrameIndexV2 {
+    by_hash: HashMap<u64, Vec<usize>>,
+    pos_index: HashMap<(i16, i16), Vec<usize>>,
+}
+
+impl SpriteFrameIndexV2 {
+    /// Indexes `appearances`; `consumed` has one entry per appearance.
+    #[must_use]
+    pub fn new(appearances: &[SpriteAppearanceV2], consumed: &[bool]) -> Self {
+        let mut index = Self::default();
+        for (ai, a) in appearances.iter().enumerate() {
+            index
+                .pos_index
+                .entry((a.screen_x, a.screen_y))
+                .or_default()
+                .push(ai);
+            if a.drawn && !a.transparent && !consumed.get(ai).copied().unwrap_or(true) {
+                index.by_hash.entry(a.hash).or_default().push(ai);
+            }
+        }
+        index
+    }
+}
+
+/// [`match_pose_candidates_v2`] with a frame index built by the caller from
+/// the same `appearances` and `consumed`.
+#[must_use]
+pub fn match_pose_candidates_indexed_v2(
+    pose: &PoseEntryV2,
+    appearances: &[SpriteAppearanceV2],
+    consumed: &[bool],
+    cfg: PoseFrameConfigV2,
+    index: &SpriteFrameIndexV2,
+) -> Vec<PoseMatchResultV2> {
     if pose.significant_count == 0 || consumed.len() != appearances.len() {
         return Vec::new();
     }
-
-    let mut by_hash: HashMap<u64, Vec<usize>> = HashMap::new();
-    let mut pos_index: HashMap<(i16, i16), Vec<usize>> = HashMap::new();
-    for (ai, a) in appearances.iter().enumerate() {
-        pos_index
-            .entry((a.screen_x, a.screen_y))
-            .or_default()
-            .push(ai);
-        if a.drawn && !a.transparent && !consumed[ai] {
-            by_hash.entry(a.hash).or_default().push(ai);
-        }
-    }
+    let by_hash = &index.by_hash;
+    let pos_index = &index.pos_index;
 
     // Collect distinct significant hashes that appear in the frame, sorted by frequency ascending.
     let mut hash_freqs: Vec<(u64, usize)> = Vec::new();
@@ -645,7 +680,7 @@ pub fn match_pose_candidates_v2(
                     if let Some(res) = evaluate_pose_placement(
                         pose,
                         appearances,
-                        &pos_index,
+                        pos_index,
                         consumed,
                         cfg,
                         PosePlacementV2 {
@@ -675,8 +710,16 @@ pub fn resolve_pose_instances_v2(
     let mut accepted = Vec::new();
 
     let mut pool: Vec<PoseMatchResultV2> = Vec::new();
+    // IR-8.07: one index of the frame's sprites for every Pose.
+    let index = SpriteFrameIndexV2::new(appearances, &consumed);
     for entry in catalog.entries() {
-        pool.extend(match_pose_candidates_v2(entry, appearances, &consumed, cfg));
+        pool.extend(match_pose_candidates_indexed_v2(
+            entry,
+            appearances,
+            &consumed,
+            cfg,
+            &index,
+        ));
     }
     pool.sort_by(better_pose_result);
 
@@ -1360,5 +1403,113 @@ mod tests {
             first, EXPECTED_POSE_FIXTURES_DIGEST,
             "IR-5.10 / T-18: pose fixtures digest equals the pinned summary"
         );
+    }
+
+    /// F-11-like frame for IR-8.07: 1024 Poses of 1 to 4 sprites from 160
+    /// contents and 80 sprites on screen.
+    fn ir807_fixture() -> (Vec<PoseEntryV2>, Vec<SpriteAppearanceV2>) {
+        let mut seed = 0x014E07u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let pool: Vec<u64> = (0..160).map(|_| next() | 1).collect();
+        let mut poses = Vec::new();
+        let mut groups = Vec::new();
+        for p in 0..1024u64 {
+            let n = 1 + (next() % 4) as usize;
+            let hashes: Vec<u64> = (0..n).map(|_| pool[(next() % 160) as usize]).collect();
+            let opts = if next() % 5 == 0 {
+                PoseOptionsV2 {
+                    quorum_enabled: true,
+                    quorum_percent: 80,
+                    ..PoseOptionsV2::default()
+                }
+            } else {
+                PoseOptionsV2::default()
+            };
+            poses.push(row_pose(0xE000 + p, &hashes, opts));
+            if p % 8 == 0 {
+                groups.push(hashes);
+            }
+        }
+        let mut apps = Vec::new();
+        let mut g = 0usize;
+        while apps.len() < 80 {
+            let hashes = &groups[g % groups.len()];
+            let x = 16 + ((g * 37) % 240) as i16;
+            let y = 16 + ((g * 53) % 160) as i16;
+            let take = hashes.len().min(80 - apps.len());
+            apps.extend(row_apps(&hashes[..take], x, y, apps.len() as u8));
+            g += 1;
+        }
+        (poses, apps)
+    }
+
+    #[test]
+    fn ir807_shared_sprite_index_gives_the_same_candidates() {
+        let (poses, apps) = ir807_fixture();
+        let consumed = vec![false; apps.len()];
+        let cfg = PoseFrameConfigV2::default();
+        let index = SpriteFrameIndexV2::new(&apps, &consumed);
+        let mut found = 0;
+        for pose in &poses {
+            let per_pose = match_pose_candidates_v2(pose, &apps, &consumed, cfg);
+            let shared = match_pose_candidates_indexed_v2(pose, &apps, &consumed, cfg, &index);
+            assert_eq!(per_pose, shared, "pose {:#x}", pose.id);
+            found += shared.len();
+        }
+        assert!(found > 0, "the fixture recognizes some Poses");
+    }
+
+    /// IR-8.07 measurement (release): `cargo test --release -p ayther_core
+    /// ir807_bench -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement, run on demand in release"]
+    fn ir807_bench_shared_sprite_index() {
+        let (poses, apps) = ir807_fixture();
+        let consumed = vec![false; apps.len()];
+        let cfg = PoseFrameConfigV2::default();
+        let frames = 200;
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let p95 = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[(v.len() * 95) / 100]
+        };
+        for run in 0..5 {
+            let mut per_pose_ms = Vec::new();
+            let mut shared_ms = Vec::new();
+            for _ in 0..frames {
+                let t0 = std::time::Instant::now();
+                let mut a = 0;
+                for pose in &poses {
+                    a += match_pose_candidates_v2(pose, &apps, &consumed, cfg).len();
+                }
+                let t1 = std::time::Instant::now();
+                let index = SpriteFrameIndexV2::new(&apps, &consumed);
+                let mut b = 0;
+                for pose in &poses {
+                    b +=
+                        match_pose_candidates_indexed_v2(pose, &apps, &consumed, cfg, &index).len();
+                }
+                let t2 = std::time::Instant::now();
+                assert_eq!(a, b);
+                per_pose_ms.push((t1 - t0).as_secs_f64() * 1e3);
+                shared_ms.push((t2 - t1).as_secs_f64() * 1e3);
+            }
+            println!(
+                "IR-8.07 poses run {}: index per Pose p50 {:.4} ms p95 {:.4} ms; shared index p50 {:.4} ms p95 {:.4} ms",
+                run + 1,
+                median(per_pose_ms.clone()),
+                p95(per_pose_ms),
+                median(shared_ms.clone()),
+                p95(shared_ms)
+            );
+        }
     }
 }

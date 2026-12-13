@@ -551,6 +551,20 @@ void LaneRouter::set_sequence_hd_active(const std::string &sequence_id,
   }
 }
 
+void LaneRouter::set_main_tempo_fallback(const bool fallback) {
+  if (!main_piece_.has_value())
+    return;
+  const auto *piece = catalog_.find_piece(main_piece_->piece_id);
+  for (auto &part : main_piece_->active_parts) {
+    const auto *seq = catalog_.find_sequence(part.sequence_id);
+    // As build_piece_parts sets it when the piece opens.
+    const bool authored =
+        seq != nullptr && (!seq->hd_asset_path.empty() ||
+                           (piece != nullptr && !piece->parts.empty()));
+    part.hd_playing = authored && !fallback;
+  }
+}
+
 bool LaneRouter::active_main_part_covers(
     const CatalogSequence &indep_seq) const {
   if (!main_piece_.has_value()) {

@@ -102,13 +102,20 @@ struct CorrespondencePoint {
 
 struct TempoVariant {
   std::string id;
+  /// Game ticks per score tick, Q32.32 (below 1.0 the game plays faster).
   uint64_t ratio_q32 = (1ULL << 32);
   std::string hd_asset_path;
+  /// Points of the variant recording, in its native samples.
+  std::vector<CorrespondencePoint> correspondence_points;
 };
 
 struct CatalogSequence {
   std::string id;
   std::string piece_id;
+  /// Part of the piece this Sequence plays, when declared.
+  std::optional<uint32_t> part_id;
+  /// An alternative of its piece targets this Sequence.
+  bool is_alternative = false;
   std::string score_id;
   std::string hd_asset_path;
   uint64_t entry_point_samples = 0;

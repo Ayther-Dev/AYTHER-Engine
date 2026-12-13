@@ -2,10 +2,20 @@
 
 #include <ayther/ayther_core_ffi.h>
 
-#include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
+
+// The check aborts in every build type: `assert` is compiled out in the
+// RelWithDebInfo and Release presets the suite runs in.
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #cond);  \
+      std::abort();                                                            \
+    }                                                                          \
+  } while (false)
 
 namespace {
 
@@ -160,39 +170,39 @@ void test_main_music_lane() {
   Catalog cat = build_lane_catalog();
   LaneRouter router(cat);
   auto d1 = router.open_piece(0, 0, "m1");
-  assert(d1.size() == 1 && d1[0].kind == DecisionKind::open_piece);
-  assert(router.main_piece().has_value() &&
-         router.main_piece()->piece_id == "m1");
-  assert(router.main_piece()->tracked);
+  CHECK(d1.size() == 1 && d1[0].kind == DecisionKind::open_piece);
+  CHECK(router.main_piece().has_value() &&
+        router.main_piece()->piece_id == "m1");
+  CHECK(router.main_piece()->tracked);
 
   // T-LANE-2: replacement by another piece.
   auto d2 = router.open_piece(10, 10, "m2", false);
-  assert(d2.size() == 1 && d2[0].kind == DecisionKind::replace_piece);
-  assert(router.main_piece()->piece_id == "m2");
-  assert(!router.outgoing_main_crossfade().has_value());
+  CHECK(d2.size() == 1 && d2[0].kind == DecisionKind::replace_piece);
+  CHECK(router.main_piece()->piece_id == "m2");
+  CHECK(!router.outgoing_main_crossfade().has_value());
 
   // T-LANE-3: crossfade leaves outgoing piece untracked & muting only
   // non-incoming notes.
   auto d3 = router.open_piece(20, 20, "m1", true, 120);
-  assert(d3.size() == 2);
-  assert(d3[0].kind == DecisionKind::replace_piece);
-  assert(d3[1].kind == DecisionKind::start_crossfade);
-  assert(router.main_piece()->piece_id == "m1");
-  assert(router.main_piece()->tracked);
-  assert(router.outgoing_main_crossfade().has_value());
-  assert(router.outgoing_main_crossfade()->piece_id == "m2");
-  assert(!router.outgoing_main_crossfade()->tracked);
+  CHECK(d3.size() == 2);
+  CHECK(d3[0].kind == DecisionKind::replace_piece);
+  CHECK(d3[1].kind == DecisionKind::start_crossfade);
+  CHECK(router.main_piece()->piece_id == "m1");
+  CHECK(router.main_piece()->tracked);
+  CHECK(router.outgoing_main_crossfade().has_value());
+  CHECK(router.outgoing_main_crossfade()->piece_id == "m2");
+  CHECK(!router.outgoing_main_crossfade()->tracked);
 
   // Event 202 belongs to outgoing m2 (and NOT incoming m1), so it must be muted
   // during crossfade.
   auto eval_xf =
       router.evaluate_frame(21, 21, {make_event(21, 21, 0, 2, 202, 20, 67)});
-  assert(eval_xf.attributions.size() == 1);
-  assert(eval_xf.attributions[0].muted);
-  assert((eval_xf.mute_mask & ayther_chan_bit(0, 2)) != 0u);
+  CHECK(eval_xf.attributions.size() == 1);
+  CHECK(eval_xf.attributions[0].muted);
+  CHECK((eval_xf.mute_mask & ayther_chan_bit(0, 2)) != 0u);
 
   router.finish_main_crossfade();
-  assert(!router.outgoing_main_crossfade().has_value());
+  CHECK(!router.outgoing_main_crossfade().has_value());
 }
 
 void test_secondary_and_independents() {
@@ -202,36 +212,36 @@ void test_secondary_and_independents() {
   LaneRouter router(cat);
   (void)router.open_piece(0, 0, "m1");
   auto ds1 = router.open_piece(5, 5, "sec1");
-  assert(ds1.size() == 1 && ds1[0].kind == DecisionKind::open_piece);
-  assert(router.main_piece()->piece_id == "m1");
-  assert(router.secondary_piece()->piece_id == "sec1");
+  CHECK(ds1.size() == 1 && ds1[0].kind == DecisionKind::open_piece);
+  CHECK(router.main_piece()->piece_id == "m1");
+  CHECK(router.secondary_piece()->piece_id == "sec1");
 
   auto ds2 = router.open_piece(6, 6, "sec2");
-  assert(ds2.size() == 2);
-  assert(ds2[0].kind == DecisionKind::close_interruption);
-  assert(ds2[1].kind == DecisionKind::open_piece);
-  assert(router.secondary_piece()->piece_id == "sec2");
-  assert(router.main_piece()->piece_id == "m1");
+  CHECK(ds2.size() == 2);
+  CHECK(ds2[0].kind == DecisionKind::close_interruption);
+  CHECK(ds2[1].kind == DecisionKind::open_piece);
+  CHECK(router.secondary_piece()->piece_id == "sec2");
+  CHECK(router.main_piece()->piece_id == "m1");
 
   // T-LANE-5: independent sequence coexists with main_music and survives
   // replacement.
   auto di1 = router.open_independent(7, 7, "indep_drums");
-  assert(di1.size() == 1 && di1[0].kind == DecisionKind::open_independent);
-  assert(router.independents().size() == 1);
+  CHECK(di1.size() == 1 && di1[0].kind == DecisionKind::open_independent);
+  CHECK(router.independents().size() == 1);
 
   // Replace m1 with m2 (m2_part doesn't cover note 102 on ch 1).
   auto dr = router.open_piece(8, 8, "m2");
-  assert(!dr.empty());
-  assert(router.independents().size() == 1);
+  CHECK(!dr.empty());
+  CHECK(router.independents().size() == 1);
 
   // T-LANE-6: independent whose notes are covered by an active main_music part
   // is blocked / closed with 100 ms fade.
   (void)router.open_piece(9, 9, "m1");
   auto di_blocked = router.open_independent(10, 10, "indep_overlap");
-  assert(di_blocked.size() == 1);
-  assert(di_blocked[0].kind == DecisionKind::close_independent);
-  assert(di_blocked[0].reason == DecisionReason::independent_covered_by_part);
-  assert(di_blocked[0].fade_ms == 100);
+  CHECK(di_blocked.size() == 1);
+  CHECK(di_blocked[0].kind == DecisionKind::close_independent);
+  CHECK(di_blocked[0].reason == DecisionReason::independent_covered_by_part);
+  CHECK(di_blocked[0].fade_ms == 100);
 }
 
 void test_effects_lane_limits(const uint8_t limit) {
@@ -239,22 +249,22 @@ void test_effects_lane_limits(const uint8_t limit) {
   LaneRouter router(cat);
   for (uint8_t i = 0; i < limit; ++i) {
     auto d = router.open_effect(i, i, "eff_mid");
-    assert(d.size() == 1 && d[0].kind == DecisionKind::open_effect);
+    CHECK(d.size() == 1 && d[0].kind == DecisionKind::open_effect);
   }
-  assert(router.effects().size() == limit);
+  CHECK(router.effects().size() == limit);
 
   // Lower priority than all active (eff_low has priority 5 < 10) -> dropped.
   auto d_drop = router.open_effect(100, 100, "eff_low");
-  assert(d_drop.size() == 1 && d_drop[0].kind == DecisionKind::drop_effect);
-  assert(router.effects().size() == limit);
+  CHECK(d_drop.size() == 1 && d_drop[0].kind == DecisionKind::drop_effect);
+  CHECK(router.effects().size() == limit);
 
   // Equal or higher priority (eff_high has priority 20 >= 10) -> cuts oldest
   // lowest-priority and opens.
   auto d_cut = router.open_effect(101, 101, "eff_high");
-  assert(d_cut.size() == 2);
-  assert(d_cut[0].kind == DecisionKind::cut_effect_copy);
-  assert(d_cut[1].kind == DecisionKind::open_effect);
-  assert(router.effects().size() == limit);
+  CHECK(d_cut.size() == 2);
+  CHECK(d_cut[0].kind == DecisionKind::cut_effect_copy);
+  CHECK(d_cut[1].kind == DecisionKind::open_effect);
+  CHECK(router.effects().size() == limit);
 }
 
 void test_effects_copies_and_limits() {
@@ -266,13 +276,13 @@ void test_effects_copies_and_limits() {
   Catalog cat = build_lane_catalog(8);
   LaneRouter router(cat);
   // eff_low has max_copies = 2.
-  assert(router.open_effect(0, 0, "eff_low").size() == 1);
-  assert(router.open_effect(1, 1, "eff_low").size() == 1);
+  CHECK(router.open_effect(0, 0, "eff_low").size() == 1);
+  CHECK(router.open_effect(1, 1, "eff_low").size() == 1);
   auto d3 = router.open_effect(2, 2, "eff_low");
-  assert(d3.size() == 2);
-  assert(d3[0].kind == DecisionKind::cut_effect_copy);
-  assert(d3[1].kind == DecisionKind::open_effect);
-  assert(router.effects().size() == 2);
+  CHECK(d3.size() == 2);
+  CHECK(d3[0].kind == DecisionKind::cut_effect_copy);
+  CHECK(d3[1].kind == DecisionKind::open_effect);
+  CHECK(router.effects().size() == 2);
 }
 
 void test_voices_lane() {
@@ -281,22 +291,22 @@ void test_voices_lane() {
   LaneRouter router(cat);
 
   auto v1 = router.open_voice(0, 0, "voice_high"); // priority 50
-  assert(v1.size() == 1 && v1[0].kind == DecisionKind::open_voice);
-  assert(router.voice()->sequence_id == "voice_high");
+  CHECK(v1.size() == 1 && v1[0].kind == DecisionKind::open_voice);
+  CHECK(router.voice()->sequence_id == "voice_high");
 
   // Lower priority (10 < 50) -> rejected, original plays, protected HD stays.
   auto v_rej = router.open_voice(5, 5, "voice_low");
-  assert(v_rej.size() == 1);
-  assert(v_rej[0].kind == DecisionKind::reject_voice_lower_priority);
-  assert(router.voice()->sequence_id == "voice_high");
+  CHECK(v_rej.size() == 1);
+  CHECK(v_rej[0].kind == DecisionKind::reject_voice_lower_priority);
+  CHECK(router.voice()->sequence_id == "voice_high");
 
   // Finish high, open low (10), then equal priority (10 >= 10) replaces.
   router.finish_voice();
-  assert(!router.voice().has_value());
-  assert(router.open_voice(10, 10, "voice_low").size() == 1);
+  CHECK(!router.voice().has_value());
+  CHECK(router.open_voice(10, 10, "voice_low").size() == 1);
   auto v_eq = router.open_voice(12, 12, "voice_eq");
-  assert(v_eq.size() == 1 && v_eq[0].kind == DecisionKind::replace_voice);
-  assert(router.voice()->sequence_id == "voice_eq");
+  CHECK(v_eq.size() == 1 && v_eq[0].kind == DecisionKind::replace_voice);
+  CHECK(router.voice()->sequence_id == "voice_eq");
 }
 
 void test_muting_and_attribution() {
@@ -312,40 +322,60 @@ void test_muting_and_attribution() {
 
   auto eval1 = router.evaluate_frame(
       1, 0, {part_note, piece_only_note, unknown_note, shared_note});
-  assert(eval1.attributions.size() == 4);
+  CHECK(eval1.attributions.size() == 4);
   // Part note: main_music, muted.
-  assert(eval1.attributions[0].lane == LaneKind::main_music);
-  assert(eval1.attributions[0].muted);
+  CHECK(eval1.attributions[0].lane == LaneKind::main_music);
+  CHECK(eval1.attributions[0].muted);
   // Piece note not covered by any part: main_music, NOT muted.
-  assert(eval1.attributions[1].lane == LaneKind::main_music);
-  assert(!eval1.attributions[1].muted);
+  CHECK(eval1.attributions[1].lane == LaneKind::main_music);
+  CHECK(!eval1.attributions[1].muted);
   // Unknown note: fallback to effects, NOT muted.
-  assert(eval1.attributions[2].lane == LaneKind::effects);
-  assert(!eval1.attributions[2].muted);
+  CHECK(eval1.attributions[2].lane == LaneKind::effects);
+  CHECK(!eval1.attributions[2].muted);
   // Multi-lane score note (shared_music + eff_shared) without active match ->
   // effects (RF-9.5).
-  assert(eval1.attributions[3].lane == LaneKind::effects);
-  assert(!eval1.attributions[3].muted);
+  CHECK(eval1.attributions[3].lane == LaneKind::effects);
+  CHECK(!eval1.attributions[3].muted);
 
   // RF-1.7: disabling HD playback returns original notes from the same frame.
   router.set_sequence_hd_active("m1_part_strings", false);
   auto eval_hd_off = router.evaluate_frame(2, 0, {part_note});
-  assert(!eval_hd_off.attributions[0].muted);
-  assert(eval_hd_off.mute_mask == 0u);
+  CHECK(!eval_hd_off.attributions[0].muted);
+  CHECK(eval_hd_off.mute_mask == 0u);
+
+  // `assert` is off in release builds: these checks abort on their own.
+  const auto require = [](const bool ok, const char *what) {
+    if (!ok) {
+      std::fprintf(stderr, "FAIL: %s\n", what);
+      std::abort();
+    }
+  };
+  router.set_sequence_hd_active("m1_part_strings", true);
+  require(router.evaluate_frame(2, 0, {part_note}).mute_mask != 0u,
+          "the part mutes its note again with HD on");
+
+  // D-8: a tempo with no variant and `no_variant = original` releases the
+  // original; back at the score's tempo, the part mutes it again.
+  router.set_main_tempo_fallback(true);
+  require(router.evaluate_frame(2, 0, {part_note}).mute_mask == 0u,
+          "tempo fallback releases the original");
+  router.set_main_tempo_fallback(false);
+  require(router.evaluate_frame(2, 0, {part_note}).mute_mask != 0u,
+          "back at the score's tempo the part mutes again");
 
   // Unreplaced score: attributed to main_music via unique catalog lane, never
   // muted.
   router.reset();
   const NoteEvent unreplaced_note = make_event(3, 0, 0, 4, 601, 60, 62);
   auto eval_unrepl = router.evaluate_frame(3, 0, {unreplaced_note});
-  assert(eval_unrepl.attributions[0].lane == LaneKind::main_music);
-  assert(!eval_unrepl.attributions[0].muted);
+  CHECK(eval_unrepl.attributions[0].lane == LaneKind::main_music);
+  CHECK(!eval_unrepl.attributions[0].muted);
 
   // Leading candidate attribution when no active piece is open (RF-9.4).
   auto eval_lead = router.evaluate_frame(4, 0, {unknown_note}, {}, "sec1",
                                          LaneKind::secondary_music);
-  assert(eval_lead.attributions[0].lane == LaneKind::secondary_music);
-  assert(eval_lead.attributions[0].owner_piece_id == "sec1");
+  CHECK(eval_lead.attributions[0].lane == LaneKind::secondary_music);
+  CHECK(eval_lead.attributions[0].owner_piece_id == "sec1");
 }
 
 void test_arbitrator_order() {
@@ -372,13 +402,13 @@ void test_arbitrator_order() {
 
   // Include a duplicate of d3 to verify single application.
   auto ordered = arbitrate_frame_decisions({d5_a, d4, d3, d5_b, d2, d3, d1});
-  assert(ordered.size() == 6);
-  assert(ordered[0].kind == DecisionKind::restore_state);
-  assert(ordered[1].kind == DecisionKind::replace_piece);
-  assert(ordered[2].kind == DecisionKind::segment_transition);
-  assert(ordered[3].kind == DecisionKind::relocate);
-  assert(ordered[4].kind == DecisionKind::late_entry);
-  assert(ordered[5].kind == DecisionKind::resumption);
+  CHECK(ordered.size() == 6);
+  CHECK(ordered[0].kind == DecisionKind::restore_state);
+  CHECK(ordered[1].kind == DecisionKind::replace_piece);
+  CHECK(ordered[2].kind == DecisionKind::segment_transition);
+  CHECK(ordered[3].kind == DecisionKind::relocate);
+  CHECK(ordered[4].kind == DecisionKind::late_entry);
+  CHECK(ordered[5].kind == DecisionKind::resumption);
 }
 
 } // namespace

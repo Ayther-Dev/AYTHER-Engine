@@ -103,6 +103,7 @@ pub fn build_rnf3_max_pack() -> AudioPack {
         .map(|i| Sequence {
             id: format!("seq_{i}"),
             piece_id: Some("piece_rnf3_max".to_owned()),
+            part_id: Some(i as u32 + 1),
             score_id: "score_0".to_owned(),
             hd_asset_path: format!("audio/hd/rnf3_part_{i}.ogg"),
             fixed: i % 2 == 0,
@@ -210,6 +211,78 @@ pub fn build_rnf3_max_pack() -> AudioPack {
             soundfont: Vec::new(),
         },
         scores,
+    }
+}
+
+/// A pack with one main-music piece, its Sequence and its score made of
+/// `notes` (one segment, no loop). Spec 015 AL-0.04: session-level tests
+/// build the score from what the detector heard.
+pub fn build_single_piece_pack(content_identity: &str, notes: Vec<ScoreNote>) -> AudioPack {
+    let end = notes.iter().map(|n| n.end_tick).max().unwrap_or(1).max(1);
+    let piece = Piece {
+        id: "piece_single".to_owned(),
+        lane: LaneKind::MainMusic,
+        score_id: "score_single".to_owned(),
+        parts: vec![Part {
+            id: 1,
+            name: "all".to_owned(),
+            fixed: true,
+            independent: false,
+        }],
+        priority: 10,
+        crossfade_ms: 50,
+        no_variant: NoVariantPolicy::HdUnsynced,
+        alternatives: Vec::new(),
+    };
+    let sequence = Sequence {
+        id: "seq_single".to_owned(),
+        piece_id: Some("piece_single".to_owned()),
+        part_id: Some(1),
+        score_id: "score_single".to_owned(),
+        hd_asset_path: "audio/hd/single.ogg".to_owned(),
+        fixed: true,
+        independent: false,
+        entry_point_samples: 0,
+        fade_in_ms: 5,
+        fade_out_ms: 100,
+        volume_eighth_db: 0,
+        no_variant: NoVariantPolicy::HdUnsynced,
+        conditions: Vec::new(),
+        correspondence_points: Vec::new(),
+        tempo_variants: Vec::new(),
+    };
+    AudioPack {
+        catalog: AudioCatalog {
+            format: FormatHeader {
+                version_major: AUDIO_PACK_FORMAT_MAJOR,
+                version_minor: AUDIO_PACK_FORMAT_MINOR,
+                fingerprint_contract: "ayther-fp-v1".to_owned(),
+                content_identity: content_identity.to_owned(),
+            },
+            lanes: LanesConfig {
+                effects: EffectsLaneConfig {
+                    max_simultaneous: MAX_EFFECTS_LANE_LIMIT,
+                },
+            },
+            piece: vec![piece],
+            sequence: vec![sequence],
+            unreplaced_score: Vec::new(),
+            soundfont: Vec::new(),
+        },
+        scores: vec![Score {
+            id: "score_single".to_owned(),
+            capture_fps_num: 60,
+            capture_fps_den: 1,
+            notes,
+            segments: vec![ScoreSegment {
+                id: 1,
+                name: "all".to_owned(),
+                start_tick: 0,
+                end_tick: end,
+            }],
+            traversals: Vec::new(),
+            loop_region: None,
+        }],
     }
 }
 

@@ -45,3 +45,89 @@ The audio recognition domain lives in `src/audio_recognition/` as a pure C++20 i
 | RF-14 (Pack format, 48 kHz) | `audio_pack`, `audio_hd_mixer.h` | `ayther_pack_ffi_test`, `ayther_audio_recognition_mixer_sf_test` |
 | RF-15 (Unified paths, Lab API) | `pipeline.*`, `audio_recognition.hpp`, `ayther_recording.*` | `ayther_audio_recognition_unified_test` |
 | RF-16 (Observation 2.0) | `audio_observation_v2.hpp`, `observation.cpp` | `ayther_audio_recognition_unified_test` |
+
+## 4. In the Session
+
+Spec 015 (AL-0.04 to AL-0.07, AL-1.07 to AL-1.09) connects the model to
+`AytherSession`. The session decides nothing itself: it feeds the model and
+plays what the model decides.
+
+- **Feeding (`session/audio_recognition_adapter.*`).** With a pack whose audio
+  is the current format, every produced frame's chip writes go to the v2 note
+  detector and its note events to `RecognitionPipeline`, in the same frame as
+  the other detectors. The result is in `FrameView`: `audio_decisions`
+  (Observation 2.0 records, the same `RecognitionEngine` returns),
+  `audio_model_mute_mask`, `audio_game_volume_factor`,
+  `audio_model_voice_count` and `audio_notes` (the note events the model
+  received, DT-3).
+- **Playing (`session/audio_decision_player.*`).** Each decision becomes mixer
+  commands:
+  - opening, restart and replacement of a piece start its fixed Sequences at
+    their entry point (a replacement stops the lane's other pieces first);
+  - late entry, resumption, relocation and loop wrap start each Sequence at
+    the score position the model decided (`score_tick`); a dynamic part that
+    is not playing is not started by them;
+  - a part entry starts that part's Sequence, a part close stops it;
+  - piece, interruption and independent closes and crossfade starts stop with
+    the decision's fade or the Sequence's `fade_out_ms`;
+  - independent and voice openings start their Sequence (a voice replacement
+    stops the previous voice); an effect opening starts a new copy, and a copy
+    cut stops the oldest;
+  - a tempo-variant change (D-8) carries the new `tempo_mode` and
+    `variant_index`: in `variant` mode every voice of the piece or Sequence
+    moves to its variant's recording with the decision's crossfade, at the
+    same score position; in `original_fallback` the HD goes with the
+    decision's fade and the voices are kept silent, and the piece mutes
+    nothing so the original sounds; back in `score_tempo` the recordings come
+    back where the music is; `hd_unsynced` leaves what plays. While a piece is
+    on a variant or silent, what enters, relocates or resumes follows it. A
+    new pass of the piece starts at the score's tempo;
+  - the other decisions (drops, rejections, note attribution and muting,
+    state restore, segment and condition changes) play nothing.
+
+  A part maps to the Sequence that names it in `part_id` (with a single part,
+  the piece's Sequence). Positions are native samples of each asset: the
+  entry point and correspondence points as authored, plus the time the score
+  or the game advanced converted at the asset's own sample rate, which the
+  mixer reads from the file (48 kHz if it does not load). The model's own
+  `hd_sample_pos` in decisions is computed at its 48 kHz pipeline rate and is
+  informative only; what plays is the session's position. Model voices use the mixer's `effect` category, and
+  `voice` for the voices lane, so the exclusive music categories never
+  replace them.
+- **Muting.** The model's mute mask silences the original channels it
+  replaces: with the voice router, by the frame of each key-on; without it,
+  on the next frame, because the mask reaches the core before the frame runs.
+- **HD off.** With the HD gate closed or the Assets bypass on, the model keeps
+  following the music, and nothing plays. When HD comes back, every voice the
+  model keeps resumes at the position it would have reached, with a 5 ms fade.
+- **Restarts.** A reset, a seek, a fresh HD session or a pack change stops
+  every model voice and starts the model over. A replay seeds the detector
+  with the take's chip settings at the frame it starts from: the take's own
+  (ARP v12 snapshot, or the v9 FM shadow of an older take) at frame 0, or
+  those rebuilt from the replay's write cache at a keyframe.
+- **Takes (ARP v12).** The session keeps the live game's chip settings (FM,
+  PSG, DAC and the channels it trusts) and writes them into every take it
+  records, next to the v9 FM shadow; a split or crop gets the settings at its
+  first frame, rebuilt from the write cache (empty when the cache does not
+  cover it). So what already sounds when a take starts, PSG and DAC
+  included, is recognized when it is replayed.
+- **Replays (T-EQ-2).** The frames a replay runs bare (a seek's
+  re-simulation, unheard, and the catch-up's, heard) are fed to the model too,
+  so the replay of a take decides and plays in every frame what the live game
+  did (`ayther_audio_recognition_session_test`).
+- **Note capture (E-3).** `set_audio_note_capture(true)` runs the detector
+  without an audio pack, so `audio_notes` is published without HD or
+  decisions. The Lab builds a score from it with the pack builder's E-2
+  ([Audio pack format](AUDIO_PACK_FORMAT.md#71-a-score-from-note-events-e-2)).
+- **Preview (DT-4).** `set_audio_pack_memory` loads authored audio from memory
+  and plays it by this same path, with the HD assets read from disk.
+
+Known limits, open in spec 015:
+
+- A piece the game plays at another tempo from its first notes starts in its
+  variant or fallback mode inside the tracker (the session tempo hypothesis)
+  with no `tempo_variant_change`, so the session plays the authored recording
+  until the next change.
+- Conditions and alternatives (RF-10, D-30) are not evaluated in the session:
+  the catalog it builds from the pack does not load them and the pipeline
+  ignores condition values.

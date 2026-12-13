@@ -199,6 +199,35 @@ Loading a native library executes code under platform-loader rules and is not
 a sandbox or trust decision. Core probing applies only to the libretro provider;
 the Tessera provider is linked at build time and is not probed.
 
+## Audio pack builder and recognized audio
+
+`engine/audio_pack_builder.hpp` (`ayther::engine::AudioPackBuilder`) wraps the
+`ayther_audio_pack_builder_*` C ABI. It writes `audio/catalog.toml` and
+`audio/scores.bin` to a folder or to memory, and builds a score from note
+events (E-2). The rules are in
+[Audio pack format](AUDIO_PACK_FORMAT.md#7-writing-a-pack).
+
+- The builder owns its description; the C++ wrapper is move-only and frees
+  it. `serialize()` returns owned copies of both files.
+- Every write is validated by the same reader the session uses. A rejection
+  writes nothing and reports the stable code and a localized message (`en`,
+  `es`). A pack the builder writes is a pack `set_pack` and
+  `set_audio_pack_memory` accept.
+- The builder is not thread-safe; use one per thread.
+
+`AytherSession` publishes the audio the model decides and the notes it hears:
+
+| Operation or field | Contract |
+|---|---|
+| `FrameView::audio_decisions`, `audio_decision_count` | Observation 2.0 records of the frame; valid until the next `step()` |
+| `FrameView::audio_model_mute_mask`, `audio_game_volume_factor`, `audio_model_voice_count` | The model's mute of original channels, game-volume factor and HD voices playing |
+| `FrameView::audio_notes`, `audio_note_count` | The note events the model received this frame (`AytherAudioNoteEventV2`); valid until the next `step()` |
+| `set_audio_note_capture(bool)` | Runs the note detector without an audio pack, so `audio_notes` is published; it decides and plays nothing |
+| `set_audio_pack_memory(catalog, scores, len, asset_root)` | Replaces the pack's audio with one from memory, validated as a pack's; HD assets are read from disk under `asset_root`; a rejection changes nothing |
+| `clear_audio_pack_memory()`, `audio_pack_memory_active()` | Back to the pack's audio, and whether the memory pack is active |
+
+These operations are called from the session's thread, like `step()`.
+
 ## Audio QA observation
 
 `engine/audio_observer.hpp` publishes borrowed views of audio facts, causes,

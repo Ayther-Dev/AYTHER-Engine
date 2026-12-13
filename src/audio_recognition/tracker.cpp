@@ -284,6 +284,9 @@ TrackerStepResult ScoreTracker::process_frame(
       td.sequence_id = is_piece_ ? std::string{} : owner_id_;
       td.kind = DecisionKind::tempo_variant_change;
       td.fade_ms = tup.crossfade_ms;
+      td.tempo_mode = tup.mode;
+      td.variant_index =
+          tup.variant_index ? static_cast<int32_t>(*tup.variant_index) : -1;
       td.score_tick = cursor_tick_;
       res.decisions.push_back(std::move(td));
     }
@@ -480,6 +483,9 @@ TrackerStepResult ScoreTracker::process_frame(
         td.sequence_id = is_piece_ ? std::string{} : owner_id_;
         td.kind = DecisionKind::tempo_variant_change;
         td.fade_ms = tup.crossfade_ms;
+        td.tempo_mode = tup.mode;
+        td.variant_index =
+            tup.variant_index ? static_cast<int32_t>(*tup.variant_index) : -1;
         td.score_tick = cursor_tick_;
         res.decisions.push_back(std::move(td));
       }

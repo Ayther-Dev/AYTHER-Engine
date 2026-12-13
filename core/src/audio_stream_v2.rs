@@ -216,6 +216,27 @@ impl NoteStreamDetectorV2 {
         }
     }
 
+    /// The chip settings the detector holds now, with the channels it trusts:
+    /// what [`Self::seed_chip_settings`] takes to resume from this point
+    /// (spec 015, `.arp` v12 takes).
+    pub fn chip_settings(&self) -> ChipSettingsSnapshot {
+        let mask = |trusted: &[bool]| {
+            trusted
+                .iter()
+                .enumerate()
+                .fold(0u8, |m, (ch, &t)| if t { m | (1u8 << ch) } else { m })
+        };
+        ChipSettingsSnapshot {
+            fm_regs: self.fm_regs,
+            psg_freq: self.psg_freq,
+            psg_atten: self.psg_atten,
+            dac_enabled: u8::from(self.dac_enabled),
+            fm_trusted_mask: mask(&self.fm_trusted),
+            psg_trusted_mask: mask(&self.psg_trusted),
+            dac_trusted: u8::from(self.dac_trusted),
+        }
+    }
+
     /// Processes one frame of `AudioWrite`s ordered by intra-frame `cycle`.
     pub fn process_frame(&mut self, frame: u32, writes: &[AudioWrite]) {
         self.frame = frame;

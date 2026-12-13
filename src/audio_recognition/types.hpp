@@ -80,6 +80,19 @@ enum class DecisionReason : uint8_t {
   note_unclaimed_or_multi_lane,
 };
 
+/// How the HD audio of a tracked piece or Sequence follows the game's tempo
+/// (D-8 of spec 013).
+enum class TempoMode : uint8_t {
+  /// The game plays at the score's tempo: the authored recording.
+  score_tempo = 0,
+  /// A declared tempo variant matches: its recording, at the same position.
+  variant = 1,
+  /// No variant and `no_variant = hd_unsynced`: the recording keeps playing.
+  hd_unsynced = 2,
+  /// No variant and `no_variant = original`: HD off, the original sounds.
+  original_fallback = 3,
+};
+
 struct Decision {
   uint32_t frame = 0;
   GameTick tick = 0;
@@ -97,6 +110,10 @@ struct Decision {
   uint8_t chip = 0;
   uint8_t channel = 0;
   uint64_t note_signature = 0;
+  /// `tempo_variant_change`: the new mode and, in `variant` mode, the index
+  /// of the variant in the Sequence's `tempo_variants` (-1 otherwise).
+  TempoMode tempo_mode = TempoMode::score_tempo;
+  int32_t variant_index = -1;
 };
 
 struct NoteAttribution {

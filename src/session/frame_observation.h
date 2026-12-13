@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -121,13 +123,49 @@ is_cell_in_active_area(int screen_x, int screen_y,
          screen_y < mode.active_height && (screen_y + 8) > 0;
 }
 
+/// Content hash and transparency of each VRAM tile, kept between frames
+/// (spec 014, IR-8.05). A tile is recomputed only when its 32 bytes change;
+/// the bytes are compared once per frame and pattern index, however many
+/// cells use it.
+class TileHashCacheV2 {
+public:
+  static constexpr std::size_t kPatterns = 2048;
+
+  struct Value {
+    std::uint64_t content_hash = 0;
+    bool transparent = false;
+  };
+
+  /// Starts a frame: every tile is compared again on its first use.
+  void begin_frame() noexcept;
+  /// The hash of `tile` (32 bytes) at `pattern` (< kPatterns).
+  [[nodiscard]] Value lookup(std::uint16_t pattern,
+                             std::span<const std::uint8_t> tile);
+  /// Tiles hashed since the cache was created or the counter was reset.
+  [[nodiscard]] std::uint64_t recomputed() const noexcept {
+    return recomputed_;
+  }
+  void reset_counter() noexcept { recomputed_ = 0; }
+
+private:
+  struct Slot {
+    std::array<std::uint8_t, 32> bytes{};
+    Value value{};
+    std::uint32_t checked_generation = 0;
+    bool valid = false;
+  };
+  std::vector<Slot> slots_ = std::vector<Slot>(kPatterns);
+  std::uint32_t generation_ = 1;
+  std::uint64_t recomputed_ = 0;
+};
+
 /// Build v2 observed cells for Plane A and Plane B from VDP memory.
-/// Does not modify legacy v1 collect() (DT-9).
-[[nodiscard]] std::vector<ObservedCellV2>
-build_plane_cells_v2(std::span<const std::uint8_t> vram,
-                     std::span<const std::uint8_t> vsram,
-                     std::span<const std::uint8_t> regs, const VideoMode &mode,
-                     const WindowRect &window);
+/// Does not modify legacy v1 collect() (DT-9). With `cache`, tile hashes
+/// come from it (IR-8.05); the cells are the same either way.
+[[nodiscard]] std::vector<ObservedCellV2> build_plane_cells_v2(
+    std::span<const std::uint8_t> vram, std::span<const std::uint8_t> vsram,
+    std::span<const std::uint8_t> regs, const VideoMode &mode,
+    const WindowRect &window, TileHashCacheV2 *cache = nullptr);
 
 /// Translate raw SPRITE_OUTCOME flags for a single sprite into excuse status
 /// and reason (IR-2.12). Only non-drawn sprites with DROP_LINE, DROP_PIXEL, or

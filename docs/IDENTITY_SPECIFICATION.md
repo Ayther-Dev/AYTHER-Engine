@@ -500,6 +500,53 @@ Packs declaring `[identity] contract = 2` use the v2 identities (`core/src/ident
 - **Quorum arithmetic (`ayther_quorum_required`, `ayther_quorum_met`):**
   - `required = max(ceil(threshold_pct * visible_significant / 100), min(4, visible_significant))`, clamped to `visible_significant` (`0` when `visible_significant == 0`).
 
+- **Frame diagnosis (`AytherSession::diagnose_recognition_v2`, `include/ayther/engine/recognition_diag.hpp`):**
+  - Runs only when called (RF-1.6): it repeats the v2 Drawing recognition of the current frame without touching the recognition state, so the same frame and catalog give the same result (RF-1.5).
+  - The catalog is the loaded pack's v2 Drawings, or the `PackPlaneSet` list passed in (an authoring tool's Drawings with their `members_v2`).
+  - Returns a `RecognitionFrameDiag`: the near-matches (at most 50, with `total_candidates`, sorted by matched members) with each member's state, and `losses`, the candidates that lost by rank or tie-break with the winner and the `RecognitionTieCriterion` (RF-1.4).
+
+### v2 matching rules
+
+The rules below apply to every element of a contract 2 pack. Contract 1 packs keep the frozen v1 matcher.
+
+- **Members.**
+  - A member is *transparent* when every pixel uses color index 0, whatever the palette holds. A plane cell that points at pattern 0 is also transparent.
+  - A member is *significant* when it is not transparent. Every size and match count uses only significant members.
+  - A member is *visible* when at least one of its pixels falls in the active display area and the hardware does not hide it (Window over plane A, sprite masking, or per-line sprite drop). A partly visible member is compared whole, because its full content is in VRAM. A member is excused only when it is not visible at all.
+- **Exact rule.** Every visible significant member matches, and there is at least one. Transparent members are always excused.
+- **What a member must match.**
+  - Drawing cells: the v2 content hash, the palette line, and both flip bits, at the exact relative position.
+  - Pose sprites: the v2 sprite hash (with its dimensions) and the flip bits that correspond to the orientation being tested, at the exact relative offset. Poses never require the palette and are tried in all four mirror orientations.
+- **Partial matching (quorum).**
+  - It is opt-in per element (`quorum`, `quorum_pct` from 50 to 100, default 90) and only adds: an element is recognized if it meets the exact rule *or* the quorum rule. At 100 % it behaves as the exact rule.
+  - `required = ceil(quorum_pct × visible_significant / 100)`, and at least `min(4, significant)` members must match. A member occupied by another element counts as not matched and stays in the denominator.
+  - Every matched member must still be at its exact relative position.
+- **Palette-free Drawings (`palette_free`).** Other palettes are accepted, but the change must be uniform: each palette of the capture maps to a single palette on screen. A cell that breaks that mapping does not count as matched.
+- **Mirror (`mirror`).** A Drawing is tried horizontally mirrored only when the author allows it. Mirrored members swap their column and their horizontal flip bit.
+- **Resolution.**
+  - Ranks resolve from highest to lowest. A partial match of a higher rank beats a complete match of a lower rank.
+  - Inside a rank, among candidates sharing at least one member, the winner is chosen by, in order: complete before partial; more matched significant members; larger area (Drawing cells, or the pixels of the Pose rectangle); lower element id.
+  - Members claimed by a winner are no longer available. Candidates that used them are evaluated again with what remains.
+  - A recognized element is replaced over its whole area. Cells it does not match, which no element claims and which show other content, keep their original content (R-7).
+- **Near-matches (R-16).** A near-match is a candidate that is not recognized but has at least one matched significant member, anchored on that member. A frame lists at most 50, with the total, without repeating element and position, sorted by matched members.
+
+### Member states
+
+`RecognitionMemberStatus` (`include/ayther/engine/recognition_diag.hpp`) gives the state of each member in a diagnosis. The first four states exist in v1 and v2; the rest are v2 only.
+
+| State | Value | Meaning | Counts as |
+| --- | ---: | --- | --- |
+| `Matched` | 0 | Content, palette and flips agree at the expected position | matched |
+| `DifferentContent` | 1 | The cell or sprite at the expected position has another content hash, or a deformed (scrolled) cell is not at the expected screen position | not matched |
+| `Occupied` | 2 | The member's cell or sprite was claimed by an element that won before; the diagnosis names it and its rank | not matched, stays in the denominator |
+| `NotVisible` | 3 | No pixel of the member is visible: off screen, under the Window, masked or dropped. The diagnosis gives the reason | excused |
+| `DifferentPalette` | 4 | Same content and flips, but another palette line (or one that breaks the uniform mapping of a palette-free Drawing) | not matched |
+| `DifferentFlip` | 5 | Same content, but other flip bits (the palette is not checked once the flips differ) | not matched |
+| `ExcusedTransparent` | 6 | The member is transparent and the screen shows nothing there | excused |
+| `TransparentWithScreenContent` | 7 | The member is transparent but the screen shows other content there. It does not prevent recognition; that content is kept under R-7 | excused |
+
+The tie-break criterion reported for a loss (`RecognitionTieCriterion`) is `Rank`, `CompleteBeforePartial`, `MoreMatched`, `LargerArea` or `LowerId`, in the order above. `Placement` marks the same element found at two overlapping places.
+
 ### Published v2 KAT vectors
 
 | Vector | Expected 64-bit hash |

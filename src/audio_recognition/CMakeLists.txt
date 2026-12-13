@@ -20,13 +20,20 @@ add_library(audio_recognition STATIC
 )
 
 target_include_directories(audio_recognition PUBLIC
-    "${PROJECT_SOURCE_DIR}/src"
-    "${PROJECT_SOURCE_DIR}/include"
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>"
+    "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
 )
 
-target_link_libraries(audio_recognition PUBLIC
-    Ayther::core
+# Spec 015 AL-0.05: the session links the recognition model, so the
+# installed Ayther::engine needs it too (exported with it, cmake/AytherInstall).
+# Like ayther_engine: Ayther::core is linked only in the build tree; the
+# installed package provides it (AytherConfig.cmake).
+target_link_libraries(audio_recognition PRIVATE
+    $<BUILD_INTERFACE:Ayther::core>
 )
+set_target_properties(audio_recognition PROPERTIES
+    EXPORT_NAME audio_recognition
+    OUTPUT_NAME ayther_audio_recognition)
 
 target_compile_features(audio_recognition PUBLIC cxx_std_20)
 ayther_instrument_target(audio_recognition)

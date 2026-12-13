@@ -55,8 +55,10 @@
 #include "emulation_generation.h" // EmulationGeneration (D-4)
 #include "engine/input.hpp"       // typed public joypad input contract
 #include "engine/pack.hpp" // typed, non-owning pack boundary for frontends
+#include "engine/recognition_diag.hpp" // RecognitionFrameDiag (spec 014, RF-1)
 #include <ayther/engine/audio_hd_state.hpp>
 #include <ayther/engine/audio_initial_snapshot.hpp>
+#include <ayther/engine/audio_observation_v2.hpp>
 #include <ayther/engine/audio_observer.hpp>
 #include <ayther/engine/audio_production_limit.hpp>
 #include <ayther/engine/native_emulation.hpp>
@@ -66,6 +68,7 @@
 namespace ayther {
 
 struct AytherRecording; // ayther_recording.h — deterministic .arp take (R7)
+struct PackPlaneSet;    // ayther_components_toml.h — a pack Drawing
 namespace session {
 struct RecordedFrameObservation;
 }
@@ -436,6 +439,27 @@ struct FrameView {
   uint32_t audio_mute_mask = 0;
   const AytherAudioActiveSub *audio_active_subs = nullptr;
   uint32_t audio_active_sub_count = 0;
+
+  // -- Audio recognition (spec 013 M-20, spec 015 AL-0.05): what the model
+  //    decided this frame from the chip writes, with a pack whose audio is
+  //    the current format. Empty without such a pack. The records are the
+  //    same `RecognitionEngine` returns. Valid until the next step().
+  const engine::AudioObservation2Record *audio_decisions = nullptr;
+  uint32_t audio_decision_count = 0;
+  /// Channels the model mutes this frame (bit = chip * 8 + channel).
+  uint32_t audio_model_mute_mask = 0;
+  /// The model's game-volume factor (RF-9.7 of spec 013), 1 without a pack.
+  float audio_game_volume_factor = 1.0f;
+  /// HD voices the model's decisions keep playing after this frame (spec
+  /// 015 AL-0.05), 0 without a pack.
+  uint32_t audio_model_voice_count = 0;
+  /// The note events the recognition model received this frame (spec 015
+  /// E-3, DT-3): the source the Lab captures scores from, the one that
+  /// decides in the game. Present with a pack whose audio is the current
+  /// format, or with set_audio_note_capture on; HD audio off does not stop
+  /// them. Valid until the next step().
+  const AytherAudioNoteEventV2 *audio_notes = nullptr;
+  uint32_t audio_note_count = 0;
 
   // -- A/B/Window plane coverage: nametable cells with tile != 0.
   //    For the Plane A / Plane B / Window lanes of the Edit timeline.
@@ -1481,6 +1505,31 @@ public:
   uint32_t widescreen_effective() const noexcept;
 
   void set_voice_router(bool on) noexcept;
+
+  /// Spec 015 E-3 (DT-3): with it on, the session runs the note detector of
+  /// the recognition model even without an audio pack, so FrameView carries
+  /// the note events of every frame (`audio_notes`). The Lab turns it on to
+  /// capture a score from a take. Off by default; a pack with audio runs the
+  /// detector anyway.
+  void set_audio_note_capture(bool on);
+  [[nodiscard]] bool audio_note_capture() const noexcept;
+
+  /// Spec 015 DT-4: the audio of the Lab's preview, as a pack in memory
+  /// (`audio/catalog.toml` text and `audio/scores.bin` bytes, as
+  /// `ayther::engine::AudioPackBuilder::serialize` returns them). It is
+  /// opened and validated as a pack's audio is, and replaces it until
+  /// cleared: the preview plays by the game's path (RF-5.1). The HD assets
+  /// are read from disk, relative to `asset_root`. A rejected pack leaves the
+  /// session as it was and fails with the stable code of
+  /// AUDIO_PACK_FORMAT.md section 6 (`"CODE: message"`).
+  Result<void> set_audio_pack_memory(std::string_view catalog_toml,
+                                     const uint8_t *scores_bin,
+                                     size_t scores_len,
+                                     const std::string &asset_root);
+  /// Back to the audio of the loaded pack (none without one).
+  void clear_audio_pack_memory();
+  /// Whether an in-memory audio pack is active.
+  [[nodiscard]] bool audio_pack_memory_active() const noexcept;
   bool voice_router() const noexcept;
 
   /// Router telemetry: router frames advanced, chip frames consumed (with
@@ -2774,7 +2823,8 @@ public:
 
   /// Elements recognized in the last produced frame, sorted and without
   /// repeats: the Drawings (plane sets, v1 and v2) and the Poses of the
-  /// sprite substitutions (their pose_key; the element id with contract 2).
+  /// sprite substitutions (their pose_key; with contract 2 the identity v1
+  /// gives the same `[[pose]]`, IR-11.11).
   /// The acceptance runner compares them with the reference (spec 014,
   /// RF-19.3). Elements without an HD asset are recognized too.
   [[nodiscard]] std::vector<uint64_t> recognized_element_ids() const;
@@ -2788,10 +2838,24 @@ public:
   /// returns the best candidate's matched/visible counts and failing members.
   [[nodiscard]] std::string diagnose_plane_set_v1(uint64_t set_id) const;
 
+  /// Spec 014 (RF-1, IR-10.01..10.03): diagnoses the current frame with the
+  /// identity v2 rules, on demand (RF-1.6: nothing runs unless called). It
+  /// repeats the v2 Drawing recognition of the frame and returns its
+  /// near-matches (R-16: at most 50, with the total) and the candidates that
+  /// lost by rank or tie-break. With `drawings` the catalog is built from
+  /// them (the Lab's authored Drawings with their `members_v2`); with
+  /// nullptr, the loaded pack's v2 catalog. Same frame and catalog, same
+  /// result (RF-1.5).
+  [[nodiscard]] engine::RecognitionFrameDiag diagnose_recognition_v2(
+      const std::vector<PackPlaneSet> *drawings = nullptr) const;
+
 private:
   AytherSession(); ///< use create()
   const FrameView &
   produce_frame(); ///< run+build a frame (shared by step/rewind)
+  /// Spec 015 AL-0.05: (re)creates the audio recognition model over the
+  /// pack's current-format audio, or drops it without one.
+  void rebuild_audio_adapter_v2();
   void replay_capture_key(uint32_t key); ///< stash a replay keyframe (R7d)
   /// R7e: the best starting point for a seek to `target` (the greatest of: the
   /// initial state, a runtime keyframe, a baked .arp keyframe). It decompresses

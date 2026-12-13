@@ -33,6 +33,14 @@ OpeningRecognizer::OpeningRecognizer(const Catalog &catalog,
 
 void OpeningRecognizer::reset() { windows_.clear(); }
 
+void OpeningRecognizer::discard_windows_of(const std::string &piece_id) {
+  const auto &pieces = catalog_.pieces();
+  std::erase_if(windows_, [&](const PendingWindow &w) {
+    return w.piece_index < pieces.size() &&
+           pieces[w.piece_index].id == piece_id;
+  });
+}
+
 OpeningResult
 OpeningRecognizer::process_frame(const uint32_t frame,
                                  const GameTick frame_tick,

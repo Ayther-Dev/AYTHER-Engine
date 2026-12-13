@@ -13,8 +13,11 @@ foreach(_source IN ITEMS
         audio_fixture_rnf3_build_test.cpp
         audio_fixture_smoke_test.cpp
         audio_pack_ffi_test.cpp
+        audio_pack_builder_test.cpp
         audio_recognition_catalog_test.cpp
         audio_stream_v2_ffi_test.cpp
+        audio_recognition_adapter_test.cpp
+        audio_decision_player_test.cpp
         audio_write_cycle_contract_test.cpp
         band_carry_test.cpp
         bg_capture_window_test.cpp
@@ -48,12 +51,14 @@ foreach(_source IN ITEMS
         parsed_sprite_join_test.cpp
         plane_set_match_test.cpp
         plane_set_match_v2_test.cpp
+        drawing_pair_match_v2_test.cpp
         plane_set_match_diag_test.cpp
         plane_set_order_test.cpp
         plane_bands_test.cpp
         raster_bands_test.cpp
         recognition_bench_test.cpp
         recognition_accept_test.cpp
+        recognition_perf_synthetic_test.cpp
         recognition_diag_v2_test.cpp
         recognition_resolution_v2_test.cpp
         pack_v2_fields_test.cpp
@@ -112,6 +117,14 @@ add_dependencies(ayther_audio_write_cycle_contract_test ayther_test_core)
 
 target_link_libraries(ayther_audio_stream_v2_ffi_test PRIVATE
     ayther_audio_fixture)
+
+# Spec 015 AL-0.04: the session's audio adapter against the model.
+target_link_libraries(ayther_audio_recognition_adapter_test PRIVATE
+    ayther_audio_fixture audio_recognition)
+
+# Spec 015 AL-0.05: what the session plays for each decision of the model.
+target_link_libraries(ayther_audio_decision_player_test PRIVATE
+    audio_recognition)
 
 add_dependencies(ayther_audio_recognition_catalog_test
     ayther_generate_rnf3_fixtures)
@@ -366,7 +379,13 @@ endforeach()
 set_property(TEST ayther.unit.identity_contract_kat_test APPEND PROPERTY
     LABELS "identity-v2")
 set_property(TEST ayther.unit.plane_set_match_test APPEND PROPERTY
-    LABELS "recognition;recognition-perf-synthetic")
+    LABELS "recognition")
+# T-19 (IR-8.02): the F-11 worst case; it reports the p95 and never fails on
+# time (RF-17.9). The CI prints its output in an informative step.
+set_property(TEST ayther.unit.recognition_perf_synthetic_test APPEND PROPERTY
+    LABELS "recognition-perf-synthetic")
+set_tests_properties(ayther.unit.recognition_perf_synthetic_test PROPERTIES
+    TIMEOUT 600)
 set_property(TEST ayther.unit.frame_obs_fixture_test APPEND PROPERTY
     LABELS "recognition")
 set_property(TEST ayther.unit.frame_observation_planes_test APPEND PROPERTY
@@ -390,6 +409,8 @@ set_property(TEST ayther.unit.recorded_observation_test APPEND PROPERTY
 set_property(TEST ayther.unit.plane_set_match_diag_test APPEND PROPERTY
     LABELS "recognition")
 set_property(TEST ayther.unit.plane_set_match_v2_test APPEND PROPERTY
+    LABELS "recognition")
+set_property(TEST ayther.unit.drawing_pair_match_v2_test APPEND PROPERTY
     LABELS "recognition")
 set_property(TEST ayther.unit.recognition_resolution_v2_test APPEND PROPERTY
     LABELS "recognition")

@@ -1,5 +1,7 @@
 #include "audio_recognition/catalog.hpp"
 
+#include "audio_recognition/tempo.hpp"
+
 namespace ayther::audio_recognition {
 
 Catalog Catalog::from_ffi(const AytherAudioPack *pack) {
@@ -59,6 +61,9 @@ Catalog Catalog::from_ffi(const AytherAudioPack *pack) {
     CatalogSequence s;
     s.id = info.id;
     s.piece_id = info.piece_id;
+    if (info.has_part_id != 0)
+      s.part_id = info.part_id;
+    s.is_alternative = info.is_alternative != 0;
     s.score_id = info.score_id;
     s.hd_asset_path = info.hd_asset_path;
     s.entry_point_samples = info.entry_point_samples;
@@ -71,6 +76,32 @@ Catalog Catalog::from_ffi(const AytherAudioPack *pack) {
     s.condition_count = info.condition_count;
     s.correspondence_count = info.correspondence_count;
     s.tempo_variant_count = info.tempo_variant_count;
+    // The positions the HD audio is placed at (RF-6.3, RF-14.4) and the
+    // tempo variants (RF-2.5, D-8).
+    for (uint32_t k = 0; k < info.correspondence_count; ++k) {
+      CorrespondencePoint pt;
+      if (ayther_audio_pack_sequence_correspondence_at(
+              pack, i, k, &pt.score_tick, &pt.hd_sample_pos))
+        s.correspondence_points.push_back(pt);
+    }
+    for (uint32_t v = 0; v < info.tempo_variant_count; ++v) {
+      AytherAudioPackTempoVariantInfo vi{};
+      if (!ayther_audio_pack_sequence_tempo_variant_at(pack, i, v, &vi) ||
+          vi.ratio_den == 0)
+        continue;
+      TempoVariant tv;
+      tv.id = vi.id;
+      tv.hd_asset_path = vi.hd_asset_path;
+      tv.ratio_q32 = q32_ratio(vi.ratio_num, vi.ratio_den);
+      for (uint32_t k = 0; k < vi.correspondence_count; ++k) {
+        CorrespondencePoint pt;
+        if (ayther_audio_pack_sequence_tempo_variant_correspondence_at(
+                pack, i, static_cast<int32_t>(v), k, &pt.score_tick,
+                &pt.hd_sample_pos))
+          tv.correspondence_points.push_back(pt);
+      }
+      s.tempo_variants.push_back(std::move(tv));
+    }
     if (!s.piece_id.empty()) {
       if (const auto *piece = cat.find_piece(s.piece_id)) {
         s.lane = piece->lane;

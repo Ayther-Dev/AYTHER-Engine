@@ -69,13 +69,6 @@ struct SessionTempoState {
   }
 };
 
-enum class TempoMode : uint8_t {
-  score_tempo = 0,
-  variant = 1,
-  hd_unsynced = 2,
-  original_fallback = 3,
-};
-
 struct TempoUpdate {
   TempoMode mode = TempoMode::score_tempo;
   uint64_t measured_ratio_q32 = kQ32One;

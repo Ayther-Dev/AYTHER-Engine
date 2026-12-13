@@ -95,7 +95,7 @@ Catalog build_late_entry_catalog() {
   s_rep.score_id = "sc_rep";
   s_rep.lane = LaneKind::main_music;
   s_rep.entry_point_samples = 48000;
-  s_rep.tempo_variants = {TempoVariant{"v1", q32_ratio(5, 6), "v1.flac"}};
+  s_rep.tempo_variants = {TempoVariant{"v1", q32_ratio(5, 6), "v1.flac", {}}};
 
   CatalogSequence s_eff;
   s_eff.id = "s_eff";
@@ -216,7 +216,7 @@ void test_late_entry_performance_at_limits() {
     s.lane = LaneKind::main_music;
     for (uint32_t v = 1; v <= 8; ++v) {
       s.tempo_variants.push_back(TempoVariant{
-          "v" + std::to_string(v), q32_ratio(100 + v, 100), "v.flac"});
+          "v" + std::to_string(v), q32_ratio(100 + v, 100), "v.flac", {}});
     }
     seqs.push_back(std::move(s));
   }

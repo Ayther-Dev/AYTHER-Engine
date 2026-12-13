@@ -417,6 +417,28 @@ public:
       ayther::RepeatPolicy repeat_policy = ayther::RepeatPolicy::restart,
       ayther::AudioCategory category = ayther::AudioCategory::effect);
 
+  /// Spec 015 AL-0.05: a voice decided by the audio recognition model. It
+  /// starts at `offset_native_samples`, a position in samples of the asset at
+  /// its own rate (RF-14.4), with a fade-in of `fade_in_ms`. The voice lives
+  /// until the asset ends or the model stops it; the model owns the lanes,
+  /// so no mixer category replaces it. With `from_disk` the asset is a
+  /// loose file at `asset_path` (the Lab's preview, spec 015 DT-4) instead
+  /// of a pack entry.
+  bool play_model_voice(
+      AyArchive *pack, const char *asset_path, uint64_t key,
+      uint64_t offset_native_samples, float gain, uint32_t fade_in_ms,
+      ayther::AudioCategory category = ayther::AudioCategory::effect,
+      bool from_disk = false);
+  /// Native sample rate of the HD asset a model voice would play (the same
+  /// lookup as `play_model_voice`), or 0 if it does not load. Spec 015: the
+  /// session converts score and game time to samples at this rate.
+  uint32_t model_asset_rate(AyArchive *pack, const char *asset_path,
+                            bool from_disk = false);
+  /// Stops a model voice with a fade of `fade_ms` (0 = hard cut).
+  bool stop_model_voice(uint64_t key, uint32_t fade_ms);
+  /// The game-volume factor of a model voice (RF-9.7 of spec 013).
+  bool set_model_voice_game_gain(uint64_t key, float factor);
+
   /// Per-frame maintenance of the event streams: cuts the loops that passed
   /// their end_frame, re-feeds the active ones running out of data, and reaps
   /// the non-loops already drained. Call it with the current frame.

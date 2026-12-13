@@ -52,6 +52,8 @@ struct AytherRecording {
   /// Battle»). Replay and analysis seed their detectors from it.
   std::vector<uint8_t> audio_fm_regs;
   static constexpr size_t kAudioFmRegisterBytes = 0x200;
+  /// Size of `audio_chip_snapshot`: one `AytherChipSettingsSnapshot`.
+  static constexpr size_t kAudioChipSnapshotBytes = 528;
   /// The take's stable id (.arp v10, spec 007): the frontend's catalogue id,
   /// written INTO the file so it survives a rename, a copy to another project
   /// and the loss of the frontend's catalogue. 0 = not assigned (every file
@@ -150,11 +152,14 @@ struct AytherRecording {
   /// Sub-take [begin, end) with `state` as the initial savestate (it must be
   /// the machine state PRE-frame `begin`) and `fm_regs` as the detector's
   /// YM2612 shadow at that same point (512 bytes, or empty when unknown; for
-  /// begin == 0 pass `audio_fm_regs`). Rebases inputs/stats/CSR history and
-  /// resets trim marks to 0. Precondition: begin < end <= frame_count().
+  /// begin == 0 pass `audio_fm_regs`), and `chip_snapshot` the full chip
+  /// settings at that point (.arp v12, `kAudioChipSnapshotBytes`, or empty
+  /// when unknown). Rebases inputs/stats/CSR history and resets trim marks
+  /// to 0. Precondition: begin < end <= frame_count().
   AytherRecording slice(uint32_t begin, uint32_t end,
                         std::vector<uint8_t> state,
-                        std::vector<uint8_t> fm_regs = {}) const;
+                        std::vector<uint8_t> fm_regs = {},
+                        std::vector<uint8_t> chip_snapshot = {}) const;
 
   /// Write to `path` as a `.arp` file (initial state zstd-compressed). The
   /// complete image is serialized and flushed through a sibling before an

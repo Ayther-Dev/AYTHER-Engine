@@ -19,6 +19,13 @@ cmake --build --preset windows-native --target recognition_accept
 The tool runs Tessera, the provider of the corpus (R-21); the `windows-native`
 preset builds the Engine with it.
 
+`cmake --install` puts the tool in `bin/` and the synthetic sample (the F-14
+references and `synthetic_observations.ayob`) in
+`share/ayther/acceptance-sample/`, so a consumer such as the Lab can launch it
+and test against the sample. The tool loads the Engine's shared dependencies
+(such as `tomlplusplus-3.dll`): run it from a folder that has them, as the Lab
+does by copying it next to its own executable.
+
 ## Local acceptance of the corpus
 
 The ROM, the take and the project never leave the machine, so this check

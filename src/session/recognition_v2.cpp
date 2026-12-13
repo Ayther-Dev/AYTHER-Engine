@@ -155,6 +155,50 @@ bool reevaluate_pose(RecognitionCandidateV2 &cand,
   return true;
 }
 
+/// The v1 identity of a `[[pose]]`: its `hashes` (strings "0x…") and its
+/// `flips` ("1|0|…", optional). 0 when `hashes` is missing or malformed.
+std::uint64_t pose_key_of_entry(const toml::table &pose) {
+  const toml::array *list = pose["hashes"].as_array();
+  if (list == nullptr || list->empty()) {
+    return 0;
+  }
+  std::vector<std::uint64_t> hashes;
+  hashes.reserve(list->size());
+  for (const toml::node &h : *list) {
+    const auto text = h.value<std::string>();
+    if (!text) {
+      return 0;
+    }
+    char *end = nullptr;
+    const std::uint64_t v = std::strtoull(text->c_str(), &end, 0);
+    if (end == text->c_str() || *end != '\0') {
+      return 0;
+    }
+    hashes.push_back(v);
+  }
+  std::vector<std::uint8_t> flips;
+  if (const auto text = pose["flips"].value<std::string>()) {
+    const char *p = text->c_str();
+    while (*p != '\0') {
+      char *end = nullptr;
+      const unsigned long f = std::strtoul(p, &end, 10);
+      if (end == p) {
+        flips.clear();
+        break;
+      }
+      flips.push_back(static_cast<std::uint8_t>(f & 3U));
+      p = *end == '|' ? end + 1 : end;
+      if (*end != '|' && *end != '\0') {
+        flips.clear();
+        break;
+      }
+    }
+  }
+  const bool with_flips = flips.size() == hashes.size();
+  return ayther_pose_key(hashes.data(), with_flips ? flips.data() : nullptr,
+                         static_cast<std::uint32_t>(hashes.size()));
+}
+
 } // namespace
 
 std::uint64_t transparent_content_hash_v2() noexcept {
@@ -209,6 +253,7 @@ std::vector<PackPoseV2> parse_poses_v2_toml(std::string_view text) {
     return out;
   }
   std::uint64_t position = 0;
+  std::unordered_set<std::uint64_t> used_ids;
   for (const toml::node &node : *poses) {
     ++position;
     const toml::table *t = node.as_table();
@@ -223,9 +268,16 @@ std::vector<PackPoseV2> parse_poses_v2_toml(std::string_view text) {
     PackPoseV2 pose;
     pose.asset = *asset;
     pose.id = position;
+    pose.v1_key = pose_key_of_entry(*t);
     if (const auto id = (*t)["id"].value<std::string>()) {
       pose.id = std::strtoull(id->c_str(), nullptr, 0);
+    } else if (pose.v1_key != 0 && used_ids.count(pose.v1_key) == 0) {
+      // IR-11.11: without an `id`, the identity the v1 channel gives the
+      // same `[[pose]]`, so a v2-vs-v1 comparison names it alike. The
+      // position stays for an entry without `hashes` or a repeated key.
+      pose.id = pose.v1_key;
     }
+    used_ids.insert(pose.id);
     pose.rank =
         static_cast<std::uint8_t>((*t)["rank"].value<std::int64_t>().value_or(
             PackPoseV2::kRankPoseDefault));
@@ -627,20 +679,92 @@ PlaneDimsV2 plane_dims_from_regs(std::span<const std::uint8_t> regs) noexcept {
   return dims;
 }
 
-FrameRecognitionV2
-recognize_frame_v2(FrameObservation obs, const DrawingCatalogV2 &drawings,
-                   PlaneDimsV2 dims,
-                   std::vector<RecognitionCandidateV2> extra) {
+std::vector<RecognitionCandidateV2>
+pose_candidates_v2(const AytherPoseCatalogV2 *catalog,
+                   const FrameObservation &obs) {
+  if (catalog == nullptr || obs.sprites.empty())
+    return {};
+  std::vector<AytherSpriteAppearanceV2> apps(obs.sprites.size());
+  for (size_t i = 0; i < obs.sprites.size(); ++i) {
+    const ObservedSpriteV2 &sp = obs.sprites[i];
+    AytherSpriteAppearanceV2 &a = apps[i];
+    a.hash = sp.content_hash;
+    a.screen_x = static_cast<int16_t>(sp.screen_x);
+    a.screen_y = static_cast<int16_t>(sp.screen_y);
+    a.drawn_y0 = sp.drawn_y0;
+    a.drawn_y1 = sp.drawn_y1;
+    a.slot = sp.slot;
+    a.w_tiles = sp.width_tiles;
+    a.h_tiles = sp.height_tiles;
+    a.h_flip = sp.h_flip ? 1 : 0;
+    a.v_flip = sp.v_flip ? 1 : 0;
+    a.palette = sp.palette;
+    a.transparent = sp.transparent ? 1 : 0;
+    a.drawn = sp.drawn ? 1 : 0;
+    a.partial_line_drop = sp.partial_line_drop ? 1 : 0;
+    a.excused_by_outcome = sp.excused ? 1 : 0;
+  }
+  std::vector<AytherPoseMatchV2> matches(apps.size());
+  std::vector<uint32_t> claims(apps.size());
+  const uint32_t n_matches = ayther_pose_resolve_v2(
+      catalog, apps.data(), static_cast<uint32_t>(apps.size()),
+      static_cast<int16_t>(obs.mode.active_width),
+      static_cast<int16_t>(obs.mode.active_height),
+      obs.sprite_outcome_available ? 1 : 0, matches.data(),
+      static_cast<uint32_t>(matches.size()), claims.data(),
+      static_cast<uint32_t>(claims.size()));
+
+  std::vector<RecognitionCandidateV2> candidates;
+  candidates.reserve(n_matches);
+  for (uint32_t m = 0; m < n_matches; ++m) {
+    const AytherPoseMatchV2 &r = matches[m];
+    RecognitionCandidateV2 c{};
+    c.kind_type = ElementKindV2::Pose;
+    c.rank = r.rank;
+    c.complete = r.complete != 0;
+    c.matched_count = r.matched_count;
+    c.visible_count = r.visible_count;
+    c.area = uint32_t(r.width_px) * r.height_px;
+    c.element_id = r.element_id;
+    c.quorum_enabled = r.quorum_enabled != 0;
+    c.quorum_percent = r.quorum_percent;
+    c.origin_x = r.origin_x;
+    c.origin_y = r.origin_y;
+    c.width_px = r.width_px;
+    c.height_px = r.height_px;
+    c.pose_orientation = r.orientation;
+    for (uint32_t k = 0; k < r.claimed_count; ++k) {
+      const uint32_t si = claims[r.claimed_first + k];
+      const ObservedSpriteV2 &sp = obs.sprites[si];
+      c.claimed_indices.push_back(si);
+      PoseMemberClipV2 clip{};
+      clip.rect = ScreenRectV2{sp.screen_x, sp.screen_y, sp.width_tiles * 8,
+                               sp.height_tiles * 8};
+      clip.drawn_y0 = sp.drawn ? sp.drawn_y0 : 0;
+      clip.drawn_y1 = sp.drawn ? sp.drawn_y1 : 0;
+      c.pose_clips.push_back(clip);
+    }
+    candidates.push_back(std::move(c));
+  }
+  return candidates;
+}
+
+FrameRecognitionV2 recognize_frame_v2(FrameObservation obs,
+                                      const DrawingCatalogV2 &drawings,
+                                      const DrawingPairIndexV2 &pairs,
+                                      PlaneDimsV2 dims,
+                                      std::vector<RecognitionCandidateV2> extra,
+                                      DrawingMatchStateV2 *state) {
   FrameRecognitionV2 out;
   out.obs = std::move(obs);
   const FrameCellIndexV2 index(out.obs, dims.width, dims.height, dims.width,
                                dims.height);
   const std::vector<std::uint8_t> none(out.obs.cells.size(), 0);
   std::vector<RecognitionCandidateV2> candidates = std::move(extra);
-  for (const DrawingEntryV2 &entry : drawings.entries()) {
-    if (const auto m = match_drawing_v2(entry, index, none)) {
-      candidates.push_back(make_drawing_candidate_v2(entry, *m));
-    }
+  for (const CatalogMatchV2 &m :
+       match_catalog_v2(drawings, pairs, index, none, nullptr, {}, state)) {
+    candidates.push_back(
+        make_drawing_candidate_v2(drawings.entries()[m.entry_index], m.match));
   }
   out.resolved =
       resolve_candidates_v2(std::move(candidates), drawings, index,

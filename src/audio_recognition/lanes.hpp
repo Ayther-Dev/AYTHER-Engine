@@ -130,6 +130,11 @@ public:
   /// Enables or disables HD playback for an active sequence (RF-1.7).
   void set_sequence_hd_active(const std::string &sequence_id, bool hd_playing);
 
+  /// D-8 of spec 013: while the main piece follows a tempo with no variant
+  /// and `no_variant = original`, its parts play no HD and mute nothing; off
+  /// again, they play as authored.
+  void set_main_tempo_fallback(bool fallback);
+
   /// Evaluates per-note attribution (RF-9.4, RF-9.5), per-note muting (RF-1.7,
   /// RF-1.3), and arbitrates same-frame decisions (RF-7.10).
   [[nodiscard]] FrameDecisions evaluate_frame(

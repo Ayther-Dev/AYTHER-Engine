@@ -55,6 +55,10 @@ build_drawing_catalog_v2(std::span<const PackPlaneSet> sets);
 /// union.
 struct PackPoseV2 {
   std::uint64_t id = 0;
+  /// The identity the v1 channel gives this `[[pose]]` (its `hashes` and
+  /// `flips`), 0 without `hashes`. Equal to `id` unless the entry has an `id`
+  /// or repeats another entry's v1 identity (IR-11.11).
+  std::uint64_t v1_key = 0;
   std::string asset;
   std::uint8_t rank = kRankPoseDefault;
   bool quorum = false;          ///< `quorum` (RF-4.4, IR-6.01)
@@ -66,7 +70,8 @@ struct PackPoseV2 {
 };
 
 /// The `[[pose]]` entries with `members` (others are v1 only). An entry
-/// without `id` takes its 1-based position in the file.
+/// without `id` takes its v1 identity (`v1_key`), or its 1-based position in
+/// the file when it has no `hashes` or an earlier entry has that identity.
 [[nodiscard]] std::vector<PackPoseV2>
 parse_poses_v2_toml(std::string_view pose_substitutions_toml);
 
@@ -247,6 +252,13 @@ struct PlaneDimsV2 {
 [[nodiscard]] PlaneDimsV2
 plane_dims_from_regs(std::span<const std::uint8_t> regs) noexcept;
 
+/// The Pose candidates of one frame: the observed sprites resolved against
+/// the v2 Pose catalog (RF-6, R-12), with their claimed sprites and clips.
+/// Empty without a catalog or sprites.
+[[nodiscard]] std::vector<RecognitionCandidateV2>
+pose_candidates_v2(const AytherPoseCatalogV2 *catalog,
+                   const FrameObservation &obs);
+
 /// The v2 recognition of one frame. `obs` is owned here because the
 /// resolution and the plan index into its cells and sprites.
 struct FrameRecognitionV2 {
@@ -257,11 +269,16 @@ struct FrameRecognitionV2 {
 
 /// Observation → Drawing candidates (+ `extra`, e.g. the Pose candidates) →
 /// resolution by ranks (R-6, RF-5) → composition plan (M-8). Depends only on
-/// the observation and the catalog (RF-18).
+/// the observation and the catalog (RF-18). `pairs` is the catalog's pair
+/// index (DT-13, IR-8.16): the Drawing candidates come from
+/// match_catalog_v2, equal to trying every Drawing (R-18).
+/// `state` (DT-14, IR-8.19): kept by the caller from frame to frame, it
+/// lets the matcher re-evaluate only what changed; the result is the same.
 [[nodiscard]] FrameRecognitionV2
 recognize_frame_v2(FrameObservation obs, const DrawingCatalogV2 &drawings,
-                   PlaneDimsV2 dims,
-                   std::vector<RecognitionCandidateV2> extra = {});
+                   const DrawingPairIndexV2 &pairs, PlaneDimsV2 dims,
+                   std::vector<RecognitionCandidateV2> extra = {},
+                   DrawingMatchStateV2 *state = nullptr);
 
 // --- Determinism digest (IR-5.10, IR-5.11) --------------------------------
 

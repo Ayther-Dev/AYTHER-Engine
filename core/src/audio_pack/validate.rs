@@ -342,6 +342,8 @@ pub fn validate_pack(
         }
     }
 
+    validate_part_links(cat)?;
+
     // 5. Multi-part piece coherence (RF-2.4, RF-2.5).
     for piece in &cat.piece {
         if piece.parts.len() <= 1 {
@@ -381,6 +383,65 @@ pub fn validate_pack(
     Ok(())
 }
 
+fn part_link_error(message: String) -> AudioPackError {
+    AudioPackError::new("CROSS_PART_LINK_INVALID", message)
+}
+
+/// Each Sequence of a piece names the part it plays (`part_id`). The link is
+/// required when the piece has more than one part; a part is played by at
+/// most one Sequence. Sequences that a piece alternative targets are exempt
+/// from both rules, since they stand in for another Sequence of the piece.
+fn validate_part_links(cat: &super::types::AudioCatalog) -> Result<(), AudioPackError> {
+    let pieces: HashMap<&str, &super::types::Piece> =
+        cat.piece.iter().map(|p| (p.id.as_str(), p)).collect();
+    let mut taken: HashMap<(&str, u32), &str> = HashMap::new();
+    for seq in &cat.sequence {
+        let Some(pid) = seq.piece_id.as_deref() else {
+            if let Some(part) = seq.part_id {
+                return Err(part_link_error(format!(
+                    "sequence '{}' declares part_id {part} without piece_id",
+                    seq.id
+                )));
+            }
+            continue;
+        };
+        let Some(piece) = pieces.get(pid) else {
+            return Err(part_link_error(format!(
+                "sequence '{}' references unknown piece '{pid}'",
+                seq.id
+            )));
+        };
+        let alternative = piece.alternatives.iter().any(|a| a.sequence_id == seq.id);
+        let part = match seq.part_id {
+            Some(part) if !piece.parts.iter().any(|p| p.id == part) => {
+                return Err(part_link_error(format!(
+                    "sequence '{}' references part {part}, which piece '{pid}' does not declare",
+                    seq.id
+                )));
+            }
+            Some(part) => Some(part),
+            None if piece.parts.len() > 1 && !alternative => {
+                return Err(part_link_error(format!(
+                    "sequence '{}' must declare part_id: piece '{pid}' has {} parts",
+                    seq.id,
+                    piece.parts.len()
+                )));
+            }
+            // With a single part, the Sequence plays it.
+            None => (piece.parts.len() == 1).then(|| piece.parts[0].id),
+        };
+        if let (Some(part), false) = (part, alternative)
+            && let Some(other) = taken.insert((pid, part), seq.id.as_str())
+        {
+            return Err(part_link_error(format!(
+                "sequences '{other}' and '{}' both play part {part} of piece '{pid}'",
+                seq.id
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +476,7 @@ mod tests {
                 sequence: vec![Sequence {
                     id: "seq1".to_owned(),
                     piece_id: Some("p1".to_owned()),
+                    part_id: None,
                     score_id: "s1".to_owned(),
                     hd_asset_path: "audio/p1.ogg".to_owned(),
                     fixed: true,
@@ -535,14 +597,91 @@ mod tests {
             fixed: false,
             independent: false,
         });
+        mismatch.catalog.sequence[0].part_id = Some(1);
         let mut seq2 = mismatch.catalog.sequence[0].clone();
         seq2.id = "seq2".to_owned();
+        seq2.part_id = Some(2);
         seq2.no_variant = NoVariantPolicy::Original;
         mismatch.catalog.sequence.push(seq2);
         assert_eq!(
             validate_pack(&mismatch, None).unwrap_err().code,
             "CROSS_PART_POLICY_MISMATCH"
         );
+    }
+
+    /// Spec 015: each Sequence of a piece names the part it plays.
+    #[test]
+    fn part_links_are_required_valid_and_unique() {
+        let code = |pack: &AudioPack| validate_pack(pack, None).map_err(|e| e.code);
+        let link: Result<(), &str> = Err("CROSS_PART_LINK_INVALID");
+
+        // A single-part piece accepts a Sequence with or without part_id.
+        let single = minimal_valid_pack();
+        assert_eq!(code(&single), Ok(()));
+        let mut explicit = minimal_valid_pack();
+        explicit.catalog.sequence[0].part_id = Some(1);
+        assert_eq!(code(&explicit), Ok(()));
+
+        // Two parts: both Sequences named, each with its own part.
+        let two_parts = || {
+            let mut p = minimal_valid_pack();
+            p.catalog.piece[0].parts.push(Part {
+                id: 2,
+                name: "drums".to_owned(),
+                fixed: true,
+                independent: false,
+            });
+            p.catalog.sequence[0].part_id = Some(1);
+            let mut seq2 = p.catalog.sequence[0].clone();
+            seq2.id = "seq2".to_owned();
+            seq2.part_id = Some(2);
+            p.catalog.sequence.push(seq2);
+            p
+        };
+        assert_eq!(code(&two_parts()), Ok(()));
+
+        let mut missing = two_parts();
+        missing.catalog.sequence[1].part_id = None;
+        assert_eq!(code(&missing), link);
+
+        let mut undeclared = two_parts();
+        undeclared.catalog.sequence[1].part_id = Some(7);
+        assert_eq!(code(&undeclared), link);
+
+        let mut repeated = two_parts();
+        repeated.catalog.sequence[1].part_id = Some(1);
+        assert_eq!(code(&repeated), link);
+
+        let mut repeated_single = minimal_valid_pack();
+        let mut other = repeated_single.catalog.sequence[0].clone();
+        other.id = "seq_other".to_owned();
+        repeated_single.catalog.sequence.push(other);
+        assert_eq!(code(&repeated_single), link);
+
+        let mut without_piece = minimal_valid_pack();
+        without_piece.catalog.sequence[0].piece_id = None;
+        without_piece.catalog.sequence[0].part_id = Some(1);
+        assert_eq!(code(&without_piece), link);
+
+        let mut unknown_piece = minimal_valid_pack();
+        unknown_piece.catalog.sequence[0].piece_id = Some("nope".to_owned());
+        assert_eq!(code(&unknown_piece), link);
+
+        // An alternative stands in for a part: it may repeat the part or omit it.
+        let mut alt = two_parts();
+        let mut alt_seq = alt.catalog.sequence[0].clone();
+        alt_seq.id = "seq_alt".to_owned();
+        alt.catalog.sequence.push(alt_seq.clone());
+        alt.catalog.piece[0].alternatives.push(Alternative {
+            id: "alt".to_owned(),
+            sequence_id: "seq_alt".to_owned(),
+            conditions: vec![],
+        });
+        assert_eq!(code(&alt), Ok(()));
+        alt.catalog.sequence[2].part_id = None;
+        assert_eq!(code(&alt), Ok(()));
+        alt.catalog.sequence[2].part_id = Some(9);
+        assert_eq!(code(&alt), link);
     }
 
     /// T-FMT-7: RNF-3 pack limits accepted at max and rejected at max + 1 naming the limit.

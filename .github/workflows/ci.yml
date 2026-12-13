@@ -764,6 +764,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tools/check_core_test_results.ps1 -LogPath native-ctest.log
 
+      # Spec 014, T-19 (IR-8.02): the synthetic worst case of the recognition
+      # prints its p95 here. Informative only (RF-17.9): the test always
+      # exits 0 and its own pass already gated "Test native targets"; the
+      # budget is enforced on the corpus (RF-17.3).
+      - name: Report synthetic recognition performance (T-19)
+        if: env.WARM_ONLY != 'true'
+        shell: pwsh
+        run: |
+          ctest --preset ${{ matrix.preset }} -L recognition-perf-synthetic -V
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output "::warning::T-19 did not run to the end (informative)"
+          }
+          exit 0
+
       - name: Install the native package
         if: env.WARM_ONLY != 'true'
         run: >-

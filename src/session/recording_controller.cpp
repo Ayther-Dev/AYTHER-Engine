@@ -5,11 +5,16 @@
 namespace ayther::session {
 
 void RecordingController::start(std::vector<uint8_t> initial_state,
-                                std::vector<uint8_t> fm_regs) {
+                                std::vector<uint8_t> fm_regs,
+                                std::vector<uint8_t> chip_snapshot) {
   initial_state_ = std::move(initial_state);
   fm_regs_ = fm_regs.size() == AytherRecording::kAudioFmRegisterBytes
                  ? std::move(fm_regs)
                  : std::vector<uint8_t>{};
+  chip_snapshot_ =
+      chip_snapshot.size() == AytherRecording::kAudioChipSnapshotBytes
+          ? std::move(chip_snapshot)
+          : std::vector<uint8_t>{};
   inputs_.clear();
   stats_.clear();
   sprite_hashes_.clear();
@@ -56,6 +61,7 @@ AytherRecording RecordingController::take(std::string game_id) {
   recording.game_id = std::move(game_id);
   recording.initial_state = initial_state_;
   recording.audio_fm_regs = fm_regs_;
+  recording.audio_chip_snapshot = chip_snapshot_;
   recording.inputs = inputs_;
   recording.stats = stats_;
   recording.sprite_hashes = sprite_hashes_;

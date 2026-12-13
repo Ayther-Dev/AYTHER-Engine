@@ -2326,6 +2326,57 @@ bool AudioPlayer::play_event_hd(
                          ayther::TransitionPolicy::cut, category);
 }
 
+bool AudioPlayer::play_model_voice(AyArchive *pack, const char *asset_path,
+                                   uint64_t key, uint64_t offset_native_samples,
+                                   float gain, uint32_t fade_in_ms,
+                                   ayther::AudioCategory category,
+                                   bool from_disk) {
+  if (production_limit_.frozen || !device_ || !asset_path ||
+      asset_path[0] == '\0')
+    return false;
+  const WavEntry *wav =
+      from_disk ? get_wav_disk(asset_path) : get_wav(pack, asset_path);
+  if (!wav || wav->pcm.empty() || wav->spec.freq <= 0)
+    return false;
+  const HdMixPcm mix = get_mix_pcm(wav, asset_path);
+  if (!mix)
+    return false;
+  supersede_pause_snapshot();
+  // The mix PCM is at 44100: the native position is converted with the
+  // asset's own rate, so a 48 kHz asset lands where the model said.
+  const uint64_t off =
+      offset_native_samples * 44100u / static_cast<uint64_t>(wav->spec.freq);
+  const uint32_t fade_in =
+      static_cast<uint32_t>(static_cast<uint64_t>(fade_in_ms) * 44100u / 1000u);
+  return hd_mixer_.start(key, mix, timeline_samples_ + frame_mark_, off,
+                         gain > 0.0f ? gain : 1.0f, /*looping=*/false,
+                         /*event=*/true, UINT64_MAX, UINT64_MAX,
+                         /*fade_frames=*/0, 0, 0, nullptr, nullptr,
+                         ayther::RepeatPolicy::restart,
+                         ayther::TransitionPolicy::cut, category, fade_in);
+}
+
+uint32_t AudioPlayer::model_asset_rate(AyArchive *pack, const char *asset_path,
+                                       bool from_disk) {
+  if (!asset_path || asset_path[0] == '\0')
+    return 0;
+  const WavEntry *wav =
+      from_disk ? get_wav_disk(asset_path) : get_wav(pack, asset_path);
+  if (!wav || wav->spec.freq <= 0)
+    return 0;
+  return static_cast<uint32_t>(wav->spec.freq);
+}
+
+bool AudioPlayer::stop_model_voice(uint64_t key, uint32_t fade_ms) {
+  const uint32_t frames =
+      static_cast<uint32_t>(static_cast<uint64_t>(fade_ms) * 44100u / 1000u);
+  return hd_mixer_.stop_with_fade(key, frames);
+}
+
+bool AudioPlayer::set_model_voice_game_gain(uint64_t key, float factor) {
+  return hd_mixer_.set_game_gain(key, factor);
+}
+
 void AudioPlayer::tick_events(uint64_t frame) {
   // : el contrato de vida —end_frame, tail, cut_frame— lo aplica el
   // mixer.  retiró el barrido de `event_streams_` que hacía lo mismo

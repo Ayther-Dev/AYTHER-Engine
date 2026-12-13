@@ -2,6 +2,7 @@
 #include "session/frame_observation.h"
 #include "session/plane_set_match_v2.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -62,8 +63,8 @@ DrawingEntryV2 make_f1_drawing(DrawingOptionsV2 opts = {}) {
       ++idx;
     }
   }
-  return ayther::session::make_drawing_entry_v2(1, "F-1 Explosion", 22, 18, opts,
-                                                std::move(members));
+  return ayther::session::make_drawing_entry_v2(1, "F-1 Explosion", 22, 18,
+                                                opts, std::move(members));
 }
 
 FrameObservation make_obs_from_drawing(const DrawingEntryV2 &entry,
@@ -114,7 +115,8 @@ void test_catalog_index_anchor_and_t03_e1() {
             anchors[0] != 176,
         "IR-3.03: anchor is non-transparent and skips higher-frequency member");
 
-  // T-03 / E-1: F-1 recognized, and STILL recognized when transparent cells change!
+  // T-03 / E-1: F-1 recognized, and STILL recognized when transparent cells
+  // change!
   std::vector<std::uint8_t> consumed(obs.cells.size(), 0);
   const auto match1 = ayther::session::match_drawing_v2(f1, index, consumed);
   check(match1.has_value() && match1->kind == MatchResultKind::Complete &&
@@ -122,7 +124,8 @@ void test_catalog_index_anchor_and_t03_e1() {
             match1->area_cells == 396,
         "T-03/E-1: F-1 complete match (220/220)");
 
-  // Alter all 176 transparent cells on screen to arbitrary non-transparent content
+  // Alter all 176 transparent cells on screen to arbitrary non-transparent
+  // content
   for (int i = 0; i < 176; ++i) {
     obs.cells[i].content_hash = hash_for_id(9999);
     obs.cells[i].transparent = false;
@@ -138,11 +141,13 @@ void test_catalog_index_anchor_and_t03_e1() {
 }
 
 void test_early_exit_exact_palette_e4_flip_mirror_deformed() {
-  // Exact early exit (IR-3.05): fail on 1st member -> evaluates far fewer than 220
+  // Exact early exit (IR-3.05): fail on 1st member -> evaluates far fewer than
+  // 220
   const auto f1 = make_f1_drawing();
   auto obs = make_obs_from_drawing(f1);
   // Make the 1st significant member (index 176) have wrong content, and
-  // ensure anchor is NOT index 176 (by duplicating 176? No, 176 is absent so anchor picks 177).
+  // ensure anchor is NOT index 176 (by duplicating 176? No, 176 is absent so
+  // anchor picks 177).
   obs.cells[176].content_hash = hash_for_id(88888);
   FrameCellIndexV2 idx_fail(obs);
   std::vector<std::uint8_t> consumed(obs.cells.size(), 0);
@@ -156,9 +161,9 @@ void test_early_exit_exact_palette_e4_flip_mirror_deformed() {
   // IR-3.06: exact palette fails when palette differs
   std::vector<DrawingMemberV2> pal_members;
   for (int i = 0; i < 4; ++i) {
-    pal_members.push_back(
-        {hash_for_id(static_cast<std::uint32_t>(10 + i)),
-         static_cast<std::uint8_t>(i < 2 ? 1 : 2), false, false, i, 0, false});
+    pal_members.push_back({hash_for_id(static_cast<std::uint32_t>(10 + i)),
+                           static_cast<std::uint8_t>(i < 2 ? 1 : 2), false,
+                           false, i, 0, false});
   }
   const auto exact_pal =
       ayther::session::make_drawing_entry_v2(2, "Pal", 4, 1, {}, pal_members);
@@ -180,11 +185,12 @@ void test_early_exit_exact_palette_e4_flip_mirror_deformed() {
   for (auto &c : e4_row1.cells) {
     c.palette = 3;
   }
-  check(ayther::session::match_drawing_v2(
-            free_pal, FrameCellIndexV2(e4_row1),
-            std::vector<std::uint8_t>(e4_row1.cells.size(), 0))
-            .has_value(),
-        "IR-3.07 / E-4 row 1: many-to-one (1->3, 2->3) uniform palette matches");
+  check(
+      ayther::session::match_drawing_v2(
+          free_pal, FrameCellIndexV2(e4_row1),
+          std::vector<std::uint8_t>(e4_row1.cells.size(), 0))
+          .has_value(),
+      "IR-3.07 / E-4 row 1: many-to-one (1->3, 2->3) uniform palette matches");
 
   // Row 2 of E-4: 1->3 in cell 0 and 1->0 in cell 1 (not a function!)
   auto e4_row2 = e4_row1;
@@ -269,9 +275,11 @@ void test_quorum_e2_k_anchors_early_exit_occupied_and_classification() {
       f1_q90, FrameCellIndexV2(obs205), cons205);
   check(res205.has_value() && res205->kind == MatchResultKind::Partial &&
             res205->matched_count == 205 && res205->visible_count == 220,
-        "IR-3.11/3.12/3.16 / E-2 row 1: 205/220 recognized as Partial even when rarest anchors fail");
+        "IR-3.11/3.12/3.16 / E-2 row 1: 205/220 recognized as Partial even "
+        "when rarest anchors fail");
 
-  // E-2 row 2: 220 visible, 30 altered -> 190/220 (< 198) -> None, and early-exits at failure 23!
+  // E-2 row 2: 220 visible, 30 altered -> 190/220 (< 198) -> None, and
+  // early-exits at failure 23!
   auto obs190 = make_obs_from_drawing(f1_q90);
   for (int i = 0; i < 30; ++i) {
     obs190.cells[static_cast<std::size_t>(176 + i)].content_hash =
@@ -280,9 +288,10 @@ void test_quorum_e2_k_anchors_early_exit_occupied_and_classification() {
   DrawingEvalStatsV2 q_stats{};
   const auto res190 = ayther::session::match_drawing_v2(
       f1_q90, FrameCellIndexV2(obs190), cons205, &q_stats);
-  check(!res190.has_value() && q_stats.early_exits > 0 &&
-            q_stats.members_evaluated < 23 * 396,
-        "IR-3.14 / E-2 row 2: 190/220 fails and early-exits when failures > 22");
+  check(
+      !res190.has_value() && q_stats.early_exits > 0 &&
+          q_stats.members_evaluated < 23 * 396,
+      "IR-3.14 / E-2 row 2: 190/220 fails and early-exits when failures > 22");
 
   // E-2 row 3: 6 visible, 1 altered -> 5/6 (< ceil(0.9*6)=6) -> None
   auto obs6 = make_obs_from_drawing(f1_q90);
@@ -291,21 +300,24 @@ void test_quorum_e2_k_anchors_early_exit_occupied_and_classification() {
     obs6.cells[i].visibility_reason = CellVisibilityReason::OffScreen;
   }
   obs6.cells[176].content_hash = hash_for_id(79000);
-  check(!ayther::session::match_drawing_v2(f1_q90, FrameCellIndexV2(obs6), cons205)
+  check(!ayther::session::match_drawing_v2(f1_q90, FrameCellIndexV2(obs6),
+                                           cons205)
              .has_value(),
         "IR-3.13 / E-2 row 3: 5/6 visible fails both exact and 90% quorum");
 
-  // E-2 row 4: 3 visible, all 3 match -> Complete via exact rule even with quorum!
+  // E-2 row 4: 3 visible, all 3 match -> Complete via exact rule even with
+  // quorum!
   auto obs3 = make_obs_from_drawing(f1_q90);
   for (std::size_t i = 176 + 3; i < obs3.cells.size(); ++i) {
     obs3.cells[i].visible = false;
     obs3.cells[i].visibility_reason = CellVisibilityReason::OffScreen;
   }
-  const auto res3 =
-      ayther::session::match_drawing_v2(f1_q90, FrameCellIndexV2(obs3), cons205);
-  check(res3.has_value() && res3->kind == MatchResultKind::Complete &&
-            res3->matched_count == 3 && res3->visible_count == 3,
-        "IR-3.13 / E-2 row 4: 3/3 visible recognized as Complete by exact rule");
+  const auto res3 = ayther::session::match_drawing_v2(
+      f1_q90, FrameCellIndexV2(obs3), cons205);
+  check(
+      res3.has_value() && res3->kind == MatchResultKind::Complete &&
+          res3->matched_count == 3 && res3->visible_count == 3,
+      "IR-3.13 / E-2 row 4: 3/3 visible recognized as Complete by exact rule");
 
   // IR-3.13: 100% quorum identical to exact rule
   DrawingOptionsV2 q100{};
@@ -330,11 +342,219 @@ void test_quorum_e2_k_anchors_early_exit_occupied_and_classification() {
         "IR-3.15 / T-05: 3 occupied cells yield 217/220");
 }
 
+// IR-8.09: a row Drawing of `n` members at plane x 38 on a 40-cell screen.
+// Members 0 and 1 are on screen; from member 2 on they lie off screen and
+// the plane holds other content there (columns not drawn yet). Each member
+// also appears `extra[i]` times alone elsewhere on screen, which decides the
+// least frequent anchor.
+FrameObservation make_clipped_row(const DrawingEntryV2 &entry,
+                                  const std::vector<int> &extra,
+                                  int visible_members) {
+  FrameObservation obs{};
+  obs.mode = {true, 320, 224, 224};
+  const auto cell = [](std::uint64_t hash, int px, int py, bool visible) {
+    ObservedCellV2 c{};
+    c.content_hash = hash;
+    c.plane = 0;
+    c.palette = 0;
+    c.plane_x = px;
+    c.plane_y = py;
+    c.screen_x = px * 8;
+    c.screen_y = py * 8;
+    c.visible = visible;
+    c.visibility_reason = visible ? CellVisibilityReason::Visible
+                                  : CellVisibilityReason::OffScreen;
+    return c;
+  };
+  const int origin = 40 - visible_members;
+  for (std::size_t i = 0; i < entry.members.size(); ++i) {
+    const int px = origin + static_cast<int>(i);
+    const bool on_screen = static_cast<int>(i) < visible_members;
+    obs.cells.push_back(
+        cell(on_screen ? entry.members[i].content_hash
+                       : hash_for_id(90000 + static_cast<std::uint32_t>(i)),
+             px, 4, on_screen));
+  }
+  // Rows 8, 10 and 12 are full of filler cells, so a lone occurrence has
+  // visible neighbours that do not match.
+  for (int y = 8; y <= 12; y += 2) {
+    for (int x = 0; x < 40; ++x) {
+      std::uint64_t hash = hash_for_id(95000);
+      const int i = (x - 2) / 3;
+      const int k = (y - 8) / 2;
+      if (x >= 2 && (x - 2) % 3 == 0 && i < static_cast<int>(extra.size()) &&
+          k < extra[static_cast<std::size_t>(i)]) {
+        hash = entry.members[static_cast<std::size_t>(i)].content_hash;
+      }
+      obs.cells.push_back(cell(hash, x, y, true));
+    }
+  }
+  return obs;
+}
+
+DrawingEntryV2 make_row_drawing(int n, DrawingOptionsV2 opts) {
+  std::vector<DrawingMemberV2> members;
+  for (int i = 0; i < n; ++i) {
+    DrawingMemberV2 m{};
+    m.cx = i;
+    m.cy = 0;
+    m.palette = 0;
+    m.content_hash = hash_for_id(5000 + static_cast<std::uint32_t>(i));
+    members.push_back(m);
+  }
+  return ayther::session::make_drawing_entry_v2(77, "row", n, 1, opts,
+                                                std::move(members));
+}
+
+void test_clipped_placement_found_from_any_anchor() {
+  ayther::session::MatchTuningV2 member_order{};
+  member_order.least_frequent_anchor = false;
+  ayther::session::MatchTuningV2 before{};
+  before.cover_clipped = false;
+
+  // Exact rule: 2 of 4 members on screen; the least frequent (member 3)
+  // is off screen with other content.
+  const auto row4 = make_row_drawing(4, {});
+  const auto obs4 = make_clipped_row(row4, {3, 3, 2, 1}, 2);
+  const FrameCellIndexV2 index4(obs4);
+  const std::vector<std::uint8_t> none4(obs4.cells.size(), 0);
+  const auto anchors4 = ayther::session::select_anchor_members_v2(row4, index4);
+  check(anchors4.size() == 1 && anchors4[0] == 3,
+        "IR-8.09: the selected anchor is the off-screen member 3");
+  const auto old4 =
+      ayther::session::match_drawing_v2(row4, index4, none4, nullptr, before);
+  check(!old4.has_value(),
+        "IR-8.09: without coverage the clipped Drawing is missed (defect)");
+  const auto res4 = ayther::session::match_drawing_v2(row4, index4, none4);
+  check(res4.has_value() && res4->kind == MatchResultKind::Complete &&
+            res4->matched_count == 2 && res4->visible_count == 2 &&
+            res4->screen_x == 38 * 8,
+        "IR-8.09: the clipped Drawing is Complete with its 2 visible members");
+  const auto ord4 = ayther::session::match_drawing_v2(row4, index4, none4,
+                                                      nullptr, member_order);
+  check(ord4.has_value() && res4.has_value() &&
+            ord4->screen_x == res4->screen_x &&
+            ord4->matched_count == res4->matched_count,
+        "IR-8.09: the result does not depend on the anchor order");
+
+  // Quorum 80 %: 10 members, k = 3 anchors (members 7..9, the least
+  // frequent), all off screen. 5 visible members match: Complete; one of
+  // them altered: 4/5 >= req(5) = 4, Partial.
+  DrawingOptionsV2 q80{};
+  q80.quorum_enabled = true;
+  q80.quorum_percent = 80;
+  const auto row10 = make_row_drawing(10, q80);
+  const std::vector<int> extra10 = {3, 3, 3, 3, 3, 2, 2, 1, 1, 1};
+  auto obs10 = make_clipped_row(row10, extra10, 5);
+  const std::vector<std::uint8_t> none10(obs10.cells.size(), 0);
+  const auto res10 =
+      ayther::session::match_drawing_v2(row10, FrameCellIndexV2(obs10), none10);
+  check(res10.has_value() && res10->kind == MatchResultKind::Complete &&
+            res10->matched_count == 5 && res10->visible_count == 5,
+        "IR-8.09: quorum, clipped with every anchor off screen: Complete 5/5");
+  obs10.cells[1].content_hash = hash_for_id(91000);
+  const std::vector<std::uint8_t> none10b(obs10.cells.size(), 0);
+  const auto part10 = ayther::session::match_drawing_v2(
+      row10, FrameCellIndexV2(obs10), none10b);
+  check(part10.has_value() && part10->kind == MatchResultKind::Partial &&
+            part10->matched_count == 4 && part10->visible_count == 5,
+        "IR-8.09: quorum, clipped, one visible member altered: Partial 4/5");
+}
+
+void test_corner_layers_cover_every_corner_rectangle() {
+  // Dense 3x3: the corners are layer 1, the edge middles 2, the centre 3.
+  std::vector<DrawingMemberV2> dense;
+  for (int y = 0; y < 3; ++y) {
+    for (int x = 0; x < 3; ++x) {
+      DrawingMemberV2 m{};
+      m.cx = x;
+      m.cy = y;
+      m.content_hash =
+          hash_for_id(static_cast<std::uint32_t>(6000 + y * 3 + x));
+      dense.push_back(m);
+    }
+  }
+  const auto d3 = ayther::session::make_drawing_entry_v2(9, "3x3", 3, 3, {},
+                                                         std::move(dense));
+  const std::vector<std::uint32_t> want = {1, 1, 1, 1, 2, 2, 2, 2, 3};
+  check(d3.corner_layer_of_order == want && d3.corner_layer_order.back() == 4,
+        "IR-8.09: 3x3 corner layers are 1 (corners), 2 (edges), 3 (centre)");
+
+  // Property: every rectangle at a corner of a random Drawing that holds n
+  // significant members holds at least min(n, t) of the layers 1..t.
+  std::uint32_t seed = 0x8091U;
+  const auto next = [&seed]() {
+    seed ^= seed << 13U;
+    seed ^= seed >> 17U;
+    seed ^= seed << 5U;
+    return seed;
+  };
+  bool holds = true;
+  int rectangles = 0;
+  for (int trial = 0; trial < 300 && holds; ++trial) {
+    const int w = 1 + static_cast<int>(next() % 6U);
+    const int h = 1 + static_cast<int>(next() % 6U);
+    std::vector<DrawingMemberV2> members;
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        DrawingMemberV2 m{};
+        m.cx = x;
+        m.cy = y;
+        m.content_hash =
+            (next() % 2U) == 0U
+                ? hash_for_id(static_cast<std::uint32_t>(7000 + y * 8 + x))
+                : ayther_plane_cell_content_hash_v2(
+                      std::array<std::uint8_t, 32>{}.data());
+        members.push_back(m);
+      }
+    }
+    const auto e = ayther::session::make_drawing_entry_v2(
+        10, "random", w, h, {}, std::move(members));
+    for (int x0 = 0; x0 < w; ++x0) {
+      for (int x1 = x0; x1 < w; ++x1) {
+        for (int y0 = 0; y0 < h; ++y0) {
+          for (int y1 = y0; y1 < h; ++y1) {
+            if ((x0 != 0 && x1 != w - 1) || (y0 != 0 && y1 != h - 1)) {
+              continue; // not at a corner
+            }
+            ++rectangles;
+            const auto inside = [&](std::size_t i) {
+              const auto &m = e.members[i];
+              return m.cx >= x0 && m.cx <= x1 && m.cy >= y0 && m.cy <= y1;
+            };
+            std::size_t n = 0;
+            for (std::size_t i : e.significant_indices) {
+              n += inside(i) ? 1U : 0U;
+            }
+            for (std::uint32_t t = 1; t <= 4; ++t) {
+              std::size_t in_layers = 0;
+              for (std::size_t k = 0; k < e.corner_layer_order.size(); ++k) {
+                if (e.corner_layer_of_order[k] <= t &&
+                    inside(e.corner_layer_order[k])) {
+                  ++in_layers;
+                }
+              }
+              if (in_layers < std::min<std::size_t>(n, t)) {
+                holds = false;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  check(holds && rectangles > 1000,
+        "IR-8.09: every corner rectangle with n significant members holds "
+        "min(n, t) of the corner layers 1..t");
+}
+
 } // namespace
 
 int main() {
   test_catalog_index_anchor_and_t03_e1();
   test_early_exit_exact_palette_e4_flip_mirror_deformed();
   test_quorum_e2_k_anchors_early_exit_occupied_and_classification();
+  test_clipped_placement_found_from_any_anchor();
+  test_corner_layers_cover_every_corner_rectangle();
   return failures == 0 ? 0 : 1;
 }

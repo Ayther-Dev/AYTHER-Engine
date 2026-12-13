@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 
 namespace ayther::session {
 
@@ -26,6 +27,41 @@ std::span<const std::uint8_t> tile_slice(std::span<const std::uint8_t> vram,
 }
 
 } // namespace
+
+void TileHashCacheV2::begin_frame() noexcept {
+  if (++generation_ == 0) {
+    // Wrapped: forget every check rather than trust a stale generation.
+    for (Slot &slot : slots_) {
+      slot.checked_generation = 0;
+    }
+    generation_ = 1;
+  }
+}
+
+TileHashCacheV2::Value
+TileHashCacheV2::lookup(std::uint16_t pattern,
+                        std::span<const std::uint8_t> tile) {
+  if (pattern >= kPatterns ||
+      tile.size() != static_cast<std::size_t>(kTileBytes)) {
+    ++recomputed_;
+    return Value{ayther_plane_cell_content_hash_v2(tile.data()),
+                 ayther_is_pattern_transparent(tile.data())};
+  }
+  Slot &slot = slots_[pattern];
+  if (slot.valid && slot.checked_generation == generation_) {
+    return slot.value;
+  }
+  if (!slot.valid ||
+      std::memcmp(slot.bytes.data(), tile.data(), kTileBytes) != 0) {
+    std::memcpy(slot.bytes.data(), tile.data(), kTileBytes);
+    slot.value = Value{ayther_plane_cell_content_hash_v2(tile.data()),
+                       ayther_is_pattern_transparent(tile.data())};
+    slot.valid = true;
+    ++recomputed_;
+  }
+  slot.checked_generation = generation_;
+  return slot.value;
+}
 
 VideoMode compute_video_mode(std::span<const std::uint8_t> regs) {
   VideoMode mode{};
@@ -80,8 +116,11 @@ std::vector<ObservedCellV2>
 build_plane_cells_v2(std::span<const std::uint8_t> vram,
                      std::span<const std::uint8_t> vsram,
                      std::span<const std::uint8_t> regs, const VideoMode &mode,
-                     const WindowRect &window) {
+                     const WindowRect &window, TileHashCacheV2 *cache) {
   std::vector<ObservedCellV2> out;
+  if (cache != nullptr) {
+    cache->begin_frame();
+  }
   if (regs.size() < 0x20 || vram.empty()) {
     return out;
   }
@@ -154,7 +193,14 @@ build_plane_cells_v2(std::span<const std::uint8_t> vram,
           const auto tile = tile_slice(vram, pattern);
 
           ObservedCellV2 obs{};
-          obs.content_hash = ayther_plane_cell_content_hash_v2(tile.data());
+          TileHashCacheV2::Value tv{};
+          if (cache != nullptr) {
+            tv = cache->lookup(pattern, tile);
+          } else {
+            tv.content_hash = ayther_plane_cell_content_hash_v2(tile.data());
+            tv.transparent = ayther_is_pattern_transparent(tile.data());
+          }
+          obs.content_hash = tv.content_hash;
           obs.pattern = pattern;
           obs.plane = static_cast<std::uint8_t>(plane);
           obs.palette = static_cast<std::uint8_t>((w >> 13U) & 3U);
@@ -166,8 +212,7 @@ build_plane_cells_v2(std::span<const std::uint8_t> vram,
           obs.screen_x = cell * 8 + h;
           obs.screen_y = screen_y;
           obs.deformed = deformed;
-          obs.transparent =
-              (pattern == 0) || ayther_is_pattern_transparent(tile.data());
+          obs.transparent = (pattern == 0) || tv.transparent;
 
           if (obs.transparent) {
             obs.visible = false;

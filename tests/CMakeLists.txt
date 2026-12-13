@@ -68,7 +68,7 @@ add_test(
     NAME ayther.package.engine_public_contract
     COMMAND "${CMAKE_COMMAND}"
         "-DAYTHER_ENGINE_PUBLIC_DIR=${PROJECT_SOURCE_DIR}/include/ayther/engine"
-        "-DAYTHER_ENGINE_PUBLIC_HEADERS=acceptance.hpp;audio_fact_queue.hpp;audio_hd_state.hpp;audio_initial_snapshot.hpp;audio_observation_close.hpp;audio_observation_overflow.hpp;audio_observation_v2.hpp;audio_observation_worker.hpp;audio_observer.hpp;audio_pcm_queue.hpp;audio_production_limit.hpp;audio_recognition.hpp;capabilities.hpp;core_probe.hpp;engine.hpp;input.hpp;music_sequence.hpp;native_emulation.hpp;pack.hpp;recognition_diag.hpp;render_observer.hpp;visual_state.hpp;vulkan_interop.hpp"
+        "-DAYTHER_ENGINE_PUBLIC_HEADERS=acceptance.hpp;audio_fact_queue.hpp;audio_hd_state.hpp;audio_initial_snapshot.hpp;audio_observation_close.hpp;audio_observation_overflow.hpp;audio_observation_v2.hpp;audio_observation_worker.hpp;audio_observer.hpp;audio_pack_builder.hpp;audio_pcm_queue.hpp;audio_production_limit.hpp;audio_recognition.hpp;capabilities.hpp;core_probe.hpp;engine.hpp;input.hpp;music_sequence.hpp;native_emulation.hpp;pack.hpp;recognition_diag.hpp;render_observer.hpp;visual_state.hpp;vulkan_interop.hpp"
         -P "${PROJECT_SOURCE_DIR}/tools/check_engine_public_contract.cmake")
 set_tests_properties(ayther.package.engine_public_contract PROPERTIES
     TIMEOUT 30
@@ -585,6 +585,8 @@ foreach(_ayther_fix_test IN ITEMS pose_anchor_test pose_membership_paths_test
         framebuffer_judge_test
         scroll_tables_test
         pack_removal_test
+        audio_legacy_pack_rejection_test
+        audio_recognition_session_test
         pack_overlay_gate_test
         display_enable_session_test
         bg_partial_edge_session_test)
@@ -596,6 +598,9 @@ foreach(_ayther_fix_test IN ITEMS pose_anchor_test pose_membership_paths_test
     add_dependencies("ayther_${_ayther_fix_test}" ayther_test_core)
 endforeach()
 unset(_ayther_fix_test)
+# Spec 015 AL-0.04: the scripted phrase comes from the chip-write generator.
+target_link_libraries(ayther_audio_recognition_session_test PRIVATE
+    ayther_audio_fixture)
 
 # Spec 002 (contracts.md C4, BR-032): silent production on SDL's dummy audio
 # driver delivers no PCM and leaves the same HD audio state.

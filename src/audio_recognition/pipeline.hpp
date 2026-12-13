@@ -76,6 +76,12 @@ public:
   }
 
 private:
+  /// The score tick a main piece is at on `frame_tick` when its opening,
+  /// whose first note sounded at `anchor_tick`, is recognized.
+  [[nodiscard]] GameTick opening_cursor(const std::string &piece_id,
+                                        GameTick anchor_tick,
+                                        GameTick frame_tick) const;
+
   const Catalog &catalog_;
   uint32_t session_fps_num_ = 60;
   uint32_t session_fps_den_ = 1;

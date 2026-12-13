@@ -74,7 +74,8 @@ void test_v2_cell_metadata_and_transparency() {
   auto regs = make_base_regs(true, false, 0x01); // 64x32 plane
 
   write_tile(vram, 5, 0x2A);
-  // Pattern 0 at (0,0), Pattern 5 with palette=2, hflip=true, vflip=false at (1,0)
+  // Pattern 0 at (0,0), Pattern 5 with palette=2, hflip=true, vflip=false at
+  // (1,0)
   write_le16(vram, 0xC000 + 0, make_nt_entry(0, 1, false, false));
   write_le16(vram, 0xC000 + 2, make_nt_entry(5, 2, true, false));
   // Pattern 6 with all-zero bytes at (2,0) -> transparent even if pattern != 0
@@ -133,8 +134,7 @@ void test_window_all_orientations_h32_and_h40() {
     // Right side from col 24 (x=192..width): hright=1, hbound=12 (*2=24)
     regs[0x11] = 0x80U | 12U;
     w = ayther::session::compute_window_rect(regs, mode);
-    check(w.x == 192 && w.y == 0 && w.width == (width - 192) &&
-              w.height == 224,
+    check(w.x == 192 && w.y == 0 && w.width == (width - 192) && w.height == 224,
           "Window right columns in H32/H40 (F-8)");
   }
 
@@ -168,7 +168,8 @@ void test_scroll_h_deformed_and_vscroll_modes() {
   write_tile(vram, 9, 0x77);
 
   // 1) Per-line hscroll (reg[11] & 3 == 3): line 0..7 constant (h=16),
-  //    line 8..15 varies (line 8=8, line 10=12) -> row 0 not deformed, row 1 deformed (F-9, DT-6)
+  //    line 8..15 varies (line 8=8, line 10=12) -> row 0 not deformed, row 1
+  //    deformed (F-9, DT-6)
   auto regs = make_base_regs(true, false, 0x01);
   regs[0x0B] = 0x03U; // per-line hscroll
   for (int y = 0; y < 8; ++y) {
@@ -188,17 +189,20 @@ void test_scroll_h_deformed_and_vscroll_modes() {
 
   const auto *r0 = find_cell(cells, 0, 0, 0);
   const auto *r1 = find_cell(cells, 0, 0, 1);
-  check(r0 != nullptr && !r0->deformed && r0->screen_x == 16 && r0->screen_y == 0,
+  check(r0 != nullptr && !r0->deformed && r0->screen_x == 16 &&
+            r0->screen_y == 0,
         "constant hscroll across 8 lines has deformed=false (F-9)");
   check(r1 != nullptr && r1->deformed && r1->screen_x == 8 && r1->screen_y == 8,
-        "varying hscroll within 8 lines marks deformed=true and uses first line (DT-6, F-9)");
+        "varying hscroll within 8 lines marks deformed=true and uses first "
+        "line (DT-6, F-9)");
 
   // 2) 2-cell column vscroll (reg[11] bit 2 = 1): col 0 v=0, col 1 v=4
   regs[0x0B] = 0x04U;
   write_le16(vram, 0xF000, 0);
   write_le16(vsram, 0, 0);
   write_le16(vsram, 4, 4);
-  write_le16(vram, 0xC000 + 2 * 2, make_nt_entry(9, 0, false, false)); // cell(2,0) in col 1
+  write_le16(vram, 0xC000 + 2 * 2,
+             make_nt_entry(9, 0, false, false)); // cell(2,0) in col 1
   const auto v_cells =
       ayther::session::build_plane_cells_v2(vram, vsram, regs, mode, {});
   const auto *col1_cell = find_cell(v_cells, 0, 2, 0);
@@ -214,7 +218,8 @@ void test_plane_wrap_sizes_32_64_128() {
     std::vector<std::uint8_t> vram(0x10000, 0);
     std::vector<std::uint8_t> vsram(80, 0);
     auto regs = make_base_regs(true, false, reg10);
-    // Scroll h = 8 -> cell = -1 wraps to dim - 1; v = 8 -> row = 0 wraps or row = dim
+    // Scroll h = 8 -> cell = -1 wraps to dim - 1; v = 8 -> row = 0 wraps or row
+    // = dim
     write_le16(vram, 0xF000, 8U);
     write_tile(vram, 12, 0x55);
     write_le16(vram, 0xC000 + static_cast<std::size_t>(dim - 1) * 2U,
@@ -259,11 +264,53 @@ void test_active_area_edge_visibility_r2() {
 
 } // namespace
 
+// IR-8.05: the tile hash cache recomputes only the tile whose 32 bytes
+// changed, and gives the same cells as hashing every cell.
+void test_tile_hash_cache_recomputes_only_changed_tiles() {
+  std::vector<std::uint8_t> vram(65536, 0);
+  const auto regs = make_base_regs();
+  for (std::uint16_t p = 1; p <= 8; ++p)
+    write_tile(vram, p, static_cast<std::uint8_t>(0x10U * p + 1U));
+  // Plane A uses patterns 1..8 over and over; plane B stays on pattern 0.
+  for (std::size_t i = 0; i < 64U * 32U; ++i)
+    write_le16(vram, 0xC000U + i * 2U,
+               make_nt_entry(static_cast<std::uint16_t>(1U + i % 8U), 0, false,
+                             false));
+  const std::vector<std::uint8_t> vsram(80, 0);
+  const VideoMode mode = ayther::session::compute_video_mode(regs);
+  const WindowRect window = ayther::session::compute_window_rect(regs, mode);
+  ayther::session::TileHashCacheV2 cache;
+
+  const auto first = ayther::session::build_plane_cells_v2(
+      vram, vsram, regs, mode, window, &cache);
+  check(cache.recomputed() == 9,
+        "IR-8.05: the first frame hashes each used tile once (8 + blank)");
+  cache.reset_counter();
+  const auto same = ayther::session::build_plane_cells_v2(vram, vsram, regs,
+                                                          mode, window, &cache);
+  check(cache.recomputed() == 0, "IR-8.05: an unchanged frame hashes no tile");
+  write_tile(vram, 3, 0x77);
+  cache.reset_counter();
+  const auto changed = ayther::session::build_plane_cells_v2(
+      vram, vsram, regs, mode, window, &cache);
+  check(cache.recomputed() == 1,
+        "IR-8.05: rewriting one tile recomputes only that tile");
+  const auto plain =
+      ayther::session::build_plane_cells_v2(vram, vsram, regs, mode, window);
+  bool equal = plain.size() == changed.size() && first.size() == same.size();
+  for (std::size_t i = 0; equal && i < plain.size(); ++i)
+    equal = plain[i].content_hash == changed[i].content_hash &&
+            plain[i].transparent == changed[i].transparent &&
+            plain[i].visible == changed[i].visible;
+  check(equal, "IR-8.05: the cached cells equal the uncached ones");
+}
+
 int main() {
   test_v2_cell_metadata_and_transparency();
   test_window_all_orientations_h32_and_h40();
   test_scroll_h_deformed_and_vscroll_modes();
   test_plane_wrap_sizes_32_64_128();
   test_active_area_edge_visibility_r2();
+  test_tile_hash_cache_recomputes_only_changed_tiles();
   return failures == 0 ? 0 : 1;
 }

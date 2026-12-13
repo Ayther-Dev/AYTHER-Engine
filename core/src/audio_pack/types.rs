@@ -270,6 +270,10 @@ pub struct Sequence {
     pub id: String,
     /// Owning piece identifier, if part of a piece.
     pub piece_id: Option<String>,
+    /// Part of the owning piece this sequence plays. Required when the piece
+    /// declares more than one part; optional with a single part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_id: Option<u32>,
     /// Score identifier in `audio/scores.bin`.
     pub score_id: String,
     /// HD asset path inside the pack.

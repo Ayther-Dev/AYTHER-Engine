@@ -47,6 +47,8 @@
 #include "ayther_video.h"           // VideoClip: el paso-video ()
 #include "libretro_host/retro_runner.h" // RetroRunner (emulator host)
 #include "rewind_buffer.h"              // RewindBuffer (R6)
+#include "session/audio_decision_player.h"
+#include "session/audio_recognition_adapter.h"
 #include "session/bg_capture_window.h"
 #include "session/emulation_observer.h"
 #include "session/frame_composability.h"
@@ -533,12 +535,132 @@ AytherSession::create(const Config &cfg, engine::NativeResult &native_result) {
 // ---------------------------------------------------------------------------
 // Content: the HD pack (hot-reloadable)
 // ---------------------------------------------------------------------------
+namespace {
+
+/// Spec 013 RF-14.2 (T-1.10, reopened; literal cut decided 2026-12-11): the
+/// pack's audio must be of the current format. A pack without
+/// `audio/catalog.toml`, with the legacy `audio_events.toml`, or with an
+/// older catalog version is rejected whole, with the Engine's stable code.
+/// On success returns the opened audio pack (spec 015, AL-0.03).
+Result<std::shared_ptr<AytherAudioPack>> open_pack_audio(const AyArchive *p) {
+  const auto read = [p](const char *path, std::string &out) {
+    const int64_t n = ayther_pack_file_size(p, path);
+    if (n < 0)
+      return false;
+    out.assign(static_cast<size_t>(n), '\0');
+    if (n > 0)
+      ayther_pack_read(p, path, reinterpret_cast<uint8_t *>(out.data()),
+                       out.size());
+    return true;
+  };
+  std::string catalog;
+  std::string scores;
+  std::string legacy;
+  const bool has_catalog = read("audio/catalog.toml", catalog);
+  (void)read("audio/scores.bin", scores);
+  const bool has_legacy = read("audio_events.toml", legacy);
+  char code[64]{};
+  char message[512]{};
+  if (has_legacy) {
+    // A catalog does not make the legacy events acceptable: the pack was
+    // baked by a Lab that still writes them (RF-14.2).
+    std::snprintf(code, sizeof code, "PACK_LEGACY_FORMAT_UNSUPPORTED");
+    std::snprintf(message, sizeof message,
+                  "pack contains legacy audio_events.toml; re-bake it in "
+                  "AYTHER Lab from its project");
+  } else if (AytherAudioPack *audio = ayther_audio_pack_open(
+                 has_catalog ? catalog.c_str() : nullptr, false,
+                 reinterpret_cast<const uint8_t *>(scores.data()),
+                 scores.size(), "en", code, sizeof code, message,
+                 sizeof message)) {
+    return Result<std::shared_ptr<AytherAudioPack>>(
+        std::shared_ptr<AytherAudioPack>(audio, &ayther_audio_pack_free));
+  }
+  return Result<std::shared_ptr<AytherAudioPack>>(
+      Error{ErrorCode::BadFormat, std::string(code) + ": " + message});
+}
+
+} // namespace
+
+void AytherSession::rebuild_audio_adapter_v2() {
+  Impl &im = *impl_;
+  im.restart_model_audio();
+  im.audio_player_v2.reset();
+  im.audio_v2_frame = nullptr;
+  im.audio_adapter_v2.reset();
+  const std::shared_ptr<AytherAudioPack> &audio = im.active_audio_pack();
+  // Without audio the detector runs only to capture notes (spec 015 E-3):
+  // an empty catalog decides nothing, so no player.
+  if (!audio && !im.audio_note_capture)
+    return;
+  const bool pal = timing_fps() > 1.0 && timing_fps() < 55.0;
+  im.audio_adapter_v2 = std::make_unique<session::AudioRecognitionAdapter>(
+      audio_recognition::Catalog::from_ffi(audio.get()), pal ? 50U : 60U, 1U);
+  im.audio_adapter_v2->set_pal(pal);
+  im.audio_adapter_v2->set_observation_enabled(true);
+  if (!audio)
+    return;
+  im.audio_player_v2 = std::make_unique<session::AudioDecisionPlayer>(
+      im.audio_adapter_v2->catalog(), im.audio_adapter_v2->sample_rate(),
+      pal ? 50U : 60U, 1U);
+  im.audio_player_v2->set_asset_rate_lookup(
+      [&im](const std::string &asset) { return im.model_asset_rate(asset); });
+}
+
+void AytherSession::set_audio_note_capture(bool on) {
+  if (impl_->audio_note_capture == on)
+    return;
+  impl_->audio_note_capture = on;
+  rebuild_audio_adapter_v2();
+}
+
+bool AytherSession::audio_note_capture() const noexcept {
+  return impl_->audio_note_capture;
+}
+
+Result<void> AytherSession::set_audio_pack_memory(
+    std::string_view catalog_toml, const uint8_t *scores_bin, size_t scores_len,
+    const std::string &asset_root) {
+  // The same reader as a pack's audio (open_pack_audio): the preview cannot
+  // accept what the game would reject.
+  const std::string text(catalog_toml);
+  char code[64]{};
+  char message[512]{};
+  AytherAudioPack *audio = ayther_audio_pack_open(
+      text.c_str(), /*has_legacy_audio_events=*/false, scores_bin, scores_len,
+      "en", code, sizeof code, message, sizeof message);
+  if (audio == nullptr)
+    return Result<void>::fail(ErrorCode::BadFormat,
+                              std::string(code) + ": " + message);
+  Impl &im = *impl_;
+  im.audio_pack_memory =
+      std::shared_ptr<AytherAudioPack>(audio, &ayther_audio_pack_free);
+  im.audio_asset_root = asset_root;
+  rebuild_audio_adapter_v2();
+  return Result<void>::ok();
+}
+
+void AytherSession::clear_audio_pack_memory() {
+  Impl &im = *impl_;
+  if (!im.audio_pack_memory)
+    return;
+  im.audio_pack_memory.reset();
+  im.audio_asset_root.clear();
+  rebuild_audio_adapter_v2();
+}
+
+bool AytherSession::audio_pack_memory_active() const noexcept {
+  return impl_->audio_pack_memory != nullptr;
+}
+
 Result<void> AytherSession::set_pack(const std::string &pack_path) {
   if (impl_->native) {
     Impl &im = *impl_;
     if (pack_path.empty()) {
       im.reset_pack_consumers();
       im.pack.close();
+      im.audio_pack_v2.reset();
+      rebuild_audio_adapter_v2();
       im.native_tile_overrides.clear();
       return Result<void>::ok();
     }
@@ -579,11 +701,16 @@ Result<void> AytherSession::set_pack(const std::string &pack_path) {
     if (!ayther_pack_verify_all(candidate.get()))
       return Result<void>::fail(ErrorCode::BadFormat,
                                 "Tessera: pack integrity check failed");
+    auto audio = open_pack_audio(candidate.get());
+    if (!audio)
+      return Result<void>::fail(audio.error.code, audio.error.message);
     // The frame pipeline (step/produce_frame) resolves the pack's
     // substitutions with the same catalogs as the libretro provider, so a
     // pack baked with one provider plays with the other (RF-10.3, TP-210.1).
     im.reset_pack_consumers();
     im.pack.swap(candidate);
+    im.audio_pack_v2 = std::move(*audio.value);
+    rebuild_audio_adapter_v2();
     im.native_tile_overrides.clear();
     im.load_pack_into(im.pack.get());
     apply_default_profile();
@@ -592,17 +719,30 @@ Result<void> AytherSession::set_pack(const std::string &pack_path) {
   Impl &im = *impl_;
   namespace fs = std::filesystem;
 
-  im.reset_pack_consumers();
-  im.pack.close(); // close old pack (RAII)
-
   // A registry means production trust; without one this is the authoring
-  // path, which an optimized build refuses to open at all.
+  // path, which an optimized build refuses to open at all. The pack opens
+  // aside first: a rejected pack leaves the session as it was (RF-14.2 of
+  // spec 013).
+  session::PackRuntime candidate;
   Result<void> opened =
       im.pack_trust_registry.empty()
-          ? im.pack.open(pack_path)
-          : im.pack.open_trusted(pack_path, im.pack_trust_registry);
+          ? candidate.open(pack_path)
+          : candidate.open_trusted(pack_path, im.pack_trust_registry);
   if (!opened)
     return opened;
+  std::shared_ptr<AytherAudioPack> audio_pack;
+  if (candidate) {
+    auto audio = open_pack_audio(candidate.get());
+    if (!audio)
+      return Result<void>::fail(audio.error.code, audio.error.message);
+    audio_pack = std::move(*audio.value);
+  }
+
+  im.reset_pack_consumers();
+  im.pack.close(); // close old pack (RAII)
+  im.pack.swap(candidate);
+  im.audio_pack_v2 = std::move(audio_pack);
+  rebuild_audio_adapter_v2();
   if (!im.pack)
     return Result<void>::ok(); // no pack - a valid state
 
@@ -1600,6 +1740,10 @@ const FrameView &AytherSession::produce_frame() {
   audio_mute |= im.occurrence_mute_at(static_cast<uint32_t>(im.frame_index));
   audio_mute |=
       im.audio_manual_mute; // mute manual del timeline de Audios (siempre)
+  // Spec 015 AL-0.05: the notes the recognition model claimed for HD. The
+  // model decides after the frame, so this path mutes with the previous
+  // frame's mask; the voice router mutes each key-on in its own frame.
+  audio_mute |= im.model_mute_last;
   // Con el router puesto y en CARTUCHO el chip NO SE MUTEA ACÁ. Todo lo que
   // se oye lo produce el router, y lo que impide que el chip suene es que el
   // router le ocupa el lugar en el staging del player (buffer_router) — no una
@@ -1722,6 +1866,28 @@ const FrameView &AytherSession::produce_frame() {
     im.voice_capture(im.chip_writes.data(),
                      static_cast<uint32_t>(im.chip_writes.size()),
                      static_cast<uint32_t>(im.frame_index));
+    // Spec 015 AL-0.05: the recognition model hears the same writes as the
+    // detectors, in the same frame, and what it decides plays on the HD
+    // mixer. With the HD gate closed or the Assets bypass on, the model
+    // still follows the music but plays nothing (RF-9.6 of spec 013).
+    // Spec 015: the chip settings a take started now would carry (.arp v12).
+    im.feed_chip_shadow(static_cast<uint32_t>(im.frame_index),
+                        im.chip_writes.data(),
+                        static_cast<uint32_t>(im.chip_writes.size()));
+    im.audio_v2_frame = nullptr;
+    if (im.audio_adapter_v2) {
+      im.audio_adapter_v2->set_hd_enabled(im.hd_audio_gate_open() &&
+                                          !im.audio_live_bypass);
+      im.audio_v2_frame = &im.audio_adapter_v2->process_frame(
+          static_cast<uint32_t>(im.frame_index),
+          std::span<const AytherAudioWrite>(im.chip_writes.data(),
+                                            im.chip_writes.size()));
+      if (im.audio_player_v2)
+        im.run_model_audio(
+            im.audio_player_v2->apply(im.audio_v2_frame->result));
+      im.note_model_mute(static_cast<uint32_t>(im.frame_index),
+                         im.audio_v2_frame->result.frame_decisions.mute_mask);
+    }
 
     // : el SEGUNDO camino del audio, en el mismo lugar y en el mismo
     // frame que el primero. El chip PCM de Sega CD no tiene bus expuesto,
@@ -3898,11 +4064,12 @@ const FrameView &AytherSession::produce_frame() {
           session::FrameObservation obs;
           obs.mode = session::compute_video_mode(regs);
           obs.window = session::compute_window_rect(regs, obs.mode);
-          obs.cells = session::build_plane_cells_v2(vram, vsram, regs, obs.mode,
-                                                    obs.window);
-          const session::FrameRecognitionV2 rec =
-              session::recognize_frame_v2(std::move(obs), im.drawings_v2,
-                                          session::plane_dims_from_regs(regs));
+          obs.cells = session::build_plane_cells_v2(
+              vram, vsram, regs, obs.mode, obs.window, &im.tile_hash_cache_v2);
+          const session::FrameRecognitionV2 rec = session::recognize_frame_v2(
+              std::move(obs), im.drawings_v2, im.drawing_pairs_v2,
+              session::plane_dims_from_regs(regs), {},
+              &im.drawing_match_state_v2);
           ++im.recognition_v2_frames;
 
           // v2 cell → v1 pick-list cell at the same screen position: the
@@ -4961,6 +5128,29 @@ const FrameView &AytherSession::produce_frame() {
   v.audio_active_subs =
       im.audio_active_subs.empty() ? nullptr : im.audio_active_subs.data();
   v.audio_active_sub_count = static_cast<uint32_t>(im.audio_active_subs.size());
+  if (const session::AudioAdapterFrame *a = im.audio_v2_frame) {
+    v.audio_decisions = a->result.observations.empty()
+                            ? nullptr
+                            : a->result.observations.data();
+    v.audio_decision_count =
+        static_cast<uint32_t>(a->result.observations.size());
+    v.audio_model_mute_mask = a->result.frame_decisions.mute_mask;
+    v.audio_game_volume_factor = a->result.game_volume_factor;
+    const auto notes = im.audio_adapter_v2->note_events();
+    v.audio_notes = notes.empty() ? nullptr : notes.data();
+    v.audio_note_count = static_cast<uint32_t>(notes.size());
+  } else {
+    v.audio_notes = nullptr;
+    v.audio_note_count = 0;
+    v.audio_decisions = nullptr;
+    v.audio_decision_count = 0;
+    v.audio_model_mute_mask = 0;
+    v.audio_game_volume_factor = 1.0f;
+  }
+  v.audio_model_voice_count =
+      im.audio_player_v2
+          ? static_cast<uint32_t>(im.audio_player_v2->sounding_count())
+          : 0U;
   v.plane_a_count = n_plane_a;
   v.plane_b_count = n_plane_b;
   v.plane_w_count = n_plane_w;
@@ -5781,6 +5971,7 @@ Result<void> AytherSession::unserialize(const std::vector<uint8_t> &in) {
   // with that trace.
   const bool ok = impl_->load_state(in);
   if (ok) {
+    impl_->drawing_match_state_v2.invalidate(); // DT-14 (IR-8.19)
     impl_->rewind.clear();     // timeline branched — drop stale rewind states
     impl_->poke_dirty = false; // estado limpio restaurado (M5)
     impl_->replay_pos = -1;    // cursor de replay inválido (R7d)
@@ -5847,6 +6038,9 @@ void AytherSession::reset() {
     im.observe_detector_operation(
         im.qa_live_detector, {im.frame_index, audio_qa::DetectorAction::reset});
   }
+  im.reset_chip_shadow();
+  im.restart_model_audio();
+  im.drawing_match_state_v2.invalidate(); // DT-14 (IR-8.19)
   //  F4: mundo nuevo — ni el registro ni lo aprendido siguen valiendo.
   im.live_unmatched.clear();
   im.live_sig_instr.clear();
@@ -7024,6 +7218,7 @@ const FrameView *AytherSession::rewind_step() {
   // pop() drops the current state and yields the previous one into scratch.
   if (!im.rewind.pop(im.rewind_scratch))
     return nullptr;
+  im.drawing_match_state_v2.invalidate(); // DT-14 (IR-8.19)
   if (!im.load_state(im.rewind_scratch))
     return nullptr;
   if (im.frame_index > 0)
@@ -7995,7 +8190,10 @@ void AytherSession::record_start() {
   if (im.save_state(initial_state)) {
     // .arp v9: la sombra FM del detector en vivo acompaña al savestate, para
     // que replay y análisis identifiquen los patches que la toma ya no ve.
-    im.recording.start(std::move(initial_state), im.live_fm_registers());
+    // .arp v12 (spec 015): and the full chip settings (FM, PSG, DAC) with
+    // the channels the live game's detector trusts.
+    im.recording.start(std::move(initial_state), im.live_fm_registers(),
+                       im.live_chip_snapshot());
   } else {
     im.recording.stop();
     ayther::log::write(ayther::log::Severity::Error, "session",
@@ -8209,29 +8407,21 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
       im.set_pad(0, rec.inputs[i]);
       im.audio.mark_frame_boundary(i); // : offset del frame i
       im.run_bare_frame();             // bare; audio staged (no se pierde)
-      if (im.voice_router_on) {
+      if (im.voice_router_on || im.audio_adapter_v2) {
         // E-5 (): el reset manual del log se retiró — con ABI el
         // core lo cierra en SU frame boundary, que es justo lo que este
         // bucle necesitaba: que las escrituras de CADA frame bare
-        // lleguen enteras, sin arrastrar las del anterior.
-        ayther_frame_snapshot_v1 bs{};
-        if (im.source().capture_frame_snapshot(bs).ok()) {
-          const auto writes = im.observer.audio_writes(
-              im.source(), bs, /*legacy_fallback=*/false);
-          if (writes.data)
-            im.voice_capture(
-                reinterpret_cast<const AytherAudioWrite *>(writes.data),
-                writes.count, i);
-        } else {
-          // Sin ABI: el log acumula (ya no hay reset que lo corte),
-          // así que el router ve de más. El router exige el fork de
-          // todos modos — las escrituras de chip son un id privado.
-          AYTHER_LEGACY_READ_BEGIN
-          im.voice_capture(reinterpret_cast<const AytherAudioWrite *>(
-                               im.source().audio_writes()),
-                           im.source().audio_write_count(), i);
-          AYTHER_LEGACY_READ_END
-        }
+        // lleguen enteras, sin arrastrar las del anterior. Sin ABI el log
+        // acumula (ya no hay reset que lo corte), así que el router ve de
+        // más. El router exige el fork de todos modos — las escrituras de
+        // chip son un id privado.
+        const auto writes = im.bare_frame_writes();
+        if (im.voice_router_on)
+          im.voice_capture(writes.data(), static_cast<uint32_t>(writes.size()),
+                           i);
+        // Spec 015 AL-0.07: the catch-up is heard, and so is the model.
+        im.feed_model_bare(i, writes.data(),
+                           static_cast<uint32_t>(writes.size()), !quiet);
       }
     }
     if (!quiet)
@@ -8313,9 +8503,20 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
   // un keyframe. Sin dato, el detector sigue como hasta ahora.
   im.seed_detector(im.audio_live_det, im.qa_live_detector,
                    im.fm_registers_at(rec, start));
+  im.seed_chip_shadow(rec, start); // .arp v12, spec 015
+  // Spec 015 AL-0.05: the model starts over on the restored state, seeded
+  // with the take's chip settings when it starts at its first frame.
+  im.restart_model_audio(&rec, start);
   for (uint32_t i = start; i < target; ++i) {
     im.set_pad(0, rec.inputs[i]);
     im.run_bare_frame(); // bare, rápido y silencioso
+    // Spec 015 AL-0.07: the model follows the music through the jump
+    // without playing it; the target frame resumes what it keeps.
+    if (im.audio_adapter_v2) {
+      const auto writes = im.bare_frame_writes();
+      im.feed_model_bare(i, writes.data(), static_cast<uint32_t>(writes.size()),
+                         false);
+    }
   }
 
   // Descarta el PCM acumulado por los bare → el seek no "estalla" audio. Un
@@ -9498,6 +9699,8 @@ AytherSession::replay_seek_chunk(const AytherRecording &rec, uint32_t frame,
     }
     im.seed_detector(im.audio_live_det, im.qa_live_detector,
                      im.fm_registers_at(rec, startF)); // .arp v9
+    im.seed_chip_shadow(rec, startF);                  // .arp v12
+    im.restart_model_audio(&rec, startF);              // spec 015 AL-0.05
     im.replay_rec = &rec;
     im.replay_pos = -1; // máquina a media cadena bare
     im.chunk = {&rec, true, target, startF, startF};
@@ -9506,7 +9709,12 @@ AytherSession::replay_seek_chunk(const AytherRecording &rec, uint32_t frame,
   uint32_t did = 0;
   while (im.chunk.cur < target && did < budget) {
     im.set_pad(0, rec.inputs[im.chunk.cur]);
-    im.run_bare_frame(); // bare, silencioso
+    im.run_bare_frame();       // bare, silencioso
+    if (im.audio_adapter_v2) { // spec 015 AL-0.07, as in replay_seek
+      const auto writes = im.bare_frame_writes();
+      im.feed_model_bare(im.chunk.cur, writes.data(),
+                         static_cast<uint32_t>(writes.size()), false);
+    }
     ++im.chunk.cur;
     ++did;
   }
@@ -9686,10 +9894,12 @@ bool AytherSession::split_recording(const AytherRecording &rec, uint32_t frame,
     return false;
   // .arp v9: cada mitad lleva la sombra FM de su propio arranque (la del tail
   // sale del caché de escrituras que el seek de arriba acaba de extender).
-  head = rec.slice(0, frame, rec.initial_state, rec.audio_fm_regs);
+  head = rec.slice(0, frame, rec.initial_state, rec.audio_fm_regs,
+                   rec.audio_chip_snapshot);
   head.take_id = rec.take_id; // spec 007: la head ES la toma; la tail, otra
   tail = rec.slice(frame, rec.frame_count(), std::move(st),
-                   im.fm_registers_at(rec, frame));
+                   im.fm_registers_at(rec, frame),
+                   im.chip_snapshot_at(rec, frame)); // .arp v12
   return true;
 }
 
@@ -9701,7 +9911,8 @@ bool AytherSession::crop_recording(const AytherRecording &rec, uint32_t begin,
   if (rec.empty() || begin >= end || end > rec.frame_count())
     return false;
   if (begin == 0) {
-    out = rec.slice(0, end, rec.initial_state, rec.audio_fm_regs);
+    out = rec.slice(0, end, rec.initial_state, rec.audio_fm_regs,
+                    rec.audio_chip_snapshot);
     out.take_id = rec.take_id; // spec 007: recortar no cambia la identidad
     return true;
   }
@@ -9711,7 +9922,8 @@ bool AytherSession::crop_recording(const AytherRecording &rec, uint32_t begin,
   if (!im.save_state(st) || st.empty())
     return false;
   out = rec.slice(begin, end, std::move(st),
-                  im.fm_registers_at(rec, begin)); // .arp v9
+                  im.fm_registers_at(rec, begin),   // .arp v9
+                  im.chip_snapshot_at(rec, begin)); // .arp v12
   out.take_id = rec.take_id; // spec 007: recortar no cambia la identidad
   return true;
 }
@@ -11053,6 +11265,7 @@ bool AytherSession::prepare_fresh_hd_audio() noexcept {
   im.live_match_variant = 0;
   im.live_match_none = 0;
   im.qa_live_outputs = {};
+  im.restart_model_audio();
   im.audio_initialization =
       engine::audio_observation::AudioInitializationMode::fresh;
   return output_cleared;
@@ -11515,8 +11728,11 @@ std::vector<uint64_t> AytherSession::recognized_element_ids() const {
   const Impl &im = *impl_;
   std::vector<uint64_t> ids = im.recognized_drawings;
   for (uint32_t i = 0; i < im.view.sprite_sub_count; ++i)
-    if (const uint64_t key = im.view.sprite_subs[i].pose_key; key != 0)
-      ids.push_back(key);
+    if (const uint64_t key = im.view.sprite_subs[i].pose_key; key != 0) {
+      // IR-11.11: a v2 Pose reports its v1 identity, so v1 and v2 agree.
+      const auto v1 = im.pose_v1_keys_v2.find(key);
+      ids.push_back(v1 != im.pose_v1_keys_v2.end() ? v1->second : key);
+    }
   std::sort(ids.begin(), ids.end());
   ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
   return ids;
@@ -11567,6 +11783,51 @@ void AytherSession::capture_recorded_observation(
     el.screen_y = sub.screen_y;
     out.recognition.elements.push_back(std::move(el));
   }
+}
+
+engine::RecognitionFrameDiag AytherSession::diagnose_recognition_v2(
+    const std::vector<PackPlaneSet> *drawings) const {
+  const Impl &im = *impl_;
+  engine::RecognitionFrameDiag out;
+  out.near_matches.identity_contract_version = 2;
+  // The catalog: the authored Drawings, or the loaded pack's.
+  session::DrawingCatalogV2 authored;
+  if (drawings)
+    authored = session::build_drawing_catalog_v2(*drawings);
+  const session::DrawingCatalogV2 &catalog =
+      drawings ? authored : im.drawings_v2;
+  if (catalog.size() == 0 || !im.regs_ptr() || !im.vram_ptr())
+    return out;
+  const session::DrawingPairIndexV2 pairs(catalog);
+
+  // The same observation as the v2 pipeline of produce_frame (IR-5.05c),
+  // without its caches: the diagnosis never changes the recognition state.
+  const std::span<const uint8_t> regs(im.regs_ptr(), im.regs_size());
+  const std::span<const uint8_t> vram(im.vram_ptr(), im.vram_size());
+  const uint8_t *vsram_p = im.vsram_ptr();
+  const std::span<const uint8_t> vsram(
+      vsram_p, vsram_p ? im.observer.vsram_size(im.source()) : 0U);
+  session::FrameObservation obs;
+  obs.mode = session::compute_video_mode(regs);
+  obs.window = session::compute_window_rect(regs, obs.mode);
+  obs.cells = session::build_plane_cells_v2(vram, vsram, regs, obs.mode,
+                                            obs.window, nullptr);
+  const session::FrameRecognitionV2 rec = session::recognize_frame_v2(
+      std::move(obs), catalog, pairs, session::plane_dims_from_regs(regs));
+
+  // R-16 over the members the resolution left free (RF-1.2: occupied ones
+  // name their owner), then RF-1.4 from the resolution.
+  const session::FrameCellIndexV2 index(rec.obs);
+  out.near_matches =
+      session::to_public_near_match_list_v2(session::collect_near_matches_v2(
+          catalog, index, rec.resolved.consumed_cells,
+          rec.resolved.cell_owners));
+  out.losses.reserve(rec.resolved.losses.size());
+  for (const session::ResolutionLossDiagV2 &l : rec.resolved.losses)
+    out.losses.push_back(
+        {l.loser_id, l.loser_rank, l.winner_id, l.winner_rank,
+         static_cast<engine::RecognitionTieCriterion>(l.criterion)});
+  return out;
 }
 
 std::string AytherSession::diagnose_plane_set_v1(uint64_t set_id) const {

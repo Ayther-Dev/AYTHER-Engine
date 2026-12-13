@@ -121,7 +121,7 @@ void test_author_settings_all_entry_paths() {
   seq.fade_in_ms = 20;
   seq.fade_out_ms = 120;
   seq.no_variant = NoVariantPolicy::original;
-  seq.tempo_variants = {TempoVariant{"v1", 3579139413ULL, "v1.flac"}};
+  seq.tempo_variants = {TempoVariant{"v1", 3579139413ULL, "v1.flac", {}}};
   seq.correspondence_points = {{0, 0}, {60, 48000}};
 
   CatalogScore sc;

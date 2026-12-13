@@ -217,6 +217,101 @@ void test_criterion_4_corpus_smoke() {
   (void)r0;
 }
 
+/// A main piece whose score has a note every 10 ticks on `channels`
+/// channels (signature 700/800 + i, pitch 40/50 + i), for the tests of a
+/// piece heard far from the session's first frame.
+Catalog far_catalog(const uint8_t channels) {
+  CatalogScore sc;
+  sc.id = "sc_far";
+  for (uint32_t i = 0; i < 40; ++i)
+    for (uint8_t c = 0; c < channels; ++c)
+      sc.notes.push_back(make_sn(i * 10, 0, c, 700 + 100 * c + i, 70 + c,
+                                 static_cast<uint8_t>(40 + 10 * c + i)));
+  CatalogPiece pc;
+  pc.id = "far_piece";
+  pc.score_id = "sc_far";
+  pc.lane = LaneKind::main_music;
+  pc.parts.push_back({1, "all", true, false});
+  CatalogSequence seq;
+  seq.id = "seq_far";
+  seq.piece_id = "far_piece";
+  seq.score_id = "sc_far";
+  seq.lane = LaneKind::main_music;
+  seq.hd_asset_path = "audio/far.ogg";
+  return Catalog::from_data("far", 8, {pc}, {seq}, {sc});
+}
+
+/// The notes of score note `i` heard at game tick `tick`.
+std::vector<NoteEvent> far_notes(const uint8_t channels, const uint32_t i,
+                                 const uint64_t tick) {
+  std::vector<NoteEvent> evs;
+  for (uint8_t c = 0; c < channels; ++c)
+    evs.push_back(make_ev(static_cast<uint32_t>(tick), tick, 0, c,
+                          700 + 100 * c + i, 70 + c,
+                          static_cast<uint8_t>(40 + 10 * c + i)));
+  return evs;
+}
+
+struct FarRun {
+  std::vector<Decision> decisions;
+};
+
+/// Plays the score from game tick `start` (and again from `restart`, when
+/// given) through `last`, frame by frame.
+FarRun run_far(const uint8_t channels, const uint64_t start,
+               const uint64_t last, const uint64_t restart = 0) {
+  const Catalog cat = far_catalog(channels);
+  RecognitionPipeline pipe(cat);
+  FarRun run;
+  for (uint64_t f = 0; f <= last; ++f) {
+    const uint64_t from = restart != 0 && f >= restart ? restart : start;
+    std::vector<NoteEvent> evs;
+    if (f >= from && (f - from) % 10 == 0 && (f - from) / 10 < 40)
+      evs = far_notes(channels, static_cast<uint32_t>((f - from) / 10), f);
+    const auto r = pipe.process_frame(static_cast<uint32_t>(f), f, evs);
+    for (const auto &d : r.frame_decisions.decisions)
+      run.decisions.push_back(d);
+  }
+  return run;
+}
+
+size_t count_kind(const FarRun &run, const DecisionKind kind,
+                  const uint64_t from = 0, const uint64_t to = UINT64_MAX) {
+  size_t n = 0;
+  for (const auto &d : run.decisions)
+    if (d.kind == kind && d.tick >= from && d.tick <= to)
+      ++n;
+  return n;
+}
+
+/// The tracker starts where the score is: an opening recognized at game
+/// tick 1010 follows the piece to its end, not from game tick 1000 as if it
+/// were a score position (it closed the next frame).
+void test_opening_far_from_frame_zero_follows_the_piece() {
+  const FarRun run = run_far(2, 1000, 1500);
+  TEST_CHECK(count_kind(run, DecisionKind::open_piece, 1000, 1015) == 1);
+  TEST_CHECK(count_kind(run, DecisionKind::restart_piece) == 0);
+  TEST_CHECK(count_kind(run, DecisionKind::close_piece, 0, 1385) == 0);
+  TEST_CHECK(count_kind(run, DecisionKind::close_piece) == 1);
+}
+
+/// Late entry opens the piece while its opening window is still pending:
+/// that window is the same pass, so it does not restart the piece later.
+void test_late_entry_drops_the_pending_opening() {
+  const FarRun run = run_far(1, 1000, 1500);
+  TEST_CHECK(count_kind(run, DecisionKind::late_entry) == 1);
+  TEST_CHECK(count_kind(run, DecisionKind::restart_piece) == 0);
+  TEST_CHECK(count_kind(run, DecisionKind::close_piece, 0, 1385) == 0);
+}
+
+/// The game starts the music again: the opening heard while the piece
+/// plays restarts it, and the restarted pass is followed to its end.
+void test_real_restart_is_still_recognized() {
+  const FarRun run = run_far(2, 1000, 1700, 1200);
+  TEST_CHECK(count_kind(run, DecisionKind::restart_piece, 1200, 1215) == 1);
+  TEST_CHECK(count_kind(run, DecisionKind::close_piece, 1216, 1585) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -224,6 +319,9 @@ int main() {
   test_public_lab_api_and_buffer_determinism();
   test_arp_v12_chip_snapshot_and_conditions();
   test_criterion_4_corpus_smoke();
+  test_opening_far_from_frame_zero_follows_the_piece();
+  test_late_entry_drops_the_pending_opening();
+  test_real_restart_is_still_recognized();
   std::printf("audio_recognition_unified_test: ALL PASSED\n");
   return 0;
 }

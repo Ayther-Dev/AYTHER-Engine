@@ -39,6 +39,7 @@ pub const ALL_PACK_ERROR_CODES: &[&str] = &[
     "CROSS_INVALID_CORRESPONDENCE",
     "CROSS_TEMPO_VARIANT_INVALID",
     "CROSS_PART_POLICY_MISMATCH",
+    "CROSS_PART_LINK_INVALID",
     "CROSS_HD_POS_OUT_OF_RANGE",
     "LIMIT_EXCEEDED",
     "SCORES_TRUNCATED",
@@ -47,6 +48,7 @@ pub const ALL_PACK_ERROR_CODES: &[&str] = &[
     "SCORES_CRC_MISMATCH",
     "SCORES_LIMIT_EXCEEDED",
     "SCORES_UNKNOWN_REQUIRED_BLOCK",
+    "AUDIO_PACK_WRITE_FAILED",
 ];
 
 /// Returns the localized user-facing message for `code` in `locale`.
@@ -138,6 +140,12 @@ pub fn localized_pack_message(code: &str, locale: PackLocale) -> &'static str {
         ("CROSS_PART_POLICY_MISMATCH", PackLocale::Es) => {
             "Las partes de una pieza de varias partes no coinciden en sus variantes de tempo o política sin variante."
         }
+        ("CROSS_PART_LINK_INVALID", PackLocale::En) => {
+            "A sequence does not name a valid part of its piece, or two sequences play the same part."
+        }
+        ("CROSS_PART_LINK_INVALID", PackLocale::Es) => {
+            "Una secuencia no indica una parte válida de su pieza, o dos secuencias tocan la misma parte."
+        }
         ("CROSS_HD_POS_OUT_OF_RANGE", PackLocale::En) => {
             "An HD sample position falls outside its audio file."
         }
@@ -181,6 +189,12 @@ pub fn localized_pack_message(code: &str, locale: PackLocale) -> &'static str {
         }
         ("SCORES_UNKNOWN_REQUIRED_BLOCK", PackLocale::Es) => {
             "El archivo binario de partituras exige un bloque que esta versión del Engine no soporta."
+        }
+        ("AUDIO_PACK_WRITE_FAILED", PackLocale::En) => {
+            "The audio pack could not be written to disk."
+        }
+        ("AUDIO_PACK_WRITE_FAILED", PackLocale::Es) => {
+            "No se pudo escribir el pack de audio en el disco."
         }
         (_, PackLocale::En) => "The audio pack is invalid.",
         (_, PackLocale::Es) => "El pack de audio no es válido.",

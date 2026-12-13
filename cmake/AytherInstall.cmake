@@ -45,7 +45,7 @@ set(AYTHER_VPX_ARCHIVE_NAME "")
 if(AYTHER_BUILD_ENGINE)
     set(AYTHER_PACKAGE_HAS_ENGINE ON)
 
-    install(TARGETS ayther_engine ayther_ymfm
+    install(TARGETS ayther_engine ayther_ymfm audio_recognition
         EXPORT AytherEngineTargets
         ARCHIVE       DESTINATION "${CMAKE_INSTALL_LIBDIR}"
         PUBLIC_HEADER DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/ayther")
@@ -82,6 +82,20 @@ if(AYTHER_BUILD_ENGINE)
         "${PROJECT_SOURCE_DIR}/tools/ayther_core_probe/probe-vectors.json"
         "${PROJECT_SOURCE_DIR}/tools/ayther_core_probe/not-a-core.txt"
         DESTINATION "${AYTHER_INSTALL_PROBE_VECTORSDIR}")
+
+    # Spec 014 (RF-19.3, IR-10.09): the acceptance runner, so the Lab can
+    # launch it, and its synthetic sample (the F-14 references and the
+    # recorded observation the CI compares) for the consumer's tests.
+    if(TARGET recognition_accept)
+        install(TARGETS recognition_accept
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        install(DIRECTORY "${PROJECT_SOURCE_DIR}/tests/support/acceptance/"
+            DESTINATION "share/ayther/acceptance-sample"
+            FILES_MATCHING PATTERN "*.toml")
+        install(FILES
+            "${PROJECT_BINARY_DIR}/generated/synthetic_observations.ayob"
+            DESTINATION "share/ayther/acceptance-sample")
+    endif()
 
     install(FILES
         "${PROJECT_SOURCE_DIR}/third_party/ymfm/LICENSE"

@@ -63,6 +63,33 @@ struct RecognitionNearMatchList {
   std::vector<RecognitionNearMatch> items;
 };
 
+/// The criterion that decided between two candidates (RF-1.4): the rank
+/// order (R-6), then RF-5.1 inside one rank.
+enum class RecognitionTieCriterion : std::uint8_t {
+  Rank = 0,
+  CompleteBeforePartial = 1,
+  MoreMatched = 2,
+  LargerArea = 3,
+  LowerId = 4,
+  Placement = 5, ///< the same element at two places
+};
+
+/// A candidate that lost members to another element, and why (RF-1.4).
+struct RecognitionLossDiag {
+  std::uint64_t loser_id = 0;
+  std::uint8_t loser_rank = 0;
+  std::uint64_t winner_id = 0;
+  std::uint8_t winner_rank = 0;
+  RecognitionTieCriterion criterion = RecognitionTieCriterion::Rank;
+};
+
+/// The diagnosis of one frame (RF-1): its near-matches and the candidates
+/// that lost by tie-break or rank, in resolution order.
+struct RecognitionFrameDiag {
+  RecognitionNearMatchList near_matches;
+  std::vector<RecognitionLossDiag> losses;
+};
+
 /// Returns true if `status` is valid under the given pack identity contract
 /// version (v1 only permits Matched, DifferentContent, Occupied, NotVisible;
 /// v2+ permits all 8 states per RF-1.2 and RF-1.3).

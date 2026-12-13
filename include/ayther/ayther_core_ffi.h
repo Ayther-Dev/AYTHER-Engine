@@ -1042,6 +1042,12 @@ uint64_t ayther_sprite_pattern_hash_v2(const uint8_t *bytes, uint32_t n,
                                        uint8_t w, uint8_t h);
 /// Identity v2 palette-independent plane cell content hash over 32 bytes.
 uint64_t ayther_plane_cell_content_hash_v2(const uint8_t *tile_bytes_32);
+/// Stable identity of a pack `[[pose]]` from its `n` member tile hashes and,
+/// when non-null, their `n` SAT flips (bit 0 = H, bit 1 = V): the key the v1
+/// sprite channel gives the pose's subs, so v1 and v2 name a Pose alike
+/// (spec 014, IR-11.11). 0 for a null `hashes` or `n == 0`.
+uint64_t ayther_pose_key(const uint64_t *hashes, const uint8_t *flips,
+                         uint32_t n);
 
 // -- Pose matcher v2 (spec 014, IR-5.05d) ------------------------------------
 struct AytherPoseCatalogV2; // opaque
@@ -1980,10 +1986,24 @@ struct AytherAudioPackSequenceInfo {
   uint8_t fixed;
   uint8_t independent;
   uint8_t no_variant;
-  uint8_t _pad[3];
+  uint8_t has_part_id;    /* 1 when part_id is declared */
+  uint8_t is_alternative; /* 1 when a piece alternative targets it (read) */
+  uint8_t _pad;
   uint32_t condition_count;
   uint32_t correspondence_count;
   uint32_t tempo_variant_count;
+  uint32_t part_id; /* part of piece_id this sequence plays */
+};
+
+/* Tempo variant of a sequence (RF-2.5). The ratio is game ticks per score
+ * tick: below 1 the game plays faster than the score. */
+struct AytherAudioPackTempoVariantInfo {
+  char id[128];
+  char hd_asset_path[256];
+  uint32_t ratio_num;
+  uint32_t ratio_den;
+  uint32_t correspondence_count;
+  uint32_t _pad;
 };
 
 struct AytherAudioPackScoreInfo {
@@ -2056,6 +2076,21 @@ bool ayther_audio_pack_piece_part_at(const AytherAudioPack *pack,
 uint32_t ayther_audio_pack_sequence_count(const AytherAudioPack *pack);
 bool ayther_audio_pack_sequence_at(const AytherAudioPack *pack, uint32_t idx,
                                    AytherAudioPackSequenceInfo *out);
+/// Correspondence point `point_idx` of sequence `seq_idx`: score tick and
+/// position in native samples of its asset.
+bool ayther_audio_pack_sequence_correspondence_at(const AytherAudioPack *pack,
+                                                  uint32_t seq_idx,
+                                                  uint32_t point_idx,
+                                                  uint64_t *score_tick,
+                                                  uint64_t *hd_sample_pos);
+bool ayther_audio_pack_sequence_tempo_variant_at(
+    const AytherAudioPack *pack, uint32_t seq_idx, uint32_t variant_idx,
+    AytherAudioPackTempoVariantInfo *out);
+/// Correspondence point of tempo variant `variant_idx` of sequence `seq_idx`
+/// (the sequence's own points when `variant_idx < 0`).
+bool ayther_audio_pack_sequence_tempo_variant_correspondence_at(
+    const AytherAudioPack *pack, uint32_t seq_idx, int32_t variant_idx,
+    uint32_t point_idx, uint64_t *score_tick, uint64_t *hd_sample_pos);
 uint32_t ayther_audio_pack_score_count(const AytherAudioPack *pack);
 bool ayther_audio_pack_score_at(const AytherAudioPack *pack, uint32_t idx,
                                 AytherAudioPackScoreInfo *out);
@@ -2116,6 +2151,10 @@ void ayther_audio_stream_v2_set_pal(AytherAudioStreamDetectorV2 *d,
                                     uint8_t pal);
 bool ayther_audio_stream_v2_seed_chip(AytherAudioStreamDetectorV2 *d,
                                       const AytherChipSettingsSnapshot *snap);
+/// The chip settings the detector holds now, with the channels it trusts
+/// (the .arp v12 snapshot a take starts from). False on NULL.
+bool ayther_audio_stream_v2_chip_snapshot(const AytherAudioStreamDetectorV2 *d,
+                                          AytherChipSettingsSnapshot *out);
 void ayther_audio_stream_v2_process_frame(AytherAudioStreamDetectorV2 *d,
                                           uint32_t frame,
                                           const AytherAudioWrite *writes,
@@ -2125,6 +2164,121 @@ uint32_t ayther_audio_stream_v2_get(const AytherAudioStreamDetectorV2 *d,
                                     AytherAudioNoteEventV2 *out_buf,
                                     uint32_t cap);
 void ayther_audio_stream_v2_clear(AytherAudioStreamDetectorV2 *d);
+
+// ---------------------------------------------------------------------------
+// Audio Pack v2 builder (spec 015 RF-2, DT-2): writes audio/catalog.toml and
+// audio/scores.bin from a description in memory. Every write is validated as
+// ayther_audio_pack_open reads it: a rejected pack fails with the same stable
+// code (AUDIO_PACK_FORMAT.md section 6). The add functions take the structs
+// of the reader (their counts are ignored) and return false on a NULL
+// argument, an unknown parent id or an out-of-range enum value. The C++
+// wrapper is ayther/engine/audio_pack_builder.hpp.
+// ---------------------------------------------------------------------------
+struct AytherAudioPackBuilder; // opaque — do not dereference
+struct AytherAudioPackBytes;   // opaque — do not dereference
+
+/// NULL or "" `content_identity` derives it from the content (RF-14.1).
+AytherAudioPackBuilder *
+ayther_audio_pack_builder_new(const char *content_identity,
+                              uint8_t effects_limit);
+void ayther_audio_pack_builder_free(AytherAudioPackBuilder *b);
+bool ayther_audio_pack_builder_add_piece(AytherAudioPackBuilder *b,
+                                         const AytherAudioPackPieceInfo *info);
+bool ayther_audio_pack_builder_add_piece_part(
+    AytherAudioPackBuilder *b, const char *piece_id,
+    const AytherAudioPackPartInfo *part);
+bool ayther_audio_pack_builder_add_alternative(AytherAudioPackBuilder *b,
+                                               const char *piece_id,
+                                               const char *alternative_id,
+                                               const char *sequence_id);
+bool ayther_audio_pack_builder_add_alternative_condition(
+    AytherAudioPackBuilder *b, const char *piece_id, const char *alternative_id,
+    const char *expression, uint8_t weight);
+/// An empty `piece_id` is an independent, effect or voice Sequence. Set
+/// `has_part_id` and `part_id` to name the part of the piece it plays;
+/// required when the piece has more than one part.
+bool ayther_audio_pack_builder_add_sequence(
+    AytherAudioPackBuilder *b, const AytherAudioPackSequenceInfo *info);
+bool ayther_audio_pack_builder_add_sequence_condition(AytherAudioPackBuilder *b,
+                                                      const char *sequence_id,
+                                                      const char *expression,
+                                                      uint8_t weight);
+bool ayther_audio_pack_builder_add_correspondence(AytherAudioPackBuilder *b,
+                                                  const char *sequence_id,
+                                                  uint64_t score_tick,
+                                                  uint64_t hd_sample_pos);
+bool ayther_audio_pack_builder_add_tempo_variant(
+    AytherAudioPackBuilder *b, const char *sequence_id, const char *variant_id,
+    const char *hd_asset_path, uint32_t ratio_num, uint32_t ratio_den);
+bool ayther_audio_pack_builder_add_tempo_variant_correspondence(
+    AytherAudioPackBuilder *b, const char *sequence_id, const char *variant_id,
+    uint64_t score_tick, uint64_t hd_sample_pos);
+bool ayther_audio_pack_builder_add_unreplaced_score(AytherAudioPackBuilder *b,
+                                                    const char *id,
+                                                    const char *score_id,
+                                                    uint8_t lane);
+bool ayther_audio_pack_builder_add_soundfont(
+    AytherAudioPackBuilder *b, const char *id, uint64_t instrument_hash,
+    uint16_t bank, uint16_t preset, int16_t gain_eighth_db, uint8_t lane);
+/// Uses `id`, the capture rate and the loop; notes, segments and traversals
+/// are added after it.
+bool ayther_audio_pack_builder_add_score(AytherAudioPackBuilder *b,
+                                         const AytherAudioPackScoreInfo *info);
+bool ayther_audio_pack_builder_add_note(AytherAudioPackBuilder *b,
+                                        const char *score_id,
+                                        const AytherAudioPackNoteInfo *note);
+bool ayther_audio_pack_builder_add_intensity_change(
+    AytherAudioPackBuilder *b, const char *score_id, uint32_t note_index,
+    uint64_t tick, int16_t intensity_eighth_db);
+bool ayther_audio_pack_builder_add_note_variant(
+    AytherAudioPackBuilder *b, const char *score_id, uint32_t note_index,
+    const AytherAudioPackNoteVariantInfo *variant);
+bool ayther_audio_pack_builder_add_segment(
+    AytherAudioPackBuilder *b, const char *score_id,
+    const AytherAudioPackSegmentInfo *segment);
+bool ayther_audio_pack_builder_add_traversal(AytherAudioPackBuilder *b,
+                                             const char *score_id,
+                                             uint32_t traversal_id,
+                                             const uint32_t *segment_ids,
+                                             uint32_t count);
+/// E-2 (RF-4.13): the score `score_id` from the note events of a captured
+/// stretch, the ones FrameView::audio_notes publishes. `first_frame` is tick
+/// 0; every note belongs to `part_id` (0 = none). Notes ordered by tick, match
+/// rule by channel type, channel type from chip and channel, untrusted notes
+/// left out, one segment (DT-5).
+bool ayther_audio_pack_builder_add_score_from_notes(
+    AytherAudioPackBuilder *b, const char *score_id, uint32_t capture_fps_num,
+    uint32_t capture_fps_den, uint32_t first_frame,
+    const AytherAudioNoteEventV2 *events, uint32_t count, uint32_t part_id);
+/// `[ext.<name>]` with `required` and the TOML lines of `body_toml` (rule 14
+/// of spec 013, DT-7 of spec 015). False if `name` is not a bare TOML key.
+bool ayther_audio_pack_builder_add_extension(AytherAudioPackBuilder *b,
+                                             const char *name, bool required,
+                                             const char *body_toml);
+/// Length of an HD asset in native samples, to check positions inside it.
+bool ayther_audio_pack_builder_set_asset_length(AytherAudioPackBuilder *b,
+                                                const char *hd_asset_path,
+                                                uint64_t samples);
+/// Validates as the reader would; on failure writes the stable code and the
+/// localized message (`locale_tag` "en" or "es", NULL = English).
+bool ayther_audio_pack_builder_validate(const AytherAudioPackBuilder *b,
+                                        const char *locale_tag,
+                                        char *out_err_code, size_t err_code_cap,
+                                        char *out_err_msg, size_t err_msg_cap);
+/// Validates and writes <dir>/audio/catalog.toml and <dir>/audio/scores.bin
+/// through temporary files and renames. A rejected pack writes nothing.
+bool ayther_audio_pack_builder_write(const AytherAudioPackBuilder *b,
+                                     const char *dir, const char *locale_tag,
+                                     char *out_err_code, size_t err_code_cap,
+                                     char *out_err_msg, size_t err_msg_cap);
+/// Validates and returns the two files in memory, or NULL with the error.
+AytherAudioPackBytes *ayther_audio_pack_builder_serialize(
+    const AytherAudioPackBuilder *b, const char *locale_tag, char *out_err_code,
+    size_t err_code_cap, char *out_err_msg, size_t err_msg_cap);
+const char *ayther_audio_pack_bytes_catalog(const AytherAudioPackBytes *bytes);
+const uint8_t *ayther_audio_pack_bytes_scores(const AytherAudioPackBytes *bytes,
+                                              size_t *out_len);
+void ayther_audio_pack_bytes_free(AytherAudioPackBytes *bytes);
 
 #ifdef __cplusplus
 } // extern "C"

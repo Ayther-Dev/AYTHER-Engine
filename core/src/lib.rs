@@ -4499,6 +4499,27 @@ pub unsafe extern "C" fn ayther_plane_cell_content_hash_v2(tile_bytes_32: *const
     }
 }
 
+/// Computes the stable identity of a pack `[[pose]]` from its member tile
+/// hashes and, when given, their SAT flips (bit 0 = H, bit 1 = V): the same
+/// key the v1 sprite channel gives the pose's subs, so v1 and v2 name a Pose
+/// alike (spec 014, IR-11.11). `flips` may be null; a null `hashes` or `n == 0`
+/// returns 0.
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `hashes` must point to `n` readable `u64`s when non-null, and `flips`, when
+/// non-null, to `n` readable bytes.
+pub unsafe extern "C" fn ayther_pose_key(hashes: *const u64, flips: *const u8, n: u32) -> u64 {
+    unsafe {
+        if hashes.is_null() || n == 0 {
+            return 0;
+        }
+        let hashes = std::slice::from_raw_parts(hashes, n as usize);
+        let flips = (!flips.is_null()).then(|| std::slice::from_raw_parts(flips, n as usize));
+        vram_sprite::pose_key_with_flips(hashes, flips)
+    }
+}
+
 /// Returns `true` when all 32 pattern bytes (64 nibbles) are zero.
 #[unsafe(no_mangle)]
 /// # Safety
@@ -5362,6 +5383,8 @@ pub unsafe extern "C" fn ayther_pack_builder_finish(
                 return false;
             }
         };
+        // RF-14.2 of spec 013: a pack without audio carries an empty catalog.
+        (*ptr).ensure_audio_catalog();
         match (*ptr).finish(sign, std::path::Path::new(out)) {
             Ok(()) => true,
             Err(e) => {
@@ -5440,6 +5463,8 @@ pub unsafe extern "C" fn ayther_test_pack_builder_finish_trusted(
             write_err(&format!("writing trust registry: {error}"));
             return false;
         }
+        // RF-14.2 of spec 013: a pack without audio carries an empty catalog.
+        (*ptr).ensure_audio_catalog();
         match (*ptr).finish_with_signing_key(TEST_KEY_ID, &signing_key, std::path::Path::new(out)) {
             Ok(()) => true,
             Err(error) => {
@@ -5541,6 +5566,8 @@ pub unsafe extern "C" fn ayther_test_pack_builder_finish_signed_as(
             return false;
         };
         let signing_key = ed25519_dalek::SigningKey::from_bytes(&[seed_byte; 32]);
+        // RF-14.2 of spec 013: a pack without audio carries an empty catalog.
+        (*ptr).ensure_audio_catalog();
         match (*ptr).finish_with_signing_key(id, &signing_key, std::path::Path::new(out)) {
             Ok(()) => true,
             Err(error) => {
@@ -8035,13 +8062,16 @@ pub unsafe extern "C" fn ayther_tile_brightness_factor(
 pub use audio_pack::ffi::{
     AytherAudioPack, AytherAudioPackNoteInfo, AytherAudioPackNoteVariantInfo,
     AytherAudioPackPartInfo, AytherAudioPackPieceInfo, AytherAudioPackScoreInfo,
-    AytherAudioPackSegmentInfo, AytherAudioPackSequenceInfo, ayther_audio_pack_content_identity,
-    ayther_audio_pack_effects_limit, ayther_audio_pack_export_catalog_toml, ayther_audio_pack_free,
-    ayther_audio_pack_open, ayther_audio_pack_piece_at, ayther_audio_pack_piece_count,
-    ayther_audio_pack_piece_part_at, ayther_audio_pack_score_at, ayther_audio_pack_score_count,
-    ayther_audio_pack_score_note_at, ayther_audio_pack_score_note_variant_at,
-    ayther_audio_pack_score_segment_at, ayther_audio_pack_score_traversal_at,
-    ayther_audio_pack_sequence_at, ayther_audio_pack_sequence_count, ayther_audio_pack_warning_at,
+    AytherAudioPackSegmentInfo, AytherAudioPackSequenceInfo, AytherAudioPackTempoVariantInfo,
+    ayther_audio_pack_content_identity, ayther_audio_pack_effects_limit,
+    ayther_audio_pack_export_catalog_toml, ayther_audio_pack_free, ayther_audio_pack_open,
+    ayther_audio_pack_piece_at, ayther_audio_pack_piece_count, ayther_audio_pack_piece_part_at,
+    ayther_audio_pack_score_at, ayther_audio_pack_score_count, ayther_audio_pack_score_note_at,
+    ayther_audio_pack_score_note_variant_at, ayther_audio_pack_score_segment_at,
+    ayther_audio_pack_score_traversal_at, ayther_audio_pack_sequence_at,
+    ayther_audio_pack_sequence_correspondence_at, ayther_audio_pack_sequence_count,
+    ayther_audio_pack_sequence_tempo_variant_at,
+    ayther_audio_pack_sequence_tempo_variant_correspondence_at, ayther_audio_pack_warning_at,
     ayther_audio_pack_warning_count,
 };
 
@@ -8107,6 +8137,25 @@ pub unsafe extern "C" fn ayther_audio_stream_v2_seed_chip(
     }
     // SAFETY: Caller guarantees valid pointers.
     unsafe { (*d).seed_chip_settings(&*snap) };
+    true
+}
+
+/// Writes the chip settings a v2 detector holds now, with the channels it
+/// trusts, to `out` (the `.arp` v12 snapshot a take starts from).
+///
+/// # Safety
+///
+/// `d` and `out` must be valid when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_stream_v2_chip_snapshot(
+    d: *const NoteStreamDetectorV2,
+    out: *mut ChipSettingsSnapshot,
+) -> bool {
+    if d.is_null() || out.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    unsafe { *out = (*d).chip_settings() };
     true
 }
 
@@ -8218,6 +8267,89 @@ pub unsafe extern "C" fn ayther_audio_pack_write_rnf3_fixture(
         return false;
     }
     true
+}
+
+/// One score note for [`ayther_test_audio_pack_write_single`].
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AytherTestScoreNote {
+    /// Fingerprint of the note.
+    pub signature: u64,
+    /// Timbre identity.
+    pub instrument: u64,
+    /// First tick.
+    pub start_tick: u64,
+    /// Tick after the last one.
+    pub end_tick: u64,
+    /// Intensity in 0.125 dB steps.
+    pub intensity_eighth_db: i16,
+    /// `0` FM, `1` PSG.
+    pub chip: u8,
+    /// Channel on its chip.
+    pub channel: u8,
+    /// MIDI pitch.
+    pub pitch: u8,
+    /// Padding.
+    pub _pad: [u8; 3],
+}
+
+/// Test fixture (spec 015 AL-0.04): writes `audio/catalog.toml` and
+/// `audio/scores.bin` under `out_dir` for a pack with one main-music piece
+/// whose score is `notes`. Returns false on any error.
+///
+/// # Safety
+/// `out_dir` must be a NUL-terminated string and `notes` must point to
+/// `count` readable notes (or be NULL with `count == 0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_test_audio_pack_write_single(
+    out_dir: *const std::os::raw::c_char,
+    notes: *const AytherTestScoreNote,
+    count: u32,
+) -> bool {
+    use audio_pack::types::{ChannelType, MatchRule, ScoreNote};
+    if out_dir.is_null() || (notes.is_null() && count != 0) {
+        return false;
+    }
+    // SAFETY: Caller guarantees `out_dir` is a valid NUL-terminated C string.
+    let Ok(dir_str) = (unsafe { std::ffi::CStr::from_ptr(out_dir) }).to_str() else {
+        return false;
+    };
+    let input = if count == 0 {
+        &[][..]
+    } else {
+        // SAFETY: Caller guarantees `notes` points to `count` notes.
+        unsafe { std::slice::from_raw_parts(notes, count as usize) }
+    };
+    let notes: Vec<ScoreNote> = input
+        .iter()
+        .map(|n| ScoreNote {
+            signature: n.signature,
+            instrument: n.instrument,
+            chip: n.chip,
+            channel: n.channel,
+            channel_type: if n.chip == 0 {
+                ChannelType::Fm
+            } else {
+                ChannelType::PsgTone
+            },
+            match_rule: MatchRule::Exact,
+            pitch: n.pitch,
+            intensity_eighth_db: n.intensity_eighth_db,
+            start_tick: n.start_tick,
+            end_tick: n.end_tick,
+            part_id: 1,
+            intensity_changes: Vec::new(),
+            variants: Vec::new(),
+        })
+        .collect();
+    let pack = audio_pack::rnf3_fixture::build_single_piece_pack("single-piece-fixture", notes);
+    let Ok(serialized) = audio_pack::write_audio_pack(&pack) else {
+        return false;
+    };
+    let audio_dir = std::path::Path::new(dir_str).join("audio");
+    std::fs::create_dir_all(&audio_dir).is_ok()
+        && std::fs::write(audio_dir.join("catalog.toml"), serialized.catalog_toml).is_ok()
+        && std::fs::write(audio_dir.join("scores.bin"), serialized.scores_bin).is_ok()
 }
 
 #[cfg(test)]
@@ -8344,6 +8476,39 @@ mod audio_stream_v2_ffi_tests {
                 psg_trusted_mask: 0x01,
                 ..Default::default()
             };
+            ayther_audio_stream_v2_seed_chip(detector, &snap);
+
+            // The snapshot reads back what was seeded (spec 015, .arp v12).
+            let mut back = ChipSettingsSnapshot::default();
+            assert!(!ayther_audio_stream_v2_chip_snapshot(
+                std::ptr::null(),
+                &mut back
+            ));
+            assert!(!ayther_audio_stream_v2_chip_snapshot(
+                detector,
+                std::ptr::null_mut()
+            ));
+            assert!(ayther_audio_stream_v2_chip_snapshot(detector, &mut back));
+            assert_eq!(back, snap);
+            let full = ChipSettingsSnapshot {
+                psg_freq: [0x123, 0x0ab, 0x3ff, 0x004],
+                psg_atten: [0, 5, 15, 2],
+                dac_enabled: 1,
+                fm_trusted_mask: 0x3f,
+                psg_trusted_mask: 0x0f,
+                dac_trusted: 1,
+                fm_regs: {
+                    let mut r = [0u8; 512];
+                    r[0x30] = 0x71;
+                    r[0x1A4] = 0x22;
+                    r
+                },
+            };
+            let other = ayther_audio_stream_v2_new();
+            assert!(ayther_audio_stream_v2_seed_chip(other, &full));
+            assert!(ayther_audio_stream_v2_chip_snapshot(other, &mut back));
+            assert_eq!(back, full);
+            ayther_audio_stream_v2_free(other);
             ayther_audio_stream_v2_seed_chip(detector, &snap);
 
             // Empty frame writes still deliver the 2 trust_change events from seeding.

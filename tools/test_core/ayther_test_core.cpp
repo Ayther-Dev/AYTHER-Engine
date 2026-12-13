@@ -152,6 +152,12 @@ constexpr char kDenseParsedSpritesScenarioTag[] = "AYTHER-256-PARSED-SPRITES";
 constexpr char kSparseParsedSpritesScenarioTag[] =
     "AYTHER-SPARSE-PARSED-SPRITES";
 bool g_dense_parsed_sprites_scenario = false;
+// Spec 015 AL-0.04: a ROM that starts with this tag carries a chip-write
+// script: a little-endian u32 count, then records of u32 frame, u32 cycle,
+// u16 addr, u8 data, u8 chip. Each frame emits the records of its
+// `g_state.frame` (at most kAudioWritesPerFrame) instead of the CRC writes.
+constexpr char kChipScriptScenarioTag[] = "AYTHER-CHIP-SCRIPT";
+bool g_chip_script_scenario = false;
 bool g_sparse_parsed_sprites_scenario = false;
 std::vector<uint8_t> g_large_parsed_sprites;
 
@@ -259,6 +265,10 @@ void reset_state(bool clear_subscriptions) {
       g_rom.size() >= sizeof(kDenseParsedSpritesScenarioTag) - 1 &&
       std::memcmp(g_rom.data(), kDenseParsedSpritesScenarioTag,
                   sizeof(kDenseParsedSpritesScenarioTag) - 1) == 0;
+  g_chip_script_scenario =
+      g_rom.size() >= sizeof(kChipScriptScenarioTag) - 1 + 4 &&
+      std::memcmp(g_rom.data(), kChipScriptScenarioTag,
+                  sizeof(kChipScriptScenarioTag) - 1) == 0;
   g_sparse_parsed_sprites_scenario =
       g_rom.size() >= sizeof(kSparseParsedSpritesScenarioTag) - 1 &&
       std::memcmp(g_rom.data(), kSparseParsedSpritesScenarioTag,
@@ -583,7 +593,30 @@ void advance_frame() {
 
   // Chip writes. Gated like the sprites: a core with the standard profile
   // logs nothing until someone subscribes.
-  if (subscribed(AYTHER_SUB_AUDIO_WRITES)) {
+  if (subscribed(AYTHER_SUB_AUDIO_WRITES) && g_chip_script_scenario) {
+    constexpr size_t kHeader = sizeof(kChipScriptScenarioTag) - 1;
+    constexpr size_t kRecord = 12;
+    uint32_t count = 0;
+    std::memcpy(&count, g_rom.data() + kHeader, sizeof(count));
+    g_state.audio_write_count = 0;
+    std::memset(g_state.audio_writes, 0, sizeof(g_state.audio_writes));
+    for (uint32_t r = 0; r < count; ++r) {
+      const size_t at = kHeader + 4 + static_cast<size_t>(r) * kRecord;
+      if (at + kRecord > g_rom.size())
+        break;
+      uint32_t frame = 0;
+      std::memcpy(&frame, g_rom.data() + at, sizeof(frame));
+      if (frame != g_state.frame ||
+          g_state.audio_write_count >= kAudioWritesPerFrame)
+        continue;
+      ayther_audio_write_v1 &write =
+          g_state.audio_writes[g_state.audio_write_count++];
+      std::memcpy(&write.cycle, g_rom.data() + at + 4, sizeof(write.cycle));
+      std::memcpy(&write.addr, g_rom.data() + at + 8, sizeof(write.addr));
+      write.data = g_rom[at + 10];
+      write.chip = g_rom[at + 11];
+    }
+  } else if (subscribed(AYTHER_SUB_AUDIO_WRITES)) {
     g_state.audio_write_count = kAudioWritesPerFrame;
     for (uint8_t i = 0; i < kAudioWritesPerFrame; ++i) {
       ayther_audio_write_v1 &write = g_state.audio_writes[i];

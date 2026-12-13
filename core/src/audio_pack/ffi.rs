@@ -81,14 +81,21 @@ pub struct AytherAudioPackSequenceInfo {
     pub independent: u8,
     /// Fallback policy (`0`=hd_unsynced, `1`=original).
     pub no_variant: u8,
-    /// Reserved alignment bytes.
-    pub _pad: [u8; 3],
+    /// `1` when `part_id` is declared, `0` otherwise.
+    pub has_part_id: u8,
+    /// `1` when an alternative of its piece targets this sequence (read-only;
+    /// the builder ignores it).
+    pub is_alternative: u8,
+    /// Reserved alignment byte.
+    pub _pad: u8,
     /// Number of conditions.
     pub condition_count: u32,
     /// Number of correspondence points.
     pub correspondence_count: u32,
     /// Number of tempo variants.
     pub tempo_variant_count: u32,
+    /// Part of the owning piece this sequence plays (valid when `has_part_id`).
+    pub part_id: u32,
 }
 
 /// C-ABI summary of a score in `audio/scores.bin`.
@@ -573,10 +580,17 @@ pub unsafe extern "C" fn ayther_audio_pack_sequence_at(
         fixed: u8::from(seq.fixed),
         independent: u8::from(seq.independent),
         no_variant: seq.no_variant as u8,
-        _pad: [0; 3],
+        has_part_id: u8::from(seq.part_id.is_some()),
+        is_alternative: u8::from(seq.piece_id.as_deref().is_some_and(|pid| {
+            p.pack.catalog.piece.iter().any(|piece| {
+                piece.id == pid && piece.alternatives.iter().any(|a| a.sequence_id == seq.id)
+            })
+        })),
+        _pad: 0,
         condition_count: seq.conditions.len() as u32,
         correspondence_count: seq.correspondence_points.len() as u32,
         tempo_variant_count: seq.tempo_variants.len() as u32,
+        part_id: seq.part_id.unwrap_or(0),
     };
     write_fixed_str(&mut info.id, &seq.id);
     if let Some(pid) = &seq.piece_id {
@@ -586,6 +600,142 @@ pub unsafe extern "C" fn ayther_audio_pack_sequence_at(
     write_fixed_str(&mut info.hd_asset_path, &seq.hd_asset_path);
     // SAFETY: `out` is non-null.
     unsafe { *out = info };
+    true
+}
+
+/// Reads correspondence point `point_idx` of sequence `seq_idx` (its own
+/// points, `variant_idx < 0`) or of its tempo variant `variant_idx`.
+fn correspondence_of(
+    pack: &AytherAudioPack,
+    seq_idx: u32,
+    variant_idx: i32,
+    point_idx: u32,
+) -> Option<&super::types::CorrespondencePoint> {
+    let seq = pack.pack.catalog.sequence.get(seq_idx as usize)?;
+    let points = if variant_idx < 0 {
+        &seq.correspondence_points
+    } else {
+        &seq.tempo_variants
+            .get(variant_idx as usize)?
+            .correspondence_points
+    };
+    points.get(point_idx as usize)
+}
+
+/// Writes correspondence point `point_idx` of sequence `seq_idx` to
+/// `score_tick` and `hd_sample_pos` (native samples of its asset). False if
+/// any index is out of range or a pointer is NULL.
+///
+/// # Safety
+///
+/// `pack`, `score_tick` and `hd_sample_pos` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_sequence_correspondence_at(
+    pack: *const AytherAudioPack,
+    seq_idx: u32,
+    point_idx: u32,
+    score_tick: *mut u64,
+    hd_sample_pos: *mut u64,
+) -> bool {
+    // SAFETY: Caller guarantees valid pointers.
+    unsafe {
+        ayther_audio_pack_sequence_tempo_variant_correspondence_at(
+            pack,
+            seq_idx,
+            -1,
+            point_idx,
+            score_tick,
+            hd_sample_pos,
+        )
+    }
+}
+
+/// C-ABI summary of a tempo variant of a sequence (RF-2.5).
+#[repr(C)]
+pub struct AytherAudioPackTempoVariantInfo {
+    /// Variant identifier.
+    pub id: [c_char; 128],
+    /// HD asset path of the variant recording.
+    pub hd_asset_path: [c_char; 256],
+    /// Game ticks per score tick, as `ratio_num / ratio_den`.
+    pub ratio_num: u32,
+    /// See `ratio_num`.
+    pub ratio_den: u32,
+    /// Number of correspondence points of the variant recording.
+    pub correspondence_count: u32,
+    /// Reserved alignment bytes.
+    pub _pad: u32,
+}
+
+/// Fills `out` with tempo variant `variant_idx` of sequence `seq_idx`.
+///
+/// # Safety
+///
+/// `pack` and `out` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_sequence_tempo_variant_at(
+    pack: *const AytherAudioPack,
+    seq_idx: u32,
+    variant_idx: u32,
+    out: *mut AytherAudioPackTempoVariantInfo,
+) -> bool {
+    if pack.is_null() || out.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let p = unsafe { &*pack };
+    let Some(var) = p
+        .pack
+        .catalog
+        .sequence
+        .get(seq_idx as usize)
+        .and_then(|s| s.tempo_variants.get(variant_idx as usize))
+    else {
+        return false;
+    };
+    let mut info = AytherAudioPackTempoVariantInfo {
+        id: [0; 128],
+        hd_asset_path: [0; 256],
+        ratio_num: var.ratio_num,
+        ratio_den: var.ratio_den,
+        correspondence_count: var.correspondence_points.len() as u32,
+        _pad: 0,
+    };
+    write_fixed_str(&mut info.id, &var.id);
+    write_fixed_str(&mut info.hd_asset_path, &var.hd_asset_path);
+    // SAFETY: `out` is non-null.
+    unsafe { *out = info };
+    true
+}
+
+/// Writes correspondence point `point_idx` of tempo variant `variant_idx` of
+/// sequence `seq_idx` (the sequence's own points when `variant_idx < 0`).
+///
+/// # Safety
+///
+/// `pack`, `score_tick` and `hd_sample_pos` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_sequence_tempo_variant_correspondence_at(
+    pack: *const AytherAudioPack,
+    seq_idx: u32,
+    variant_idx: i32,
+    point_idx: u32,
+    score_tick: *mut u64,
+    hd_sample_pos: *mut u64,
+) -> bool {
+    if pack.is_null() || score_tick.is_null() || hd_sample_pos.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let p = unsafe { &*pack };
+    let Some(pt) = correspondence_of(p, seq_idx, variant_idx, point_idx) else {
+        return false;
+    };
+    // SAFETY: both outputs are non-null.
+    unsafe {
+        *score_tick = pt.score_tick;
+        *hd_sample_pos = pt.hd_sample_pos;
+    }
     true
 }
 
@@ -859,6 +1009,7 @@ mod tests {
                 sequence: vec![Sequence {
                     id: "seq1".to_owned(),
                     piece_id: Some("p1".to_owned()),
+                    part_id: None,
                     score_id: "s1".to_owned(),
                     hd_asset_path: "audio/p1.ogg".to_owned(),
                     entry_point_samples: 0,
@@ -887,7 +1038,10 @@ mod tests {
                         hd_asset_path: "audio/p1_fast.ogg".to_owned(),
                         ratio_num: 110,
                         ratio_den: 100,
-                        correspondence_points: vec![],
+                        correspondence_points: vec![CorrespondencePoint {
+                            score_tick: 0,
+                            hd_sample_pos: 7,
+                        }],
                     }],
                 }],
                 unreplaced_score: vec![],
@@ -1211,6 +1365,57 @@ mod tests {
                 handle,
                 seq_cnt + 1,
                 seq_info.as_mut_ptr()
+            ));
+
+            // Correspondence points and tempo variants (spec 015, D-8).
+            let (mut tick, mut pos) = (0u64, 0u64);
+            assert!(ayther_audio_pack_sequence_correspondence_at(
+                handle, 0, 1, &mut tick, &mut pos
+            ));
+            assert_eq!((tick, pos), (100, 44100));
+            assert!(!ayther_audio_pack_sequence_correspondence_at(
+                handle, 0, 2, &mut tick, &mut pos
+            ));
+            assert!(!ayther_audio_pack_sequence_correspondence_at(
+                handle,
+                0,
+                0,
+                std::ptr::null_mut(),
+                &mut pos
+            ));
+            let mut var = std::mem::MaybeUninit::<AytherAudioPackTempoVariantInfo>::zeroed();
+            assert!(ayther_audio_pack_sequence_tempo_variant_at(
+                handle,
+                0,
+                0,
+                var.as_mut_ptr()
+            ));
+            let var = var.assume_init();
+            assert_eq!((var.ratio_num, var.ratio_den), (110, 100));
+            assert_eq!(var.correspondence_count, 1);
+            assert_eq!(
+                CStr::from_ptr(var.hd_asset_path.as_ptr()).to_str().unwrap(),
+                "audio/p1_fast.ogg"
+            );
+            let mut var2 = std::mem::MaybeUninit::<AytherAudioPackTempoVariantInfo>::zeroed();
+            assert!(!ayther_audio_pack_sequence_tempo_variant_at(
+                handle,
+                0,
+                1,
+                var2.as_mut_ptr()
+            ));
+            assert!(!ayther_audio_pack_sequence_tempo_variant_at(
+                handle,
+                0,
+                0,
+                std::ptr::null_mut()
+            ));
+            assert!(ayther_audio_pack_sequence_tempo_variant_correspondence_at(
+                handle, 0, 0, 0, &mut tick, &mut pos
+            ));
+            assert_eq!((tick, pos), (0, 7));
+            assert!(!ayther_audio_pack_sequence_tempo_variant_correspondence_at(
+                handle, 0, 3, 0, &mut tick, &mut pos
             ));
 
             let score_cnt = ayther_audio_pack_score_count(handle);

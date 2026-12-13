@@ -217,6 +217,39 @@ impl PackBuilder {
         self.finish_with_signer(Some((key_id, signing_key)), out)
     }
 
+    /// RF-14.2 of spec 013 (literal cut, decided 2026-12-11): a pack without
+    /// `audio/catalog.toml` is rejected, so a pack without audio carries an
+    /// empty catalog and an empty `audio/scores.bin` of the current format.
+    /// Added only when the pack has neither the catalog nor the legacy
+    /// `audio_events.toml`, which must still be rejected. The content
+    /// identity is the hash of the staged entries, so it changes with them.
+    /// Returns true when it added them.
+    pub fn ensure_audio_catalog(&mut self) -> bool {
+        if self.files.contains_key("audio/catalog.toml")
+            || self.files.contains_key("audio_events.toml")
+        {
+            return false;
+        }
+        let Ok(scores) = crate::audio_pack::scores_bin::write_scores_bin(&[]) else {
+            return false;
+        };
+        let identity = Sha256::digest(Self::integrity_toml_with(&self.files, &self.stored));
+        let catalog = format!(
+            "# audio/catalog.toml — no audio in this pack (RF-14.2)\n\
+             [format]\n\
+             version_major = {}\n\
+             version_minor = {}\n\
+             fingerprint_contract = \"{}\"\n\
+             content_identity = \"{:x}\"\n",
+            crate::audio_pack::types::AUDIO_PACK_FORMAT_MAJOR,
+            crate::audio_pack::types::AUDIO_PACK_FORMAT_MINOR,
+            crate::audio_pack::catalog::ENGINE_FINGERPRINT_CONTRACT,
+            identity
+        );
+        self.add_bytes("audio/catalog.toml", catalog.into_bytes())
+            && self.add_bytes("audio/scores.bin", scores)
+    }
+
     fn finish_with_signer(
         &self,
         signer: Option<(&str, &SigningKey)>,
@@ -427,6 +460,29 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
+    /// RF-14.2 (literal cut): a pack without audio gets an empty catalog the
+    /// audio reader accepts; one with the legacy file or a catalog does not.
+    #[test]
+    fn ensure_audio_catalog_adds_an_empty_valid_catalog() {
+        let mut b = PackBuilder::new();
+        assert!(b.add_bytes("manifest.toml", b"game_id = \"x\"\n".to_vec()));
+        assert!(b.ensure_audio_catalog());
+        assert!(!b.ensure_audio_catalog(), "added once");
+        let catalog = String::from_utf8(b.files["audio/catalog.toml"].clone()).unwrap();
+        let parsed =
+            crate::audio_pack::catalog::open_catalog_with_legacy_check(Some(&catalog), false)
+                .expect("empty catalog parses");
+        assert!(parsed.catalog.piece.is_empty());
+        let scores = crate::audio_pack::scores_bin::read_scores_bin(&b.files["audio/scores.bin"])
+            .expect("empty scores read");
+        assert!(scores.is_empty());
+
+        let mut legacy = PackBuilder::new();
+        assert!(legacy.add_bytes("audio_events.toml", b"".to_vec()));
+        assert!(!legacy.ensure_audio_catalog());
+        assert!(!legacy.files.contains_key("audio/catalog.toml"));
+    }
+
     #[test]
     fn signed_pack_round_trips_through_archive() {
         let mut b = PackBuilder::new();

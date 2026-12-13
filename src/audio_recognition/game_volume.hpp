@@ -8,7 +8,7 @@ namespace ayther::audio_recognition {
 
 /// Sentinel for channels that lack hardware intensity control (RF-9.7).
 inline constexpr int16_t kNoIntensityControl =
-    std::numeric_limits<int16_t>::min();
+    (std::numeric_limits<int16_t>::min)();
 
 /// Silence threshold in 0.125 dB units (-96 dB = -768 eighth-dB).
 inline constexpr int16_t kSilenceEighthDb = -768;

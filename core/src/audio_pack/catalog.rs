@@ -607,6 +607,7 @@ fn parse_sequences(root: &toml::map::Map<String, Value>) -> Result<Vec<Sequence>
             &[
                 "id",
                 "piece_id",
+                "part_id",
                 "score_id",
                 "hd_asset_path",
                 "fixed",
@@ -630,6 +631,19 @@ fn parse_sequences(root: &toml::map::Map<String, Value>) -> Result<Vec<Sequence>
             ));
         }
         let piece_id = opt_str(tbl, "piece_id", &ctx)?;
+        let part_id = match tbl.get("part_id") {
+            None => None,
+            Some(_) => {
+                let v = req_i64(tbl, "part_id", &ctx)?;
+                if !(0..=i64::from(u32::MAX)).contains(&v) {
+                    return Err(AudioPackError::new(
+                        "CATALOG_INVALID_FIELD",
+                        format!("part_id in {ctx} out of u32 range"),
+                    ));
+                }
+                Some(v as u32)
+            }
+        };
         let score_id = req_str(tbl, "score_id", &ctx)?;
         let hd_asset_path = req_str(tbl, "hd_asset_path", &ctx)?;
         let fixed = opt_bool(tbl, "fixed", true, &ctx)?;
@@ -725,6 +739,7 @@ fn parse_sequences(root: &toml::map::Map<String, Value>) -> Result<Vec<Sequence>
         out.push(Sequence {
             id,
             piece_id,
+            part_id,
             score_id,
             hd_asset_path,
             fixed,
@@ -1188,6 +1203,25 @@ no_variant = "hd_unsynced"
             format!("{base}extra_unknown = 1\n"),
         ] {
             assert!(parse_catalog_strict(&bad).is_err());
+        }
+
+        // 2b. part_id: an integer in u32 range, kept on the Sequence.
+        let with_part = base.replace("piece_id = \"p1\"\n", "piece_id = \"p1\"\npart_id = 1\n");
+        let parsed = parse_catalog_strict(&with_part).expect("part_id parses");
+        assert_eq!(parsed.catalog.sequence[0].part_id, Some(1));
+        assert_eq!(
+            parse_catalog_strict(base).unwrap().catalog.sequence[0].part_id,
+            None
+        );
+        for bad in ["part_id = \"1\"", "part_id = -1", "part_id = 4294967296"] {
+            let text = base.replace(
+                "piece_id = \"p1\"\n",
+                &format!("piece_id = \"p1\"\n{bad}\n"),
+            );
+            assert_eq!(
+                parse_catalog_strict(&text).unwrap_err().code,
+                "CATALOG_INVALID_FIELD"
+            );
         }
 
         // 3. Conditions & correspondence_points error branches

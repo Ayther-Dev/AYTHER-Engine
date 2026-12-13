@@ -1789,9 +1789,10 @@ bool AytherRecording::decompress_keyframe(size_t idx,
 // ---------------------------------------------------------------------------
 // slice — sub-toma [begin, end) rebasada a 0 (Fase C: dividir tomas)
 // ---------------------------------------------------------------------------
-AytherRecording AytherRecording::slice(uint32_t begin, uint32_t end,
-                                       std::vector<uint8_t> state,
-                                       std::vector<uint8_t> fm_regs) const {
+AytherRecording
+AytherRecording::slice(uint32_t begin, uint32_t end, std::vector<uint8_t> state,
+                       std::vector<uint8_t> fm_regs,
+                       std::vector<uint8_t> chip_snapshot) const {
   AytherRecording r;
   r.game_id = game_id;
   r.name = name;               // el caller renombra el tail
@@ -1805,6 +1806,9 @@ AytherRecording AytherRecording::slice(uint32_t begin, uint32_t end,
   // es 0 ni 512 no se hereda: save() lo rechazaría.
   if (fm_regs.size() == kAudioFmRegisterBytes)
     r.audio_fm_regs = std::move(fm_regs);
+  // v12 (spec 015): the full chip settings at the same point, when known.
+  if (chip_snapshot.size() == kAudioChipSnapshotBytes)
+    r.audio_chip_snapshot = std::move(chip_snapshot);
   r.inputs.assign(inputs.begin() + begin, inputs.begin() + end);
   if (stats.size() >= end) // stats parciales -> se omiten
     r.stats.assign(stats.begin() + begin, stats.begin() + end);

@@ -37,6 +37,11 @@ public:
 
   void reset();
 
+  /// Drops the pending windows of `piece_id`: the piece was just opened by
+  /// another path (late entry, resumption), and the openings it had already
+  /// heard belong to that same pass, not to a new start of the piece.
+  void discard_windows_of(const std::string &piece_id);
+
 private:
   struct PendingWindow {
     size_t piece_index = 0;

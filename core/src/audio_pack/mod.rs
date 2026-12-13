@@ -1,5 +1,6 @@
 //! Audio pack v2 format types, binary score reader/writer, and catalog serializer.
 
+pub mod builder;
 pub mod catalog;
 pub mod crc32c;
 pub mod ffi;
@@ -75,6 +76,7 @@ mod tests {
                 sequence: vec![Sequence {
                     id: "seq_boss".to_owned(),
                     piece_id: Some("piece_boss".to_owned()),
+                    part_id: Some(1),
                     score_id: "score_boss".to_owned(),
                     hd_asset_path: "audio/hd/boss.ogg".to_owned(),
                     fixed: true,

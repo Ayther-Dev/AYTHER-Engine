@@ -133,7 +133,7 @@ Catalog build_tracker_catalog() {
   seq4.no_variant = NoVariantPolicy::hd_unsynced;
   // 0.833333 (50/60 PAL) in Q32.32
   seq4.tempo_variants.push_back(
-      TempoVariant{"pal_50", q32_ratio(5, 6), "hd_pal.flac"});
+      TempoVariant{"pal_50", q32_ratio(5, 6), "hd_pal.flac", {}});
 
   return Catalog::from_data("tracker-test", 8, {p1, p2, p3, p4}, {seq4},
                             scores);
@@ -305,7 +305,7 @@ void test_tempo_theil_sen_variants_and_50hz() {
   // T-TRK-10 & T-TRK-11: variant matching + no-variant policy + one-time
   // warning.
   const std::vector<TempoVariant> vars = {
-      TempoVariant{"pal", q32_ratio(5, 6), "pal.flac"}};
+      TempoVariant{"pal", q32_ratio(5, 6), "pal.flac", {}}};
   TEST_CHECK(find_matching_variant(vars, q32_ratio(5, 6)) == 0);
   TEST_CHECK(!find_matching_variant(vars, q32_ratio(3, 2)).has_value());
 
@@ -387,6 +387,66 @@ void test_fixed_and_dynamic_parts() {
 
 } // namespace
 
+/// D-8 of spec 013: the decision that the game changed tempo carries the
+/// mode and the variant, so the session can play the variant's recording or
+/// let the original sound.
+void test_tempo_change_decision_carries_mode_and_variant() {
+  const auto run = [](const NoVariantPolicy policy, const bool with_variant,
+                      const uint64_t spacing) {
+    CatalogScore sc;
+    sc.id = "s_tempo";
+    for (uint32_t i = 0; i < 40; ++i)
+      sc.notes.push_back(make_sn(i * 10, i * 10 + 4, 0, 0, 900 + i, 90,
+                                 static_cast<uint8_t>(40 + i), 1));
+    CatalogPiece pc;
+    pc.id = "p_tempo";
+    pc.score_id = "s_tempo";
+    pc.parts.push_back(CatalogPart{1, "all", true, false});
+    CatalogSequence seq;
+    seq.id = "seq_tempo";
+    seq.piece_id = "p_tempo";
+    seq.score_id = "s_tempo";
+    seq.no_variant = policy;
+    if (with_variant)
+      seq.tempo_variants.push_back(
+          TempoVariant{"slow", q32_ratio(spacing, 10), "slow.flac", {}});
+    const Catalog cat =
+        Catalog::from_data("tempo-change", 8, {pc}, {seq}, {sc});
+    SessionTempoState st;
+    ScoreTracker trk(cat, "p_tempo", true, 0);
+    std::vector<Decision> changes;
+    // Ten notes at the score's tempo, then the game slows down.
+    uint64_t at = 0;
+    for (uint32_t i = 0; i < 40; ++i) {
+      const uint64_t next = i < 10 ? i * 10 : at + spacing;
+      for (uint64_t f = (i == 0 ? 0 : at + 1); f <= next; ++f) {
+        std::vector<NoteEvent> evs;
+        if (f == next)
+          evs.push_back(make_ev(static_cast<uint32_t>(f), f, 0, 0, 900 + i, 90,
+                                static_cast<uint8_t>(40 + i)));
+        auto r = trk.process_frame(static_cast<uint32_t>(f), f, evs, {}, st);
+        for (const auto &d : r.decisions)
+          if (d.kind == DecisionKind::tempo_variant_change)
+            changes.push_back(d);
+      }
+      at = next;
+    }
+    return changes;
+  };
+
+  const auto to_variant = run(NoVariantPolicy::original, true, 12);
+  TEST_CHECK(!to_variant.empty());
+  TEST_CHECK(to_variant.front().tempo_mode == TempoMode::variant);
+  TEST_CHECK(to_variant.front().variant_index == 0);
+  TEST_CHECK(to_variant.front().piece_id == "p_tempo");
+
+  const auto to_original = run(NoVariantPolicy::original, false, 12);
+  TEST_CHECK(!to_original.empty());
+  TEST_CHECK(to_original.front().tempo_mode == TempoMode::original_fallback);
+  TEST_CHECK(to_original.front().variant_index == -1);
+  TEST_CHECK(to_original.front().fade_ms == 100);
+}
+
 int main() {
   test_cursor_tolerance_and_written_rest();
   test_deviation_close_250ms();
@@ -396,6 +456,7 @@ int main() {
   test_tracking_with_hd_off();
   test_tempo_theil_sen_variants_and_50hz();
   test_fixed_and_dynamic_parts();
+  test_tempo_change_decision_carries_mode_and_variant();
   std::printf("audio_recognition_tracker_test: ALL PASSED\n");
   return 0;
 }

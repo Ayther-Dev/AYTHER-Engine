@@ -2471,6 +2471,10 @@ struct AytherSession::Impl {
       // `audio_mute = 0` y el original entero sonaba DEBAJO de los HD —
       // el «se cuelan originales además de los assets» de la transición
       // pantalla→demo (reporte 2026-08-10).
+      // The recognition model claimed this note for an HD voice (spec 015
+      // AL-0.05): its original does not sound.
+      if (im->model_mutes(ctx.frame, ctx.chip, ctx.channel))
+        return &silent;
       if (im->audio_runtime_sub)
         return im->live_voice_replaced(ctx)
                    ? static_cast<IVoiceSource *>(&silent)
@@ -4047,8 +4051,11 @@ struct AytherSession::Impl {
       kinematics.erase(id);
     pack_set_ids.clear();
     drawings_v2.clear(); // spec 014: the v2 catalogs leave with their pack
+    drawing_pairs_v2 = session::DrawingPairIndexV2{};
+    drawing_match_state_v2.invalidate();
     poses_v2.reset();
     pose_assets_v2.clear();
+    pose_v1_keys_v2.clear();
     identity_contract = 1;
     pack_seq_ids.clear();
     pack_screen_ids.clear();
@@ -4467,10 +4474,16 @@ struct AytherSession::Impl {
       drawings_v2 = identity_contract >= 2
                         ? session::build_drawing_catalog_v2(pk_sets)
                         : session::DrawingCatalogV2{};
+      // DT-13 (IR-8.16): the pair index goes with its catalog.
+      drawing_pairs_v2 = session::DrawingPairIndexV2(drawings_v2);
+      // DT-14 (IR-8.19): the catalog keeps its address across packs, so
+      // the state of the previous one must not be reused.
+      drawing_match_state_v2.invalidate();
     }
     // Spec 014, IR-5.05d: the v2 Poses (`members` of pose_substitutions).
     poses_v2.reset();
     pose_assets_v2.clear();
+    pose_v1_keys_v2.clear();
     if (identity_contract >= 2) {
       const std::string t = read_text("pose_substitutions.toml");
       const auto poses = session::parse_poses_v2_toml(t);
@@ -4483,6 +4496,10 @@ struct AytherSession::Impl {
                   pose.quorum ? 1 : 0, pose.quorum_pct, pose.members.data(),
                   static_cast<uint32_t>(pose.members.size())))
             pose_assets_v2[pose.id] = pose.asset;
+          // IR-11.11: a Pose that repeats another's v1 identity keeps a
+          // unique id; the recognized ids report the shared one, as v1.
+          if (pose.v1_key != 0 && pose.v1_key != pose.id)
+            pose_v1_keys_v2[pose.id] = pose.v1_key;
         }
       }
     }
@@ -4638,14 +4655,274 @@ struct AytherSession::Impl {
   uint32_t identity_contract = 1;
   /// The pack's v2 Drawing catalog (IR-5.05b); empty unless contract >= 2.
   session::DrawingCatalogV2 drawings_v2;
+  /// The pack's audio of the current format (spec 013 RF-14, spec 015
+  /// AL-0.03); null without a pack. The recognition pipeline reads it.
+  std::shared_ptr<AytherAudioPack> audio_pack_v2;
+  /// The Lab's preview audio (spec 015 DT-4): replaces `audio_pack_v2`
+  /// while set. Its HD assets are loose files under `audio_asset_root`.
+  std::shared_ptr<AytherAudioPack> audio_pack_memory;
+  std::string audio_asset_root;
+  /// Spec 015 E-3: run the note detector even without an audio pack.
+  bool audio_note_capture = false;
+  /// The audio the model follows: the preview's, else the pack's.
+  [[nodiscard]] const std::shared_ptr<AytherAudioPack> &
+  active_audio_pack() const noexcept {
+    return audio_pack_memory ? audio_pack_memory : audio_pack_v2;
+  }
+  /// The recognition model over `audio_pack_v2` (spec 015 AL-0.05); null
+  /// without it. Fed with every frame's chip writes in produce_frame.
+  std::unique_ptr<session::AudioRecognitionAdapter> audio_adapter_v2;
+  /// The adapter's output for the frame being built; null if it did not run.
+  const session::AudioAdapterFrame *audio_v2_frame = nullptr;
+  /// What plays the model's decisions on the HD mixer (spec 015 AL-0.05);
+  /// null without the adapter. Declared after it, so it goes first: it reads
+  /// the adapter's catalog.
+  std::unique_ptr<session::AudioDecisionPlayer> audio_player_v2;
+  /// The model's mute of original channels, by frame (`frame + 1`, 0 =
+  /// empty slot). The voice router renders a frame after it is produced, so
+  /// it asks by the frame of each key-on.
+  std::array<std::pair<uint32_t, uint32_t>, 64> model_mute_ring{};
+  /// The last frame's mask: the path without the router mutes the next frame
+  /// with it, because its mask goes to the core before the frame runs.
+  uint32_t model_mute_last = 0;
+  /// Model voices started, and starts that found no playable asset.
+  uint64_t model_voice_starts = 0;
+  uint64_t model_voice_failures = 0;
+
+  /// Where a model voice's asset loads from: the pack entry, or the loose
+  /// file under `audio_asset_root` while a memory pack is set (DT-4).
+  [[nodiscard]] std::string model_asset_path(const std::string &asset) const {
+    if (audio_pack_memory == nullptr)
+      return asset;
+    return (std::filesystem::path(audio_asset_root) / asset)
+        .lexically_normal()
+        .string();
+  }
+  /// Native rate of a model voice's asset, 0 if it does not load.
+  [[nodiscard]] uint32_t model_asset_rate(const std::string &asset) {
+    const bool loose = audio_pack_memory != nullptr;
+    return audio.model_asset_rate(pack && !loose ? pack.get() : nullptr,
+                                  model_asset_path(asset).c_str(), loose);
+  }
+
+  /// Executes the model's mixer commands (spec 015 AL-0.05).
+  void run_model_audio(const std::vector<session::AudioMixCommand> &cmds) {
+    if (!audio_enabled)
+      return;
+    for (const session::AudioMixCommand &c : cmds) {
+      switch (c.kind) {
+      case session::AudioMixCommand::Kind::start: {
+        const auto category = c.lane == audio_recognition::LaneKind::voices
+                                  ? ayther::AudioCategory::voice
+                                  : ayther::AudioCategory::effect;
+        const bool loose = audio_pack_memory != nullptr;
+        const std::string path = model_asset_path(c.asset_path);
+        if (audio.play_model_voice(pack && !loose ? pack.get() : nullptr,
+                                   path.c_str(), c.key, c.offset_samples,
+                                   c.gain, c.fade_ms, category, loose))
+          ++model_voice_starts;
+        else
+          ++model_voice_failures;
+        break;
+      }
+      case session::AudioMixCommand::Kind::stop:
+        audio.stop_model_voice(c.key, c.fade_ms);
+        break;
+      case session::AudioMixCommand::Kind::game_gain:
+        audio.set_model_voice_game_gain(c.key, c.gain);
+        break;
+      }
+    }
+  }
+  /// Spec 015 AL-0.07: a frame the session runs bare (the re-simulation and
+  /// the catch-up of a replay) is still heard by the recognition model, so
+  /// the replay of a take decides what the live game decided. `heard` says
+  /// whether its audio reaches the device: the catch-up's does, a seek's
+  /// re-simulation does not.
+  void feed_model_bare(uint32_t frame, const AytherAudioWrite *writes,
+                       uint32_t count, bool heard) {
+    feed_chip_shadow(frame, writes, count);
+    if (!audio_adapter_v2)
+      return;
+    audio_adapter_v2->set_hd_enabled(hd_audio_gate_open() &&
+                                     !audio_live_bypass);
+    const session::AudioAdapterFrame &f = audio_adapter_v2->process_frame(
+        frame, std::span<const AytherAudioWrite>(writes, count));
+    if (audio_player_v2)
+      run_model_audio(audio_player_v2->apply(f.result, heard));
+    note_model_mute(frame, f.result.frame_decisions.mute_mask);
+    audio_v2_frame = nullptr;
+  }
+  /// The chip writes of the frame the core just ran bare: through the ABI
+  /// snapshot, or the legacy log without it.
+  std::span<const AytherAudioWrite> bare_frame_writes() {
+    ayther_frame_snapshot_v1 bs{};
+    if (source().capture_frame_snapshot(bs).ok()) {
+      const auto writes =
+          observer.audio_writes(source(), bs, /*legacy_fallback=*/false);
+      if (writes.data == nullptr)
+        return {};
+      return {reinterpret_cast<const AytherAudioWrite *>(writes.data),
+              writes.count};
+    }
+    AYTHER_LEGACY_READ_BEGIN
+    return {reinterpret_cast<const AytherAudioWrite *>(source().audio_writes()),
+            source().audio_write_count()};
+    AYTHER_LEGACY_READ_END
+  }
+  /// Records the model's mute of `frame`.
+  void note_model_mute(uint32_t frame, uint32_t mask) {
+    model_mute_ring[frame % model_mute_ring.size()] = {frame + 1, mask};
+    model_mute_last = mask;
+  }
+  /// Whether the model muted the original of a key-on.
+  bool model_mutes(uint32_t frame, uint8_t chip, uint8_t channel) const {
+    const auto &slot = model_mute_ring[frame % model_mute_ring.size()];
+    return slot.first == frame + 1 &&
+           (slot.second & chan_bit(chip, channel)) != 0;
+  }
+  /// The model starts over: no voice, decision or mute of the previous
+  /// timeline survives (reset, seek, fresh session). With a take, its chip
+  /// settings seed the note detector (RF-3.2 of spec 013).
+  void restart_model_audio(const AytherRecording *rec = nullptr,
+                           uint32_t start = 0) {
+    if (audio_player_v2) {
+      run_model_audio(audio_player_v2->stop_all(0));
+      audio_player_v2->reset();
+    }
+    audio_v2_frame = nullptr;
+    model_mute_ring = {};
+    model_mute_last = 0;
+    if (!audio_adapter_v2)
+      return;
+    audio_adapter_v2->reset();
+    // The take's chip settings at `start`: its own in 0, rebuilt from the
+    // write cache at a keyframe (spec 015, .arp v12).
+    AytherChipSettingsSnapshot snap{};
+    if (rec != nullptr && chip_settings_at(*rec, start, snap))
+      audio_adapter_v2->seed_chip(snap);
+  }
+  /// Spec 015: a note detector that only keeps the chip settings of the live
+  /// game (FM, PSG, DAC and the channels it trusts), so a take starts with
+  /// its .arp v12 snapshot. Fed the same writes as the live detector.
+  struct StreamV2Free {
+    void operator()(AytherAudioStreamDetectorV2 *d) const noexcept {
+      ayther_audio_stream_v2_free(d);
+    }
+  };
+  std::unique_ptr<AytherAudioStreamDetectorV2, StreamV2Free> chip_shadow_v2{
+      ayther_audio_stream_v2_new()};
+  void feed_chip_shadow(uint32_t frame, const AytherAudioWrite *writes,
+                        uint32_t count) {
+    if (!chip_shadow_v2)
+      return;
+    ayther_audio_stream_v2_process_frame(chip_shadow_v2.get(), frame, writes,
+                                         count);
+    ayther_audio_stream_v2_clear(chip_shadow_v2.get());
+  }
+  void reset_chip_shadow(const AytherChipSettingsSnapshot *seed = nullptr) {
+    if (!chip_shadow_v2)
+      return;
+    ayther_audio_stream_v2_reset(chip_shadow_v2.get());
+    if (seed != nullptr) {
+      ayther_audio_stream_v2_seed_chip(chip_shadow_v2.get(), seed);
+      ayther_audio_stream_v2_clear(chip_shadow_v2.get());
+    }
+  }
+  static std::vector<uint8_t>
+  chip_snapshot_bytes(const AytherChipSettingsSnapshot &snap) {
+    static_assert(sizeof(AytherChipSettingsSnapshot) ==
+                  AytherRecording::kAudioChipSnapshotBytes);
+    const auto *p = reinterpret_cast<const uint8_t *>(&snap);
+    return {p, p + sizeof(snap)};
+  }
+  /// The live game's chip settings now (.arp v12), empty without a shadow.
+  std::vector<uint8_t> live_chip_snapshot() const {
+    AytherChipSettingsSnapshot snap{};
+    if (!chip_shadow_v2 ||
+        !ayther_audio_stream_v2_chip_snapshot(chip_shadow_v2.get(), &snap))
+      return {};
+    return chip_snapshot_bytes(snap);
+  }
+  /// The chip settings at the start of frame `frame` of `rec`: in 0 the
+  /// take's; later, the take's plus the cached writes of [0, frame) run
+  /// through a scratch detector, as `fm_registers_at` does. False when the
+  /// take has no chip settings or the cache does not cover the stretch.
+  bool chip_settings_at(const AytherRecording &rec, uint32_t frame,
+                        AytherChipSettingsSnapshot &out) {
+    AytherChipSettingsSnapshot start{};
+    if (!take_chip_settings(rec, start))
+      return false;
+    if (frame == 0) {
+      out = start;
+      return true;
+    }
+    if (voice_prime_rec != static_cast<const void *>(&rec) ||
+        voice_prime_capped || voice_prime_built() < frame)
+      return false;
+    std::unique_ptr<AytherAudioStreamDetectorV2, StreamV2Free> scratch{
+        ayther_audio_stream_v2_new()};
+    if (!scratch || !ayther_audio_stream_v2_seed_chip(scratch.get(), &start))
+      return false;
+    for (uint32_t f = 0; f < frame; ++f) {
+      const uint32_t a = voice_prime_offsets[f];
+      const uint32_t b = voice_prime_offsets[f + 1];
+      ayther_audio_stream_v2_process_frame(
+          scratch.get(), f, b > a ? voice_prime_writes.data() + a : nullptr,
+          b - a);
+      ayther_audio_stream_v2_clear(scratch.get());
+    }
+    return ayther_audio_stream_v2_chip_snapshot(scratch.get(), &out);
+  }
+  /// A replay restores the machine at `start`: the shadow takes the take's
+  /// chip settings there, or starts untrusted when they are unknown.
+  void seed_chip_shadow(const AytherRecording &rec, uint32_t start) {
+    AytherChipSettingsSnapshot snap{};
+    if (chip_settings_at(rec, start, snap))
+      reset_chip_shadow(&snap);
+    else
+      reset_chip_shadow();
+  }
+  std::vector<uint8_t> chip_snapshot_at(const AytherRecording &rec,
+                                        uint32_t frame) {
+    AytherChipSettingsSnapshot snap{};
+    if (!chip_settings_at(rec, frame, snap))
+      return {};
+    return chip_snapshot_bytes(snap);
+  }
+  /// The chip settings a take began with: its .arp v12 snapshot, or, in an
+  /// older take, its FM shadow (.arp v9) with the FM channels trusted.
+  static bool take_chip_settings(const AytherRecording &rec,
+                                 AytherChipSettingsSnapshot &out) {
+    if (rec.audio_chip_snapshot.size() == sizeof(AytherChipSettingsSnapshot)) {
+      std::memcpy(&out, rec.audio_chip_snapshot.data(), sizeof(out));
+      return true;
+    }
+    if (rec.audio_fm_regs.size() != sizeof(out.fm_regs))
+      return false;
+    out = {};
+    std::memcpy(out.fm_regs, rec.audio_fm_regs.data(), sizeof(out.fm_regs));
+    out.fm_trusted_mask = 0x3f;
+    return true;
+  }
+  /// Adjacent member pairs of `drawings_v2` (DT-13, IR-8.16).
+  session::DrawingPairIndexV2 drawing_pairs_v2;
+  /// What the Drawing matcher keeps between frames (DT-14, IR-8.19).
+  /// Invalidated with the catalog, on a state restore, a rewind and a reset.
+  session::DrawingMatchStateV2 drawing_match_state_v2;
   /// Frames recognized by the v2 pipeline (IR-5.05c).
   uint64_t recognition_v2_frames = 0;
+  /// Content hash of each VRAM tile between frames (IR-8.05, IR-8.06): a
+  /// tile is hashed again only when its 32 bytes change.
+  session::TileHashCacheV2 tile_hash_cache_v2;
   /// Drawings recognized by the last produce_frame (v1 sets and v2 Drawings),
   /// for the acceptance runner (spec 014, IR-7.07). Cleared per produce.
   std::vector<uint64_t> recognized_drawings;
   /// The pack's v2 Pose catalog and the asset of each Pose (IR-5.05d).
   PoseCatalogV2Ptr poses_v2;
   std::unordered_map<uint64_t, std::string> pose_assets_v2;
+  /// The v1 identity of the v2 Poses whose id is not it (IR-11.11).
+  std::unordered_map<uint64_t, uint64_t> pose_v1_keys_v2;
 
   /// Spec 014, IR-5.05d: the v2 Poses of this frame. Observation of the
   /// parsed sprites (drawn lines and SPRITE_OUTCOME), the Rust matcher, the
@@ -4677,67 +4954,8 @@ struct AytherSession::Impl {
     if (obs.sprites.empty())
       return 0;
 
-    std::vector<AytherSpriteAppearanceV2> apps(obs.sprites.size());
-    for (size_t i = 0; i < obs.sprites.size(); ++i) {
-      const session::ObservedSpriteV2 &sp = obs.sprites[i];
-      AytherSpriteAppearanceV2 &a = apps[i];
-      a.hash = sp.content_hash;
-      a.screen_x = static_cast<int16_t>(sp.screen_x);
-      a.screen_y = static_cast<int16_t>(sp.screen_y);
-      a.drawn_y0 = sp.drawn_y0;
-      a.drawn_y1 = sp.drawn_y1;
-      a.slot = sp.slot;
-      a.w_tiles = sp.width_tiles;
-      a.h_tiles = sp.height_tiles;
-      a.h_flip = sp.h_flip ? 1 : 0;
-      a.v_flip = sp.v_flip ? 1 : 0;
-      a.palette = sp.palette;
-      a.transparent = sp.transparent ? 1 : 0;
-      a.drawn = sp.drawn ? 1 : 0;
-      a.partial_line_drop = sp.partial_line_drop ? 1 : 0;
-      a.excused_by_outcome = sp.excused ? 1 : 0;
-    }
-    std::vector<AytherPoseMatchV2> matches(apps.size());
-    std::vector<uint32_t> claims(apps.size());
-    const uint32_t n_matches = ayther_pose_resolve_v2(
-        poses_v2.get(), apps.data(), static_cast<uint32_t>(apps.size()),
-        static_cast<int16_t>(obs.mode.active_width),
-        static_cast<int16_t>(obs.mode.active_height), outcome.available ? 1 : 0,
-        matches.data(), static_cast<uint32_t>(matches.size()), claims.data(),
-        static_cast<uint32_t>(claims.size()));
-
-    std::vector<session::RecognitionCandidateV2> candidates;
-    candidates.reserve(n_matches);
-    for (uint32_t m = 0; m < n_matches; ++m) {
-      const AytherPoseMatchV2 &r = matches[m];
-      session::RecognitionCandidateV2 c{};
-      c.kind_type = session::ElementKindV2::Pose;
-      c.rank = r.rank;
-      c.complete = r.complete != 0;
-      c.matched_count = r.matched_count;
-      c.visible_count = r.visible_count;
-      c.area = uint32_t(r.width_px) * r.height_px;
-      c.element_id = r.element_id;
-      c.quorum_enabled = r.quorum_enabled != 0;
-      c.quorum_percent = r.quorum_percent;
-      c.origin_x = r.origin_x;
-      c.origin_y = r.origin_y;
-      c.width_px = r.width_px;
-      c.height_px = r.height_px;
-      c.pose_orientation = r.orientation;
-      for (uint32_t k = 0; k < r.claimed_count; ++k) {
-        const uint32_t si = claims[r.claimed_first + k];
-        const session::ObservedSpriteV2 &sp = obs.sprites[si];
-        c.claimed_indices.push_back(si);
-        session::PoseMemberClipV2 clip{};
-        clip.rect = session::ScreenRectV2{
-            sp.screen_x, sp.screen_y, sp.width_tiles * 8, sp.height_tiles * 8};
-        clip.drawn_y0 = sp.drawn ? sp.drawn_y0 : 0;
-        clip.drawn_y1 = sp.drawn ? sp.drawn_y1 : 0;
-        c.pose_clips.push_back(clip);
-      }
-      candidates.push_back(std::move(c));
-    }
+    std::vector<session::RecognitionCandidateV2> candidates =
+        session::pose_candidates_v2(poses_v2.get(), obs);
     static const session::DrawingCatalogV2 kNoDrawings;
     const session::FrameCellIndexV2 no_cells;
     const session::ResolutionResultV2 resolved = session::resolve_candidates_v2(
