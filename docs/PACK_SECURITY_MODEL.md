@@ -29,7 +29,7 @@ The highest implemented manifest schema is `2`; schema 2 readers ignore unknown
 tables. The optional `[emulator]` table is informational and never rejects a
 pack. The `[identity]` table declares the identity contract the pack was baked
 with, and validation rejects a pack whose `identity.contract` is newer than
-this build's (`IDENTITY_CONTRACT = 1`) with `pack.identity_contract_too_new`.
+this build's (`IDENTITY_CONTRACT = 2`) with `pack.identity_contract_too_new`.
 
 Compatibility results are graded as exact, warning-bearing, experimental, or
 incompatible; only an incompatible result blocks activation. A missing

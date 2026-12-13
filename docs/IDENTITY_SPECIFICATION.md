@@ -29,6 +29,8 @@ game assets, emulator cores, or derivative content. See
 the `[identity] contract` key of the generated vectors;
 `tests/unit/identity_contract_kat_test.cpp` pins all three. The number changes only
 when an identity function changes, which invalidates published packs.
+[Identity contract](IDENTITY_CONTRACT.md) lists each identity class per
+version, with its observables and the timing a core must reproduce.
 
 A pack declares the contract it was baked with in the manifest's `[identity]
 contract`. Pack validation rejects a newer contract
