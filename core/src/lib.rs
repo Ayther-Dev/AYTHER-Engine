@@ -8060,18 +8060,24 @@ pub unsafe extern "C" fn ayther_tile_brightness_factor(
 }
 
 pub use audio_pack::ffi::{
-    AytherAudioPack, AytherAudioPackNoteInfo, AytherAudioPackNoteVariantInfo,
-    AytherAudioPackPartInfo, AytherAudioPackPieceInfo, AytherAudioPackScoreInfo,
-    AytherAudioPackSegmentInfo, AytherAudioPackSequenceInfo, AytherAudioPackTempoVariantInfo,
+    AytherAudioPack, AytherAudioPackAlternativeInfo, AytherAudioPackNoteInfo,
+    AytherAudioPackNoteVariantInfo, AytherAudioPackPartInfo, AytherAudioPackPieceInfo,
+    AytherAudioPackScoreInfo, AytherAudioPackSegmentInfo, AytherAudioPackSequenceInfo,
+    AytherAudioPackSoundFontInfo, AytherAudioPackTempoVariantInfo, AytherAudioPackUnreplacedInfo,
     ayther_audio_pack_content_identity, ayther_audio_pack_effects_limit,
     ayther_audio_pack_export_catalog_toml, ayther_audio_pack_free, ayther_audio_pack_open,
+    ayther_audio_pack_piece_alternative_at, ayther_audio_pack_piece_alternative_condition_at,
     ayther_audio_pack_piece_at, ayther_audio_pack_piece_count, ayther_audio_pack_piece_part_at,
     ayther_audio_pack_score_at, ayther_audio_pack_score_count, ayther_audio_pack_score_note_at,
-    ayther_audio_pack_score_note_variant_at, ayther_audio_pack_score_segment_at,
-    ayther_audio_pack_score_traversal_at, ayther_audio_pack_sequence_at,
+    ayther_audio_pack_score_note_intensity_change_at,
+    ayther_audio_pack_score_note_intensity_change_count, ayther_audio_pack_score_note_variant_at,
+    ayther_audio_pack_score_segment_at, ayther_audio_pack_score_traversal_at,
+    ayther_audio_pack_sequence_at, ayther_audio_pack_sequence_condition_at,
     ayther_audio_pack_sequence_correspondence_at, ayther_audio_pack_sequence_count,
     ayther_audio_pack_sequence_tempo_variant_at,
-    ayther_audio_pack_sequence_tempo_variant_correspondence_at, ayther_audio_pack_warning_at,
+    ayther_audio_pack_sequence_tempo_variant_correspondence_at, ayther_audio_pack_soundfont_at,
+    ayther_audio_pack_soundfont_count, ayther_audio_pack_unreplaced_score_at,
+    ayther_audio_pack_unreplaced_score_count, ayther_audio_pack_warning_at,
     ayther_audio_pack_warning_count,
 };
 

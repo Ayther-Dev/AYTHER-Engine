@@ -966,6 +966,319 @@ pub unsafe extern "C" fn ayther_audio_pack_score_traversal_at(
     total
 }
 
+/// C-ABI summary of an alternative of a piece (RF-10, D-30).
+#[repr(C)]
+pub struct AytherAudioPackAlternativeInfo {
+    /// Alternative identifier.
+    pub id: [c_char; 128],
+    /// Sequence the alternative plays.
+    pub sequence_id: [c_char; 128],
+    /// Number of conditions.
+    pub condition_count: u32,
+    /// Padding.
+    pub _pad: u32,
+}
+
+/// C-ABI summary of an unreplaced score (RF-9.5 of spec 013).
+#[repr(C)]
+pub struct AytherAudioPackUnreplacedInfo {
+    /// Entry identifier.
+    pub id: [c_char; 128],
+    /// Score it names.
+    pub score_id: [c_char; 128],
+    /// Lane whose volume applies.
+    pub lane: u8,
+    /// Padding.
+    pub _pad: [u8; 7],
+}
+
+/// C-ABI summary of a SoundFont assignment (RF-12 of spec 013).
+#[repr(C)]
+pub struct AytherAudioPackSoundFontInfo {
+    /// Entry identifier.
+    pub id: [c_char; 128],
+    /// Instrument the preset plays for.
+    pub instrument_hash: u64,
+    /// Bank.
+    pub bank: u16,
+    /// Preset.
+    pub preset: u16,
+    /// Gain in eighths of a dB.
+    pub gain_eighth_db: i16,
+    /// Lane.
+    pub lane: u8,
+    /// Padding.
+    pub _pad: u8,
+}
+
+fn write_condition(
+    cond: &crate::audio_pack::types::Condition,
+    out_expr: *mut c_char,
+    cap: usize,
+    out_weight: *mut u8,
+) -> usize {
+    if !out_weight.is_null() {
+        // SAFETY: `out_weight` is non-null; the caller guarantees it is valid.
+        unsafe { *out_weight = cond.weight };
+    }
+    copy_cstr_buf(out_expr, cap, &cond.expression);
+    cond.expression.len()
+}
+
+/// Fills `out` with alternative `alt_idx` of piece `piece_idx`.
+///
+/// # Safety
+///
+/// `pack` and `out` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_piece_alternative_at(
+    pack: *const AytherAudioPack,
+    piece_idx: u32,
+    alt_idx: u32,
+    out: *mut AytherAudioPackAlternativeInfo,
+) -> bool {
+    if pack.is_null() || out.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let p = unsafe { &*pack };
+    let Some(alt) = p
+        .pack
+        .catalog
+        .piece
+        .get(piece_idx as usize)
+        .and_then(|pc| pc.alternatives.get(alt_idx as usize))
+    else {
+        return false;
+    };
+    let mut info = AytherAudioPackAlternativeInfo {
+        id: [0; 128],
+        sequence_id: [0; 128],
+        condition_count: alt.conditions.len() as u32,
+        _pad: 0,
+    };
+    write_fixed_str(&mut info.id, &alt.id);
+    write_fixed_str(&mut info.sequence_id, &alt.sequence_id);
+    // SAFETY: `out` is non-null.
+    unsafe { *out = info };
+    true
+}
+
+/// Condition `cond_idx` of alternative `alt_idx` of piece `piece_idx`: the
+/// expression goes to `out_expr` (NUL-terminated, up to `cap`) and the weight
+/// to `out_weight`. Returns the expression's byte length (grow and retry if
+/// it is `cap` or more), or 0 when there is no such condition.
+///
+/// # Safety
+///
+/// `pack`, `out_expr` (for `cap` bytes) and `out_weight` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_piece_alternative_condition_at(
+    pack: *const AytherAudioPack,
+    piece_idx: u32,
+    alt_idx: u32,
+    cond_idx: u32,
+    out_expr: *mut c_char,
+    cap: usize,
+    out_weight: *mut u8,
+) -> usize {
+    if pack.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees a valid pointer.
+    let p = unsafe { &*pack };
+    p.pack
+        .catalog
+        .piece
+        .get(piece_idx as usize)
+        .and_then(|pc| pc.alternatives.get(alt_idx as usize))
+        .and_then(|a| a.conditions.get(cond_idx as usize))
+        .map_or(0, |c| write_condition(c, out_expr, cap, out_weight))
+}
+
+/// Condition `cond_idx` of sequence `seq_idx`, as
+/// `ayther_audio_pack_piece_alternative_condition_at`.
+///
+/// # Safety
+///
+/// `pack`, `out_expr` (for `cap` bytes) and `out_weight` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_sequence_condition_at(
+    pack: *const AytherAudioPack,
+    seq_idx: u32,
+    cond_idx: u32,
+    out_expr: *mut c_char,
+    cap: usize,
+    out_weight: *mut u8,
+) -> usize {
+    if pack.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees a valid pointer.
+    let p = unsafe { &*pack };
+    p.pack
+        .catalog
+        .sequence
+        .get(seq_idx as usize)
+        .and_then(|s| s.conditions.get(cond_idx as usize))
+        .map_or(0, |c| write_condition(c, out_expr, cap, out_weight))
+}
+
+/// Number of unreplaced scores in `pack`.
+///
+/// # Safety
+///
+/// `pack` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_unreplaced_score_count(
+    pack: *const AytherAudioPack,
+) -> u32 {
+    if pack.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees a valid pointer.
+    unsafe { (*pack).pack.catalog.unreplaced_score.len() as u32 }
+}
+
+/// Fills `out` with unreplaced score `idx`.
+///
+/// # Safety
+///
+/// `pack` and `out` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_unreplaced_score_at(
+    pack: *const AytherAudioPack,
+    idx: u32,
+    out: *mut AytherAudioPackUnreplacedInfo,
+) -> bool {
+    if pack.is_null() || out.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let p = unsafe { &*pack };
+    let Some(u) = p.pack.catalog.unreplaced_score.get(idx as usize) else {
+        return false;
+    };
+    let mut info = AytherAudioPackUnreplacedInfo {
+        id: [0; 128],
+        score_id: [0; 128],
+        lane: u.lane as u8,
+        _pad: [0; 7],
+    };
+    write_fixed_str(&mut info.id, &u.id);
+    write_fixed_str(&mut info.score_id, &u.score_id);
+    // SAFETY: `out` is non-null.
+    unsafe { *out = info };
+    true
+}
+
+/// Number of SoundFont assignments in `pack`.
+///
+/// # Safety
+///
+/// `pack` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_soundfont_count(pack: *const AytherAudioPack) -> u32 {
+    if pack.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees a valid pointer.
+    unsafe { (*pack).pack.catalog.soundfont.len() as u32 }
+}
+
+/// Fills `out` with SoundFont assignment `idx`.
+///
+/// # Safety
+///
+/// `pack` and `out` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_soundfont_at(
+    pack: *const AytherAudioPack,
+    idx: u32,
+    out: *mut AytherAudioPackSoundFontInfo,
+) -> bool {
+    if pack.is_null() || out.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let p = unsafe { &*pack };
+    let Some(sf) = p.pack.catalog.soundfont.get(idx as usize) else {
+        return false;
+    };
+    let mut info = AytherAudioPackSoundFontInfo {
+        id: [0; 128],
+        instrument_hash: sf.instrument_hash,
+        bank: sf.bank,
+        preset: sf.preset,
+        gain_eighth_db: sf.gain_eighth_db,
+        lane: sf.lane as u8,
+        _pad: 0,
+    };
+    write_fixed_str(&mut info.id, &sf.id);
+    // SAFETY: `out` is non-null.
+    unsafe { *out = info };
+    true
+}
+
+/// Number of intensity changes of note `note_idx` of score `score_idx`.
+///
+/// # Safety
+///
+/// `pack` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_score_note_intensity_change_count(
+    pack: *const AytherAudioPack,
+    score_idx: u32,
+    note_idx: u32,
+) -> u32 {
+    if pack.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees a valid pointer.
+    let p = unsafe { &*pack };
+    p.pack
+        .scores
+        .get(score_idx as usize)
+        .and_then(|s| s.notes.get(note_idx as usize))
+        .map_or(0, |n| n.intensity_changes.len() as u32)
+}
+
+/// Intensity change `change_idx` of note `note_idx` of score `score_idx`.
+///
+/// # Safety
+///
+/// `pack`, `tick` and `intensity_eighth_db` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_score_note_intensity_change_at(
+    pack: *const AytherAudioPack,
+    score_idx: u32,
+    note_idx: u32,
+    change_idx: u32,
+    tick: *mut u64,
+    intensity_eighth_db: *mut i16,
+) -> bool {
+    if pack.is_null() || tick.is_null() || intensity_eighth_db.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let p = unsafe { &*pack };
+    let Some(ch) = p
+        .pack
+        .scores
+        .get(score_idx as usize)
+        .and_then(|s| s.notes.get(note_idx as usize))
+        .and_then(|n| n.intensity_changes.get(change_idx as usize))
+    else {
+        return false;
+    };
+    // SAFETY: both outputs are non-null.
+    unsafe {
+        *tick = ch.tick;
+        *intensity_eighth_db = ch.intensity_eighth_db;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

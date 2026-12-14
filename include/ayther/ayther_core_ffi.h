@@ -2051,6 +2051,33 @@ struct AytherAudioPackSegmentInfo {
   char name[128];
 };
 
+/* Alternative of a piece (RF-10, D-30 of spec 013). */
+struct AytherAudioPackAlternativeInfo {
+  char id[128];
+  char sequence_id[128];
+  uint32_t condition_count;
+  uint32_t _pad;
+};
+
+/* Score heard without replacement; `lane` gives its volume (RF-9.5). */
+struct AytherAudioPackUnreplacedInfo {
+  char id[128];
+  char score_id[128];
+  uint8_t lane;
+  uint8_t _pad[7];
+};
+
+/* SoundFont preset for an instrument (RF-12 of spec 013). */
+struct AytherAudioPackSoundFontInfo {
+  char id[128];
+  uint64_t instrument_hash;
+  uint16_t bank;
+  uint16_t preset;
+  int16_t gain_eighth_db;
+  uint8_t lane;
+  uint8_t _pad;
+};
+
 AytherAudioPack *ayther_audio_pack_open(const char *catalog_toml,
                                         bool has_legacy_audio_events,
                                         const uint8_t *scores_bin,
@@ -2103,6 +2130,33 @@ bool ayther_audio_pack_score_note_variant_at(
 bool ayther_audio_pack_score_segment_at(const AytherAudioPack *pack,
                                         uint32_t score_idx, uint32_t seg_idx,
                                         AytherAudioPackSegmentInfo *out);
+bool ayther_audio_pack_piece_alternative_at(
+    const AytherAudioPack *pack, uint32_t piece_idx, uint32_t alt_idx,
+    AytherAudioPackAlternativeInfo *out);
+/// Condition `cond_idx` of an alternative: expression into `out_expr`
+/// (NUL-terminated, up to `cap`) and its weight. Returns the expression's
+/// byte length (grow and retry if it is `cap` or more), or 0 if absent.
+size_t ayther_audio_pack_piece_alternative_condition_at(
+    const AytherAudioPack *pack, uint32_t piece_idx, uint32_t alt_idx,
+    uint32_t cond_idx, char *out_expr, size_t cap, uint8_t *out_weight);
+/// Condition `cond_idx` of a sequence, as the alternative's.
+size_t ayther_audio_pack_sequence_condition_at(const AytherAudioPack *pack,
+                                               uint32_t seq_idx,
+                                               uint32_t cond_idx,
+                                               char *out_expr, size_t cap,
+                                               uint8_t *out_weight);
+uint32_t ayther_audio_pack_unreplaced_score_count(const AytherAudioPack *pack);
+bool ayther_audio_pack_unreplaced_score_at(const AytherAudioPack *pack,
+                                           uint32_t idx,
+                                           AytherAudioPackUnreplacedInfo *out);
+uint32_t ayther_audio_pack_soundfont_count(const AytherAudioPack *pack);
+bool ayther_audio_pack_soundfont_at(const AytherAudioPack *pack, uint32_t idx,
+                                    AytherAudioPackSoundFontInfo *out);
+uint32_t ayther_audio_pack_score_note_intensity_change_count(
+    const AytherAudioPack *pack, uint32_t score_idx, uint32_t note_idx);
+bool ayther_audio_pack_score_note_intensity_change_at(
+    const AytherAudioPack *pack, uint32_t score_idx, uint32_t note_idx,
+    uint32_t change_idx, uint64_t *tick, int16_t *intensity_eighth_db);
 uint32_t ayther_audio_pack_score_traversal_at(
     const AytherAudioPack *pack, uint32_t score_idx, uint32_t trav_idx,
     uint32_t *out_trav_id, uint32_t *out_seg_ids, uint32_t cap);

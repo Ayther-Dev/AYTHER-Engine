@@ -263,6 +263,16 @@ game do not reimplement it (spec 015 RF-4.13):
   variants: `ayther_audio_pack_sequence_correspondence_at`,
   `ayther_audio_pack_sequence_tempo_variant_at` and
   `ayther_audio_pack_sequence_tempo_variant_correspondence_at`.
+- The reader gives back every entry the builder writes, so an authoring tool
+  reads its project whole (spec 015 AL-3.03): besides the accessors above,
+  `ayther_audio_pack_piece_alternative_at`,
+  `ayther_audio_pack_piece_alternative_condition_at`,
+  `ayther_audio_pack_sequence_condition_at`,
+  `ayther_audio_pack_unreplaced_score_count` / `_at`,
+  `ayther_audio_pack_soundfont_count` / `_at` and
+  `ayther_audio_pack_score_note_intensity_change_count` / `_at`. A condition's
+  expression comes back through a caller buffer, with its length to grow the
+  buffer and retry. `[ext.*]` tables are not read back.
 - `set_audio_note_capture(true)` runs the note detector without an audio pack;
   `FrameView::audio_notes` then carries every frame's note events, also with
   HD audio off (spec 015 E-3, DT-3).

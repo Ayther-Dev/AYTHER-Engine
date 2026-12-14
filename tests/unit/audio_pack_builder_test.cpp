@@ -270,6 +270,55 @@ void t1_round_trip() {
   const uint32_t got =
       ayther_audio_pack_score_traversal_at(pack, 0, 0, &trav_id, seg_ids, 4);
   check(got == 2 && seg_ids[0] == 1 && seg_ids[1] == 2, "T-1: the traversal");
+
+  // What the reader also gives back, so an authoring tool reads its project
+  // whole (spec 015 AL-3.03): alternatives and conditions, unreplaced
+  // scores, SoundFonts and intensity changes.
+  AytherAudioPackAlternativeInfo alt_info{};
+  check(ayther_audio_pack_piece_alternative_at(pack, 0, 0, &alt_info) &&
+            str(alt_info.id) == "battle_low_hp" &&
+            str(alt_info.sequence_id) == "battle_strings_alt" &&
+            alt_info.condition_count == 1,
+        "T-1: the alternative");
+  char expr[64] = {};
+  uint8_t weight = 0;
+  check(ayther_audio_pack_piece_alternative_condition_at(
+            pack, 0, 0, 0, expr, sizeof(expr), &weight) ==
+                std::strlen("mem.u8(0x1000) < 10") &&
+            str(expr) == "mem.u8(0x1000) < 10" && weight == 4,
+        "T-1: the alternative's condition");
+  char tiny[4] = {};
+  check(ayther_audio_pack_piece_alternative_condition_at(
+            pack, 0, 0, 0, tiny, sizeof(tiny), nullptr) >= sizeof(tiny) &&
+            str(tiny) == "mem",
+        "T-1: a short buffer gets the length to retry with");
+  check(ayther_audio_pack_sequence_condition_at(pack, 3, 0, expr, sizeof(expr),
+                                                &weight) > 0 &&
+            str(expr) == "mem.u8(0x2000) == 1" && weight == 2,
+        "T-1: the Sequence's condition");
+  check(ayther_audio_pack_sequence_condition_at(pack, 3, 1, expr, sizeof(expr),
+                                                &weight) == 0,
+        "T-1: no second condition");
+  AytherAudioPackUnreplacedInfo un{};
+  check(ayther_audio_pack_unreplaced_score_count(pack) == 1 &&
+            ayther_audio_pack_unreplaced_score_at(pack, 0, &un) &&
+            str(un.id) == "menu_blips" && str(un.score_id) == "score_menu" &&
+            un.lane == 2,
+        "T-1: the unreplaced score");
+  AytherAudioPackSoundFontInfo sf{};
+  check(ayther_audio_pack_soundfont_count(pack) == 1 &&
+            ayther_audio_pack_soundfont_at(pack, 0, &sf) &&
+            str(sf.id) == "bass" &&
+            sf.instrument_hash == 0xDEADBEEFCAFE0001ULL && sf.bank == 0 &&
+            sf.preset == 33 && sf.gain_eighth_db == 8 && sf.lane == 0,
+        "T-1: the SoundFont");
+  uint64_t ic_tick = 0;
+  int16_t ic_db = 0;
+  check(ayther_audio_pack_score_note_intensity_change_count(pack, 0, 0) == 1 &&
+            ayther_audio_pack_score_note_intensity_change_at(
+                pack, 0, 0, 0, &ic_tick, &ic_db) &&
+            ic_tick == 10 && ic_db == -24,
+        "T-1: the intensity change");
   ayther_audio_pack_free(pack);
 
   // The same pack written to a folder: the same bytes, through a rename.
