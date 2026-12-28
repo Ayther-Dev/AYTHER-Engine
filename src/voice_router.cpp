@@ -392,12 +392,24 @@ void ChannelRouter::tick(const AytherAudioWrite* w, uint32_t n, uint32_t frame,
         const float* src = mirror_.channel(slot);
         if (!src) continue;
 
+        const bool forced_mute =
+            policy_ != nullptr && policy_->force_mute(chip, chan, frame);
+        // For FM 0..4 (which have hardware release tails and explicit 0x28
+        // key-ons), switch an already-sounding copy to silent so the release
+        // tail stays silent after key-off. For DAC (FM 5) and PSG 0..3, skip
+        // rendering `copy_` on muted frames so unmuted DAC/legato sounds play
+        // again as soon as `forced_mute` clears.
+        if (forced_mute && chip == 0 && chan < 5 && voice_[slot] == &copy_) {
+            voice_[slot] = &silent_;
+        }
+
         size_t pos = 0;
         for (const KeyEvent& k : keys) {
             if (k.chip != chip || k.channel != chan) continue;
             const size_t at = sample_at(k.cycle);
             if (at > pos) {
-                voice_[slot]->render(src + pos * 2, out.data() + pos * 2, at - pos);
+                if (!(forced_mute && voice_[slot] == &copy_))
+                    voice_[slot]->render(src + pos * 2, out.data() + pos * 2, at - pos);
                 pos = at;
             }
             if (k.on) {
@@ -416,8 +428,10 @@ void ChannelRouter::tick(const AytherAudioWrite* w, uint32_t n, uint32_t frame,
                 voice_[slot]->key_off();
             }
         }
-        if (pos < ns)
-            voice_[slot]->render(src + pos * 2, out.data() + pos * 2, ns - pos);
+        if (pos < ns) {
+            if (!(forced_mute && voice_[slot] == &copy_))
+                voice_[slot]->render(src + pos * 2, out.data() + pos * 2, ns - pos);
+        }
 
         // Una fuente que terminó su cola devuelve el canal a la copia: si no, el
         // canal quedaría mudo hasta el próximo key-on.

@@ -1436,6 +1436,44 @@ struct AytherSession::Impl {
   const AytherRecording *replay_rec = nullptr;
   int replay_pos = -1;
   std::map<uint32_t, std::vector<uint8_t>> replay_keys;
+  struct ReplayScrubEntry {
+    std::vector<uint8_t> state;
+    uint64_t stamp = 0;
+  };
+  // Caché LRU en RAM para retroceso/scrub fluido (separado de replay_keys para
+  // no contaminar replay_bake_step ni persistir al .arp). Acotado en bytes.
+  std::map<uint32_t, ReplayScrubEntry> replay_scrub_cache;
+  size_t replay_scrub_bytes = 0;
+  uint64_t replay_scrub_stamp = 0;
+  void scrub_cache_clear() {
+    replay_scrub_cache.clear();
+    replay_scrub_bytes = 0;
+  }
+  void scrub_cache_store(uint32_t key, size_t max_bytes) {
+    if (!replay_rec || key == 0 || key >= replay_rec->frame_count())
+      return;
+    if (auto it = replay_scrub_cache.find(key);
+        it != replay_scrub_cache.end()) {
+      it->second.stamp = ++replay_scrub_stamp;
+      return;
+    }
+    std::vector<uint8_t> st;
+    if (!save_state(st) || st.empty())
+      return;
+    const size_t sz = st.size();
+    replay_scrub_bytes += sz;
+    replay_scrub_cache.emplace(
+        key, ReplayScrubEntry{std::move(st), ++replay_scrub_stamp});
+    while (replay_scrub_bytes > max_bytes && replay_scrub_cache.size() > 1) {
+      auto oldest = replay_scrub_cache.begin();
+      for (auto it = std::next(oldest); it != replay_scrub_cache.end(); ++it) {
+        if (it->second.stamp < oldest->second.stamp)
+          oldest = it;
+      }
+      replay_scrub_bytes -= oldest->second.state.size();
+      replay_scrub_cache.erase(oldest);
+    }
+  }
   std::vector<uint8_t>
       kf_scratch; // savestate horneado descomprimido (on-demand)
 
@@ -2490,6 +2528,15 @@ struct AytherSession::Impl {
       // Un key-on que el análisis no conoce (residual, o la toma sin
       // analizar) suena tal cual: de más y no de menos.
       return nullptr;
+    }
+
+    bool force_mute(uint8_t chip, uint8_t channel,
+                    uint32_t frame) const override {
+      if (!im)
+        return false;
+      if (im->audio_manual_mute & chan_bit(chip, channel))
+        return true;
+      return im->model_mutes(frame, chip, channel);
     }
   };
   SessionPolicy voice_policy;

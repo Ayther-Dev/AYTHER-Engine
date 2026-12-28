@@ -8063,7 +8063,7 @@ pub use audio_pack::ffi::{
     AytherAudioPack, AytherAudioPackAlternativeInfo, AytherAudioPackNoteInfo,
     AytherAudioPackNoteVariantInfo, AytherAudioPackPartInfo, AytherAudioPackPieceInfo,
     AytherAudioPackScoreInfo, AytherAudioPackSegmentInfo, AytherAudioPackSequenceInfo,
-    AytherAudioPackSoundFontInfo, AytherAudioPackTempoVariantInfo, AytherAudioPackUnreplacedInfo,
+    AytherAudioPackSoundFontInfo, AytherAudioPackTempoVariantInfo,
     ayther_audio_pack_content_identity, ayther_audio_pack_effects_limit,
     ayther_audio_pack_export_catalog_toml, ayther_audio_pack_free, ayther_audio_pack_open,
     ayther_audio_pack_piece_alternative_at, ayther_audio_pack_piece_alternative_condition_at,
@@ -8076,8 +8076,7 @@ pub use audio_pack::ffi::{
     ayther_audio_pack_sequence_correspondence_at, ayther_audio_pack_sequence_count,
     ayther_audio_pack_sequence_tempo_variant_at,
     ayther_audio_pack_sequence_tempo_variant_correspondence_at, ayther_audio_pack_soundfont_at,
-    ayther_audio_pack_soundfont_count, ayther_audio_pack_unreplaced_score_at,
-    ayther_audio_pack_unreplaced_score_count, ayther_audio_pack_warning_at,
+    ayther_audio_pack_soundfont_count, ayther_audio_pack_warning_at,
     ayther_audio_pack_warning_count,
 };
 

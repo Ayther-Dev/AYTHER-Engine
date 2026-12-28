@@ -150,6 +150,11 @@ constexpr uint32_t kMaxOverrides = 256;
 // al hornearlos en el .arp comprimidos, ~12 keyframes/min: balance
 // disco/RAM/latencia.
 constexpr uint32_t kReplayKeyInterval = 300;
+// Sub-keyframes y ventana densa en RAM para retroceso fluido sin tocar el .arp:
+//   - kReplayScrubSubInterval: checkpoint cada 15 frames durante re-simulación.
+//   - kReplayScrubCacheMaxBytes: tope LRU de 48 MiB (~160-320 savestates).
+constexpr uint32_t kReplayScrubSubInterval = 15;
+constexpr size_t kReplayScrubCacheMaxBytes = 48u * 1024u * 1024u;
 
 /// Todos los canales que la máscara sabe nombrar: FM 0-5 · PSG 0-3 · PCM 0-7.
 ///
@@ -401,9 +406,13 @@ AytherSession::create(const Config &cfg, engine::NativeResult &native_result) {
     }
     // TP-302.3: the player, fed by run_emulator_frame through on_native_pcm.
     // Non-fatal, as with libretro: no device means muted playback.
+    const RuntimeOptions &options = RuntimeOptions::process();
     if (cfg.enable_audio) {
-      im.audio_enabled = im.audio.init(RuntimeOptions::process());
+      im.audio_enabled = im.audio.init(options);
       wire_qa_audio_observers();
+    }
+    if (cfg.native_config.backend_id == "megadrive") {
+      session->set_voice_router(options.voice_router());
     }
     return session;
   }
@@ -8253,9 +8262,9 @@ void AytherSession::replay_capture_key(uint32_t key) {
 }
 
 // R7e: mejor arranque para un seek a `target`. El mayor entre el estado inicial
-// (frame 0), el keyframe runtime más cercano (replay_keys, crudo) y el keyframe
-// horneado más cercano (rec.keyframes, comprimido → descomprimido a
-// kf_scratch).
+// (frame 0), el keyframe runtime más cercano (replay_keys, crudo), el cache LRU
+// de scrub en RAM (replay_scrub_cache) y el keyframe horneado más cercano
+// (rec.keyframes, comprimido → descomprimido a kf_scratch).
 uint32_t AytherSession::replay_start(const AytherRecording &rec,
                                      uint32_t target,
                                      const std::vector<uint8_t> *&state) {
@@ -8269,6 +8278,17 @@ uint32_t AytherSession::replay_start(const AytherRecording &rec,
       if (it->first > start) {
         start = it->first;
         state = &it->second;
+      }
+    }
+  }
+  if (im.replay_rec == &rec && !im.replay_scrub_cache.empty()) {
+    auto it = im.replay_scrub_cache.upper_bound(target);
+    if (it != im.replay_scrub_cache.begin()) {
+      --it;
+      if (it->first > start) {
+        start = it->first;
+        it->second.stamp = ++im.replay_scrub_stamp;
+        state = &it->second.state;
       }
     }
   }
@@ -8298,6 +8318,14 @@ uint32_t AytherSession::replay_start_frame(const AytherRecording &rec,
   if (im.replay_rec == &rec && !im.replay_keys.empty()) {
     auto it = im.replay_keys.upper_bound(target);
     if (it != im.replay_keys.begin()) {
+      --it;
+      if (it->first > start)
+        start = it->first;
+    }
+  }
+  if (im.replay_rec == &rec && !im.replay_scrub_cache.empty()) {
+    auto it = im.replay_scrub_cache.upper_bound(target);
+    if (it != im.replay_scrub_cache.begin()) {
       --it;
       if (it->first > start)
         start = it->first;
@@ -8351,6 +8379,7 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
   if (im.replay_rec != &rec) {
     im.replay_rec = &rec;
     im.replay_keys.clear();
+    im.scrub_cache_clear();
     im.replay_pos = -1;
   }
 
@@ -8398,7 +8427,7 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
       // el PSG originales se oirían debajo de su propio espejo.
       if (!quiet && (!im.voice_router_on || im.router_mix()))
         im.source().set_audio_mute_v1(
-            im.dynamic_audio_mute_at(i) |
+            im.dynamic_audio_mute_at(i) | im.model_mute_last |
             (im.voice_router_on ? kRouterChannels : 0u));
       // El espejo del router necesita TODAS las escrituras, y las de estos
       // frames bare se perderían: produce_frame resetea el log al empezar.
@@ -8437,6 +8466,8 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
     const FrameView &v = produce_frame();
     im.replay_pos = static_cast<int>(target);
     replay_capture_key(target + 1);
+    if (!im.replay_quiet)
+      im.scrub_cache_store(target + 1, kReplayScrubCacheMaxBytes);
     return &v;
   }
 
@@ -8517,6 +8548,10 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
       im.feed_model_bare(i, writes.data(), static_cast<uint32_t>(writes.size()),
                          false);
     }
+    if (!im.replay_quiet && ((i + 1) % kReplayScrubSubInterval == 0) &&
+        (i + 1) < target) {
+      im.scrub_cache_store(i + 1, kReplayScrubCacheMaxBytes);
+    }
   }
 
   // Descarta el PCM acumulado por los bare → el seek no "estalla" audio. Un
@@ -8532,6 +8567,8 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
   const FrameView &v = produce_frame(); // frame visible (con su audio)
   im.replay_pos = static_cast<int>(target);
   replay_capture_key(target + 1); // keyframe (post-produce) para futuros saltos
+  if (!im.replay_quiet)
+    im.scrub_cache_store(target + 1, kReplayScrubCacheMaxBytes);
   return &v;
 }
 
@@ -9627,6 +9664,7 @@ void AytherSession::replay_reset() {
   impl_->replay_rec = nullptr;
   impl_->replay_pos = -1;
   impl_->replay_keys.clear();
+  impl_->scrub_cache_clear();
   impl_->chunk.active = false;
   impl_->bake.active = false;
   if (impl_->tween)
@@ -9717,6 +9755,10 @@ AytherSession::replay_seek_chunk(const AytherRecording &rec, uint32_t frame,
     }
     ++im.chunk.cur;
     ++did;
+    if (!im.replay_quiet && (im.chunk.cur % kReplayScrubSubInterval == 0) &&
+        im.chunk.cur < target) {
+      im.scrub_cache_store(im.chunk.cur, kReplayScrubCacheMaxBytes);
+    }
   }
   if (im.audio_enabled)
     im.audio.discard_emulator(); // descarta el PCM del re-sim
@@ -9727,6 +9769,8 @@ AytherSession::replay_seek_chunk(const AytherRecording &rec, uint32_t frame,
     r.view = &produce_frame(); // frame visible (con su audio)
     im.replay_pos = static_cast<int>(target);
     replay_capture_key(target + 1);
+    if (!im.replay_quiet)
+      im.scrub_cache_store(target + 1, kReplayScrubCacheMaxBytes);
     im.chunk.active = false;
     r.done = true;
   } else {

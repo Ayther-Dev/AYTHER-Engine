@@ -61,12 +61,6 @@ SyntheticPackBuilder::add_sequence(SequenceSpec sequence) {
 }
 
 SyntheticPackBuilder &
-SyntheticPackBuilder::add_unreplaced_score(UnreplacedScoreSpec unreplaced) {
-  model_.unreplaced_scores.push_back(std::move(unreplaced));
-  return *this;
-}
-
-SyntheticPackBuilder &
 SyntheticPackBuilder::add_soundfont(SoundFontAssignmentSpec soundfont) {
   model_.soundfonts.push_back(std::move(soundfont));
   return *this;

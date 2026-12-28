@@ -2059,14 +2059,6 @@ struct AytherAudioPackAlternativeInfo {
   uint32_t _pad;
 };
 
-/* Score heard without replacement; `lane` gives its volume (RF-9.5). */
-struct AytherAudioPackUnreplacedInfo {
-  char id[128];
-  char score_id[128];
-  uint8_t lane;
-  uint8_t _pad[7];
-};
-
 /* SoundFont preset for an instrument (RF-12 of spec 013). */
 struct AytherAudioPackSoundFontInfo {
   char id[128];
@@ -2145,10 +2137,6 @@ size_t ayther_audio_pack_sequence_condition_at(const AytherAudioPack *pack,
                                                uint32_t cond_idx,
                                                char *out_expr, size_t cap,
                                                uint8_t *out_weight);
-uint32_t ayther_audio_pack_unreplaced_score_count(const AytherAudioPack *pack);
-bool ayther_audio_pack_unreplaced_score_at(const AytherAudioPack *pack,
-                                           uint32_t idx,
-                                           AytherAudioPackUnreplacedInfo *out);
 uint32_t ayther_audio_pack_soundfont_count(const AytherAudioPack *pack);
 bool ayther_audio_pack_soundfont_at(const AytherAudioPack *pack, uint32_t idx,
                                     AytherAudioPackSoundFontInfo *out);
@@ -2267,10 +2255,6 @@ bool ayther_audio_pack_builder_add_tempo_variant(
 bool ayther_audio_pack_builder_add_tempo_variant_correspondence(
     AytherAudioPackBuilder *b, const char *sequence_id, const char *variant_id,
     uint64_t score_tick, uint64_t hd_sample_pos);
-bool ayther_audio_pack_builder_add_unreplaced_score(AytherAudioPackBuilder *b,
-                                                    const char *id,
-                                                    const char *score_id,
-                                                    uint8_t lane);
 bool ayther_audio_pack_builder_add_soundfont(
     AytherAudioPackBuilder *b, const char *id, uint64_t instrument_hash,
     uint16_t bank, uint16_t preset, int16_t gain_eighth_db, uint8_t lane);

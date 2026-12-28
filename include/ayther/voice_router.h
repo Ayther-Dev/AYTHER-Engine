@@ -225,6 +225,14 @@ public:
     /// What plays on this channel from this key-on. nullptr = copy.
     /// The pointer is NOT owned: the policy owns its sources.
     virtual IVoiceSource* choose(const VoiceContext& ctx) = 0;
+
+    /// True if an already-sounding channel must be silenced on `frame` even
+    /// without a new key-on (e.g. a piece opened mid-note after the opening
+    /// window, manual channel mute, DAC on FM ch 5, or PSG legato).
+    virtual bool force_mute(uint8_t /*chip*/, uint8_t /*channel*/,
+                            uint32_t /*frame*/) const {
+        return false;
+    }
 };
 
 // ---------------------------------------------------------------------------

@@ -9,6 +9,8 @@ namespace ayther::audio_recognition {
 
 namespace {
 
+constexpr GameTick kUnknownEndTick = UINT64_MAX;
+
 NoVariantPolicy resolve_no_variant(const Catalog &catalog,
                                    const CatalogPiece *piece,
                                    const CatalogSequence *seq) noexcept {
@@ -70,8 +72,10 @@ ScoreTracker::ScoreTracker(const Catalog &catalog, std::string piece_or_seq_id,
   }
   note_fulfilled_.assign(score_->notes.size(), false);
   for (const auto &n : score_->notes) {
-    max_score_tick_ =
-        std::max(max_score_tick_, std::max(n.start_tick, n.end_tick));
+    const GameTick note_end =
+        n.end_tick == kUnknownEndTick ? n.start_tick
+                                      : std::max(n.start_tick, n.end_tick);
+    max_score_tick_ = std::max(max_score_tick_, note_end);
     if (n.start_tick + tolerance_ticks_ < start_cursor_tick) {
       note_fulfilled_[static_cast<size_t>(&n - score_->notes.data())] = true;
     }
@@ -203,7 +207,8 @@ TrackerStepResult ScoreTracker::process_frame(
       }
     }
   } else if (!score_->loop_region.has_value() &&
-             cursor_tick_ > max_score_tick_ + tolerance_ticks_) {
+             cursor_tick_ > max_score_tick_ &&
+             cursor_tick_ - max_score_tick_ > tolerance_ticks_) {
     active_ = false;
     res.active = false;
     res.closed = true;
@@ -334,7 +339,8 @@ TrackerStepResult ScoreTracker::process_frame(
         !note_fulfilled_[ni] &&
         (sn.start_tick + tolerance_ticks_ < cursor_tick_);
     const bool active_span =
-        (sn.start_tick <= cursor_tick_) && (cursor_tick_ <= sn.end_tick);
+        sn.end_tick != kUnknownEndTick && (sn.start_tick <= cursor_tick_) &&
+        (cursor_tick_ <= sn.end_tick);
 
     if (active_span && note_fulfilled_[ni]) {
       any_fulfilled_active_span = true;

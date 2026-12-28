@@ -155,10 +155,9 @@ AudioPackBuilder full_pack() {
   b.add_sequence_condition("bongos", "mem.u8(0x2000) == 1", 2);
   b.add_tempo_variant("bongos", "pal", "audio/hd/bongos_pal.ogg", 5, 6);
   b.add_tempo_variant_correspondence("bongos", "pal", 0, 0);
-  // An effect, an unreplaced score and a SoundFont.
+  // An effect and a SoundFont.
   b.add_piece(piece("sword", "score_sword", 2));
   b.add_sequence(sequence("sword", "sword", "score_sword"));
-  b.add_unreplaced_score("menu_blips", "score_menu", 2);
   b.add_soundfont("bass", 0xDEADBEEFCAFE0001ULL, 0, 33, 8, 0);
 
   // The battle score: notes of both parts, a variant, an intensity change,
@@ -299,12 +298,6 @@ void t1_round_trip() {
   check(ayther_audio_pack_sequence_condition_at(pack, 3, 1, expr, sizeof(expr),
                                                 &weight) == 0,
         "T-1: no second condition");
-  AytherAudioPackUnreplacedInfo un{};
-  check(ayther_audio_pack_unreplaced_score_count(pack) == 1 &&
-            ayther_audio_pack_unreplaced_score_at(pack, 0, &un) &&
-            str(un.id) == "menu_blips" && str(un.score_id) == "score_menu" &&
-            un.lane == 2,
-        "T-1: the unreplaced score");
   AytherAudioPackSoundFontInfo sf{};
   check(ayther_audio_pack_soundfont_count(pack) == 1 &&
             ayther_audio_pack_soundfont_at(pack, 0, &sf) &&
@@ -391,7 +384,7 @@ void t2_rejections() {
     b.add_note("s", note(10, 15, 0));
     b.add_note("s", note(5, 8, 0));
     b.add_segment("s", segment(1, 0, 20, "main"));
-    b.add_unreplaced_score("u", "s", 2);
+    b.add_sequence(sequence("u", "", "s"));
     expect_rejected(b, "CROSS_UNORDERED_NOTES");
   }
   {
@@ -472,7 +465,7 @@ void t2_rejections() {
     for (uint64_t i = 0; i <= 65536; ++i) // at most 65 536 notes a score
       b.add_note("s", note(i, i + 1, 0));
     b.add_segment("s", segment(1, 0, 65537, "main"));
-    b.add_unreplaced_score("u", "s", 2);
+    b.add_sequence(sequence("u", "", "s"));
     expect_rejected(b, "SCORES_LIMIT_EXCEEDED");
   }
   // The rest cannot come out of the builder: it writes the format header

@@ -198,8 +198,13 @@ OpeningRecognizer::process_frame(const uint32_t frame,
   const bool full_short_opening =
       leader_w.opening_note_count < 4 &&
       leader_w.fulfilled_notes == leader_w.opening_note_count;
+  const bool unambiguous_single_instant =
+      windows_.size() == 1 && leader_w.distinct_instants == 1 &&
+      leader_w.fulfilled_notes >= 2 &&
+      (active_main_piece_id.empty() ||
+       active_main_piece_id != catalog_.pieces()[leader_w.piece_index].id);
 
-  if (full_short_opening ||
+  if (full_short_opening || unambiguous_single_instant ||
       has_required_margin(leader_score, leader_w.opening_note_count)) {
     const auto &piece = catalog_.pieces()[leader_w.piece_index];
     result.decided = true;

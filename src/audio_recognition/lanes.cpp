@@ -14,6 +14,19 @@ namespace {
 constexpr uint32_t kDefaultFadeOutMs = 100;
 constexpr uint32_t kRestartFadeMs = 60;
 
+int chan_slot(const uint8_t chip, const uint8_t channel) noexcept {
+  if (chip == 0 && channel < 6) {
+    return static_cast<int>(channel);
+  }
+  if (chip == 1 && channel < 4) {
+    return 6 + static_cast<int>(channel);
+  }
+  if (chip == 3 && channel < 8) {
+    return 10 + static_cast<int>(channel);
+  }
+  return -1;
+}
+
 bool same_decision_identity(const Decision &a, const Decision &b) noexcept {
   return std::tie(a.kind, a.lane, a.piece_id, a.sequence_id, a.part_id,
                   a.note_signature, a.chip, a.channel) ==
@@ -147,12 +160,14 @@ void LaneRouter::build_lane_index() {
     }
     const uint32_t usi = static_cast<uint32_t>(si);
     for (const auto &note : scores[si].notes) {
+      all_inst_to_scores_.push_back({note.instrument, usi, note.chip});
       if (note.match_rule == MatchRule::exact) {
         sig_to_scores_.push_back({note.signature, usi, note.pitch});
       } else {
         inst_to_scores_.push_back({note.instrument, usi, note.chip});
       }
       for (const auto &var : note.variants) {
+        all_inst_to_scores_.push_back({var.instrument, usi, note.chip});
         if (var.match_rule == MatchRule::exact) {
           sig_to_scores_.push_back({var.signature, usi, var.pitch});
         } else {
@@ -191,6 +206,21 @@ void LaneRouter::build_lane_index() {
                            a.score_idx == b.score_idx;
                   }),
       inst_to_scores_.end());
+  std::sort(all_inst_to_scores_.begin(), all_inst_to_scores_.end(),
+            [](const FlatInstScore &a, const FlatInstScore &b) {
+              if (a.instrument != b.instrument)
+                return a.instrument < b.instrument;
+              if (a.chip != b.chip)
+                return a.chip < b.chip;
+              return a.score_idx < b.score_idx;
+            });
+  all_inst_to_scores_.erase(
+      std::unique(all_inst_to_scores_.begin(), all_inst_to_scores_.end(),
+                  [](const FlatInstScore &a, const FlatInstScore &b) {
+                    return a.instrument == b.instrument && a.chip == b.chip &&
+                           a.score_idx == b.score_idx;
+                  }),
+      all_inst_to_scores_.end());
 }
 
 void LaneRouter::reset() {
@@ -200,7 +230,30 @@ void LaneRouter::reset() {
   independents_.clear();
   effects_.clear();
   voice_.reset();
+  active_notes_.fill(std::nullopt);
   next_instance_id_ = 1;
+}
+
+void LaneRouter::observe_note_events(const std::vector<NoteEvent> &events) {
+  for (const auto &ev : events) {
+    const int slot = chan_slot(ev.chip, ev.channel);
+    if (slot < 0) {
+      continue;
+    }
+    const size_t idx = static_cast<size_t>(slot);
+    if (ev.kind == NoteEventKind::note_on) {
+      active_notes_[idx] = ev;
+    } else if (ev.kind == NoteEventKind::note_change) {
+      if (active_notes_[idx].has_value()) {
+        active_notes_[idx]->pitch = ev.pitch;
+        active_notes_[idx]->intensity_eighth_db = ev.intensity_eighth_db;
+      } else {
+        active_notes_[idx] = ev;
+      }
+    } else if (ev.kind == NoteEventKind::note_off) {
+      active_notes_[idx].reset();
+    }
+  }
 }
 
 std::vector<Decision> LaneRouter::open_piece(const uint32_t frame,
@@ -633,6 +686,28 @@ bool LaneRouter::score_matches_note(const std::string &score_id,
   return false;
 }
 
+bool LaneRouter::score_uses_instrument(const std::string &score_id,
+                                       const NoteEvent &observed) const {
+  if (observed.instrument == 0u) {
+    return false;
+  }
+  const auto sit = score_id_to_idx_.find(score_id);
+  if (sit == score_id_to_idx_.end()) {
+    return false;
+  }
+  const uint32_t usi = static_cast<uint32_t>(sit->second);
+  return std::binary_search(
+      all_inst_to_scores_.begin(), all_inst_to_scores_.end(),
+      FlatInstScore{observed.instrument, usi, observed.chip},
+      [](const FlatInstScore &a, const FlatInstScore &b) {
+        if (a.instrument != b.instrument)
+          return a.instrument < b.instrument;
+        if (a.chip != b.chip)
+          return a.chip < b.chip;
+        return a.score_idx < b.score_idx;
+      });
+}
+
 bool LaneRouter::sequence_mutes_note(const ActiveSequenceState &seq_state,
                                      const NoteEvent &observed) const {
   if (!seq_state.hd_playing && !seq_state.fading_out) {
@@ -642,7 +717,8 @@ bool LaneRouter::sequence_mutes_note(const ActiveSequenceState &seq_state,
   if (seq == nullptr) {
     return false;
   }
-  return score_matches_note(seq->score_id, observed);
+  return score_matches_note(seq->score_id, observed) ||
+         score_uses_instrument(seq->score_id, observed);
 }
 
 std::optional<std::pair<LaneKind, std::string>>
@@ -779,26 +855,7 @@ FrameDecisions LaneRouter::evaluate_frame(
           ? catalog_.find_piece(outgoing_main_crossfade_->piece_id)
           : nullptr;
 
-  for (const auto &ev : events) {
-    NoteAttribution attr;
-    attr.chip = ev.chip;
-    attr.channel = ev.channel;
-    attr.signature = ev.signature;
-
-    // 1. Attribution (RF-9.4, RF-9.5).
-    if (auto active_owner = attribute_to_active(ev)) {
-      attr.lane = active_owner->first;
-      attr.owner_piece_id = active_owner->second;
-    } else if (leading_candidate_lane.has_value()) {
-      attr.lane = *leading_candidate_lane;
-      attr.owner_piece_id = leading_candidate_piece_id;
-    } else if (auto unique_lane = unique_catalog_lane(ev)) {
-      attr.lane = *unique_lane;
-    } else {
-      attr.lane = LaneKind::effects;
-    }
-
-    // 2. Per-note muting (RF-1.7, RF-1.3).
+  const auto note_is_muted = [&](const NoteEvent &ev) -> bool {
     bool muted = false;
     auto check_list = [&](const std::vector<ActiveSequenceState> &list) {
       for (const auto &s : list) {
@@ -835,12 +892,45 @@ FrameDecisions LaneRouter::evaluate_frame(
         muted = true;
       }
     }
+    return muted;
+  };
+
+  for (const auto &ev : events) {
+    NoteAttribution attr;
+    attr.chip = ev.chip;
+    attr.channel = ev.channel;
+    attr.signature = ev.signature;
+
+    // 1. Attribution (RF-9.4, RF-9.5).
+    if (auto active_owner = attribute_to_active(ev)) {
+      attr.lane = active_owner->first;
+      attr.owner_piece_id = active_owner->second;
+    } else if (leading_candidate_lane.has_value()) {
+      attr.lane = *leading_candidate_lane;
+      attr.owner_piece_id = leading_candidate_piece_id;
+    } else if (auto unique_lane = unique_catalog_lane(ev)) {
+      attr.lane = *unique_lane;
+    } else {
+      attr.lane = LaneKind::effects;
+    }
+
+    // 2. Per-note muting (RF-1.7, RF-1.3).
+    const bool muted = note_is_muted(ev);
 
     attr.muted = muted;
     if (muted) {
       result.mute_mask |= ayther_chan_bit(ev.chip, ev.channel);
     }
     result.attributions.push_back(std::move(attr));
+  }
+
+  // Also mute channels whose already-sounding note belongs to an active HD
+  // piece or sequence (e.g. notes started during the opening window, sustained
+  // chords, PSG legato, or DAC).
+  for (const auto &active : active_notes_) {
+    if (active.has_value() && note_is_muted(*active)) {
+      result.mute_mask |= ayther_chan_bit(active->chip, active->channel);
+    }
   }
 
   return result;

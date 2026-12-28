@@ -3,6 +3,7 @@
 #include "audio_recognition/catalog.hpp"
 #include "audio_recognition/types.hpp"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -135,6 +136,12 @@ public:
   /// again, they play as authored.
   void set_main_tempo_fallback(bool fallback);
 
+  /// Updates the per-channel active sounding note state from this frame's
+  /// note events so already-sounding notes (e.g. started during an opening
+  /// window, held chords, PSG legato, or DAC) are included in `mute_mask`
+  /// while an HD piece or sequence claims them.
+  void observe_note_events(const std::vector<NoteEvent> &events);
+
   /// Evaluates per-note attribution (RF-9.4, RF-9.5), per-note muting (RF-1.7,
   /// RF-1.3), and arbitrates same-frame decisions (RF-7.10).
   [[nodiscard]] FrameDecisions evaluate_frame(
@@ -173,6 +180,8 @@ private:
   active_main_part_covers(const CatalogSequence &indep_seq) const;
   [[nodiscard]] bool score_matches_note(const std::string &score_id,
                                         const NoteEvent &observed) const;
+  [[nodiscard]] bool score_uses_instrument(const std::string &score_id,
+                                           const NoteEvent &observed) const;
   [[nodiscard]] bool sequence_mutes_note(const ActiveSequenceState &seq_state,
                                          const NoteEvent &observed) const;
   [[nodiscard]] std::optional<std::pair<LaneKind, std::string>>
@@ -198,12 +207,14 @@ private:
   std::vector<uint8_t> score_lane_mask_;
   std::vector<FlatSigScore> sig_to_scores_;
   std::vector<FlatInstScore> inst_to_scores_;
+  std::vector<FlatInstScore> all_inst_to_scores_;
   std::optional<ActivePieceState> main_piece_;
   std::optional<ActivePieceState> outgoing_main_crossfade_;
   std::optional<ActivePieceState> secondary_piece_;
   std::vector<ActiveSequenceState> independents_;
   std::vector<ActiveSequenceState> effects_;
   std::optional<ActiveSequenceState> voice_;
+  std::array<std::optional<NoteEvent>, 18> active_notes_{};
   uint32_t next_instance_id_ = 1;
 };
 

@@ -92,22 +92,34 @@ int main() {
       s1.notes.push_back(n);
     }
 
-    const Catalog cat = Catalog::from_data("open-test", 8, {p1}, {}, {s1});
+    CatalogPiece p2;
+    p2.id = "boss_alt";
+    p2.score_id = "s_boss_alt";
+    p2.lane = LaneKind::main_music;
+    p2.priority = 5;
+
+    CatalogScore s2 = s1;
+    s2.id = "s_boss_alt";
+    // Shares instant 0 notes (0x1000, 0x1001) so instant 0 is ambiguous, then
+    // diverges on instant 1.
+    s2.notes[2].signature = 0x2002ULL;
+    s2.notes[3].signature = 0x2003ULL;
+
+    const Catalog cat = Catalog::from_data("open-test", 8, {p1, p2}, {}, {s1, s2});
     OpeningRecognizer rec(cat, 2);
 
-    // Frame 0 (tick 0): 2 notes arrive -> 1 instant lead (margin < 2, no
-    // decision yet, T-OPEN-4).
+    // Frame 0 (tick 0): 2 notes arrive matching both p1 and p2 -> ambiguous,
+    // no decision yet (T-OPEN-4).
     NoteEvent e0{0x1000ULL, 0xA001ULL, 0,  0,  0,    NoteEventKind::note_on,
                  0,         0,         60, 60, true, 0};
     NoteEvent e1{0x1001ULL, 0xA001ULL, 0,  0,  0,    NoteEventKind::note_on,
                  0,         1,         61, 61, true, 0};
     const auto r0 = rec.process_frame(0, 0, {e0, e1});
     check(!r0.decided,
-          "T-OPEN-4: leader with 1 instant lead does not decide yet", failures);
+          "T-OPEN-4: ambiguous candidates on 1 instant do not decide yet", failures);
 
     // Frame 6 (tick 6, within +1 tolerance of expected tick 5): 2 more notes ->
-    // 4 notes across 2 instants and lead_instants == 2 -> decides! (T-OPEN-4,
-    // T-OPEN-5).
+    // 4 notes across 2 instants for p1 -> decides! (T-OPEN-4, T-OPEN-5).
     NoteEvent e2{0x1002ULL, 0xA001ULL, 6,  0,  6,    NoteEventKind::note_on,
                  0,         0,         62, 62, true, 0};
     NoteEvent e3{0x1003ULL, 0xA001ULL, 6,  0,  6,    NoteEventKind::note_on,
@@ -131,6 +143,15 @@ int main() {
     check(r_restart.decided && r_restart.is_restart &&
               r_restart.piece_id == "boss",
           "T-OPEN-8: full opening while active triggers self-restart",
+          failures);
+
+    // T-OPEN-9: unambiguous single candidate with >= 2 simultaneous notes
+    // decides immediately on instant 1 (0 ms opening leak).
+    const Catalog single_cat = Catalog::from_data("open-single", 8, {p1}, {}, {s1});
+    OpeningRecognizer single_rec(single_cat, 2);
+    const auto r_single = single_rec.process_frame(0, 0, {e0, e1});
+    check(r_single.decided && r_single.piece_id == "boss" && !r_single.is_restart,
+          "T-OPEN-9: unambiguous single candidate with 2+ notes decides on instant 1",
           failures);
   }
 

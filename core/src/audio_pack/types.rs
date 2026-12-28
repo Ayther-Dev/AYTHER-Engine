@@ -8,7 +8,7 @@ pub const AUDIO_PACK_FORMAT_MAJOR: u16 = 2;
 /// Current minor version of the v2 audio pack format.
 pub const AUDIO_PACK_FORMAT_MINOR: u16 = 0;
 
-/// Maximum combined pieces, sequences, and unreplaced scores per pack (RNF-3).
+/// Maximum combined pieces and sequences per pack (RNF-3).
 pub const MAX_ENTRIES_PER_PACK: usize = 4_096;
 /// Maximum notes per score (RNF-3).
 pub const MAX_NOTES_PER_SCORE: usize = 65_536;
@@ -65,7 +65,7 @@ impl fmt::Display for AudioPackError {
 
 impl std::error::Error for AudioPackError {}
 
-/// Playback lane assigned to a piece or unreplaced score.
+/// Playback lane assigned to a piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaneKind {
@@ -304,17 +304,6 @@ pub struct Sequence {
     pub tempo_variants: Vec<TempoVariant>,
 }
 
-/// Unreplaced score entry (`[[unreplaced_score]]`) in `audio/catalog.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnreplacedScore {
-    /// Unique identifier.
-    pub id: String,
-    /// Score identifier in `audio/scores.bin`.
-    pub score_id: String,
-    /// Lane whose volume control applies to this score's notes.
-    pub lane: LaneKind,
-}
-
 /// SoundFont assignment (`[[soundfont]]`) in `audio/catalog.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoundFontAssignment {
@@ -469,9 +458,6 @@ pub struct AudioCatalog {
     /// `[[sequence]]` entries.
     #[serde(default)]
     pub sequence: Vec<Sequence>,
-    /// `[[unreplaced_score]]` entries.
-    #[serde(default)]
-    pub unreplaced_score: Vec<UnreplacedScore>,
     /// `[[soundfont]]` entries.
     #[serde(default)]
     pub soundfont: Vec<SoundFontAssignment>,

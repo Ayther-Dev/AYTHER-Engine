@@ -122,7 +122,6 @@ impl AytherAudioPackBuilder {
                     },
                     piece: Vec::new(),
                     sequence: Vec::new(),
-                    unreplaced_score: Vec::new(),
                     soundfont: Vec::new(),
                 },
                 scores: Vec::new(),
@@ -718,33 +717,6 @@ pub unsafe extern "C" fn ayther_audio_pack_builder_add_tempo_variant_corresponde
         score_tick,
         hd_sample_pos,
     });
-    true
-}
-
-/// Adds an `[[unreplaced_score]]` (RF-4.12). False on an unknown lane.
-///
-/// # Safety
-/// `b` is NULL or live; strings are NULL or NUL-terminated.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ayther_audio_pack_builder_add_unreplaced_score(
-    b: *mut AytherAudioPackBuilder,
-    id: *const c_char,
-    score_id: *const c_char,
-    lane: u8,
-) -> bool {
-    // SAFETY: caller contract.
-    let (Some(b), Some(id), Some(score_id), Some(lane)) = (
-        unsafe { builder(b) },
-        unsafe { opt_str(id) },
-        unsafe { opt_str(score_id) },
-        lane_from_u8(lane),
-    ) else {
-        return false;
-    };
-    b.pack
-        .catalog
-        .unreplaced_score
-        .push(UnreplacedScore { id, score_id, lane });
     true
 }
 
@@ -1366,10 +1338,22 @@ mod tests {
         // The score is valid for the format.
         let mut b = AytherAudioPackBuilder::new(Some("t3".into()), 8);
         b.add_score(score);
-        b.pack.catalog.unreplaced_score.push(UnreplacedScore {
+        b.pack.catalog.sequence.push(Sequence {
             id: "u".into(),
+            piece_id: None,
+            part_id: None,
             score_id: "s".into(),
-            lane: LaneKind::Effects,
+            hd_asset_path: String::new(),
+            fixed: true,
+            independent: true,
+            entry_point_samples: 0,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            volume_eighth_db: 0,
+            no_variant: NoVariantPolicy::HdUnsynced,
+            conditions: Vec::new(),
+            correspondence_points: Vec::new(),
+            tempo_variants: Vec::new(),
         });
         b.build().expect("the captured score is a valid pack");
     }

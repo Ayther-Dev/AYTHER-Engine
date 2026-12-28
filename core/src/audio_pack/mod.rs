@@ -111,11 +111,6 @@ mod tests {
                         }],
                     }],
                 }],
-                unreplaced_score: vec![UnreplacedScore {
-                    id: "unrep_menu".to_owned(),
-                    score_id: "score_menu".to_owned(),
-                    lane: LaneKind::MainMusic,
-                }],
                 soundfont: vec![SoundFontAssignment {
                     id: "sf_bass".to_owned(),
                     instrument_hash: 0xDEAD_BEEF_CAFE_0001,

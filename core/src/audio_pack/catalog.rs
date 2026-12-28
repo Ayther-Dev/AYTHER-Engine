@@ -6,7 +6,7 @@ use super::types::{
     LaneKind, LanesConfig, MAX_ALTERNATIVES_PER_ENTRY, MAX_CONDITIONS_PER_SEQUENCE,
     MAX_CORRESPONDENCE_POINTS, MAX_EFFECTS_LANE_LIMIT, MAX_ENTRIES_PER_PACK, MAX_PARTS_PER_PIECE,
     MAX_TEMPO_VARIANTS_PER_SEQUENCE, NoVariantPolicy, Part, Piece, Sequence, SoundFontAssignment,
-    TempoVariant, UnreplacedScore,
+    TempoVariant,
 };
 use std::collections::HashSet;
 use toml::Value;
@@ -645,7 +645,18 @@ fn parse_sequences(root: &toml::map::Map<String, Value>) -> Result<Vec<Sequence>
             }
         };
         let score_id = req_str(tbl, "score_id", &ctx)?;
-        let hd_asset_path = req_str(tbl, "hd_asset_path", &ctx)?;
+        let hd_asset_path = match tbl.get("hd_asset_path") {
+            None => String::new(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| {
+                    AudioPackError::new(
+                        "CATALOG_INVALID_FIELD",
+                        format!("'hd_asset_path' in {ctx} must be a string"),
+                    )
+                })?
+                .to_owned(),
+        };
         let fixed = opt_bool(tbl, "fixed", true, &ctx)?;
         let independent = opt_bool(tbl, "independent", false, &ctx)?;
         let entry_i = opt_i64(tbl, "entry_point_samples", 0, &ctx)?;
@@ -757,41 +768,6 @@ fn parse_sequences(root: &toml::map::Map<String, Value>) -> Result<Vec<Sequence>
     Ok(out)
 }
 
-fn parse_unreplaced_scores(
-    root: &toml::map::Map<String, Value>,
-) -> Result<Vec<UnreplacedScore>, AudioPackError> {
-    let Some(val) = root.get("unreplaced_score") else {
-        return Ok(Vec::new());
-    };
-    let arr = val.as_array().ok_or_else(|| {
-        AudioPackError::new(
-            "CATALOG_INVALID_FIELD",
-            "[[unreplaced_score]] must be an array of tables",
-        )
-    })?;
-    let mut seen = HashSet::with_capacity(arr.len());
-    let mut out = Vec::with_capacity(arr.len());
-    for (idx, item) in arr.iter().enumerate() {
-        let ctx = format!("unreplaced_score[{idx}]");
-        let tbl = item.as_table().ok_or_else(|| {
-            AudioPackError::new("CATALOG_INVALID_FIELD", format!("{ctx} must be a table"))
-        })?;
-        check_allowed_keys(tbl, &["id", "score_id", "lane"], &ctx)?;
-        let id = req_str(tbl, "id", &ctx)?;
-        if !seen.insert(id.clone()) {
-            return Err(AudioPackError::new(
-                "CATALOG_DUPLICATE_ID",
-                format!("duplicate unreplaced_score id '{id}'"),
-            ));
-        }
-        let score_id = req_str(tbl, "score_id", &ctx)?;
-        let lane_raw = req_str(tbl, "lane", &ctx)?;
-        let lane = parse_lane(&lane_raw, &ctx)?;
-        out.push(UnreplacedScore { id, score_id, lane });
-    }
-    Ok(out)
-}
-
 fn parse_soundfonts(
     root: &toml::map::Map<String, Value>,
 ) -> Result<Vec<SoundFontAssignment>, AudioPackError> {
@@ -896,15 +872,14 @@ pub fn parse_catalog_strict(toml_text: &str) -> Result<CatalogParseOutcome, Audi
     let lanes = parse_lanes(root)?;
     let piece = parse_pieces(root)?;
     let sequence = parse_sequences(root)?;
-    let unreplaced_score = parse_unreplaced_scores(root)?;
     let soundfont = parse_soundfonts(root)?;
 
-    let total_entries = piece.len() + sequence.len() + unreplaced_score.len();
+    let total_entries = piece.len() + sequence.len();
     if total_entries > MAX_ENTRIES_PER_PACK {
         return Err(AudioPackError::new(
             "LIMIT_EXCEEDED",
             format!(
-                "total pieces/sequences/unreplaced_scores {total_entries} exceeds maximum {MAX_ENTRIES_PER_PACK}"
+                "total pieces/sequences {total_entries} exceeds maximum {MAX_ENTRIES_PER_PACK}"
             ),
         ));
     }
@@ -915,7 +890,6 @@ pub fn parse_catalog_strict(toml_text: &str) -> Result<CatalogParseOutcome, Audi
             lanes,
             piece,
             sequence,
-            unreplaced_score,
             soundfont,
         },
         warnings,
@@ -1036,9 +1010,9 @@ tempo_variants = [{ id = "fast", hd_asset_path = "audio/boss_fast.ogg", ratio_nu
         );
     }
 
-    /// T-FMT-3: unreplaced_score, soundfont, and [lanes.effects] 1..=32.
+    /// T-FMT-3: soundfont and [lanes.effects] 1..=32.
     #[test]
-    fn t_fmt_3_unreplaced_soundfont_and_effects_limit() {
+    fn t_fmt_3_soundfont_and_effects_limit() {
         let base = r#"
 [format]
 version_major = 2
@@ -1048,11 +1022,6 @@ content_identity = "id-lanes"
 
 [lanes.effects]
 max_simultaneous = 32
-
-[[unreplaced_score]]
-id = "u1"
-score_id = "s1"
-lane = "main_music"
 
 [[soundfont]]
 id = "sf1"
@@ -1064,7 +1033,6 @@ lane = "effects"
 "#;
         let ok = parse_catalog_strict(base).expect("max_simultaneous=32 must succeed");
         assert_eq!(ok.catalog.lanes.effects.max_simultaneous, 32);
-        assert_eq!(ok.catalog.unreplaced_score.len(), 1);
         assert_eq!(ok.catalog.soundfont.len(), 1);
 
         let zero_limit = base.replace("max_simultaneous = 32", "max_simultaneous = 0");

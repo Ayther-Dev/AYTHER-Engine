@@ -117,11 +117,11 @@ pub fn validate_pack(
     let cat = &pack.catalog;
 
     // 1. Pack-level RNF-3 limits.
-    let total_entries = cat.piece.len() + cat.sequence.len() + cat.unreplaced_score.len();
+    let total_entries = cat.piece.len() + cat.sequence.len();
     check_limit(
         total_entries,
         MAX_ENTRIES_PER_PACK,
-        "total_pieces_sequences_unreplaced",
+        "total_pieces_sequences",
     )?;
     if cat.lanes.effects.max_simultaneous == 0 {
         return Err(AudioPackError::new(
@@ -204,29 +204,7 @@ pub fn validate_pack(
         }
     }
 
-    // 3. Unreplaced scores: score presence.
-    for unrep in &cat.unreplaced_score {
-        let Some(score) = scores_by_id.get(unrep.score_id.as_str()) else {
-            return Err(AudioPackError::new(
-                "CROSS_MISSING_SCORE",
-                format!(
-                    "unreplaced_score '{}' references missing score '{}'",
-                    unrep.id, unrep.score_id
-                ),
-            ));
-        };
-        if score.notes.is_empty() {
-            return Err(AudioPackError::new(
-                "CROSS_MISSING_SCORE",
-                format!(
-                    "unreplaced_score '{}' score '{}' has no notes",
-                    unrep.id, unrep.score_id
-                ),
-            ));
-        }
-    }
-
-    // 4. Sequences: score presence, correspondence points, HD bounds, tempo variants.
+    // 3. Sequences: score presence, correspondence points, HD bounds, tempo variants.
     let mut seqs_by_piece: HashMap<&str, Vec<&super::types::Sequence>> = HashMap::new();
     for seq in &cat.sequence {
         check_limit(
@@ -499,7 +477,6 @@ mod tests {
                     ],
                     tempo_variants: vec![],
                 }],
-                unreplaced_score: vec![],
                 soundfont: vec![],
             },
             scores: vec![Score {
@@ -693,15 +670,27 @@ mod tests {
         // Exceed total entries (4096 + 1).
         let mut over_entries = minimal_valid_pack();
         for i in 0..MAX_ENTRIES_PER_PACK {
-            over_entries.catalog.unreplaced_score.push(UnreplacedScore {
-                id: format!("u_{i}"),
+            over_entries.catalog.sequence.push(Sequence {
+                id: format!("extra_{i}"),
+                piece_id: None,
+                part_id: None,
                 score_id: "s1".to_owned(),
-                lane: LaneKind::MainMusic,
+                hd_asset_path: String::new(),
+                fixed: true,
+                independent: true,
+                entry_point_samples: 0,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                volume_eighth_db: 0,
+                no_variant: NoVariantPolicy::HdUnsynced,
+                conditions: vec![],
+                correspondence_points: vec![],
+                tempo_variants: vec![],
             });
         }
         let err = validate_pack(&over_entries, None).unwrap_err();
         assert_eq!(err.code, "LIMIT_EXCEEDED");
-        assert!(err.message.contains("total_pieces_sequences_unreplaced"));
+        assert!(err.message.contains("total_pieces_sequences"));
 
         // Exceed notes per score (65536 + 1).
         let mut over_notes = minimal_valid_pack();

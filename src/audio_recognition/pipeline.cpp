@@ -202,6 +202,7 @@ PipelineFrameResult RecognitionPipeline::process_frame(
   (void)conditions;
 
   // 6. Arbitrate decisions + mute/attribute notes (RF-7.10, RF-9.4, RF-9.5).
+  lanes_.observe_note_events(events);
   out.frame_decisions = lanes_.evaluate_frame(frame, frame_tick, events,
                                               std::move(pending_decisions));
   if (!out.hd_playback_allowed) {

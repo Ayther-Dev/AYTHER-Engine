@@ -8,7 +8,7 @@ use super::types::{
     MAX_NOTE_VARIANTS_PER_NOTE, MAX_NOTES_PER_PACK, MAX_NOTES_PER_SCORE, MAX_PARTS_PER_PIECE,
     MAX_SEGMENTS_PER_SCORE, MAX_TEMPO_VARIANTS_PER_SEQUENCE, MAX_TRAVERSALS_PER_SCORE, MatchRule,
     NoVariantPolicy, NoteVariant, Part, Piece, Score, ScoreLoop, ScoreNote, ScoreSegment,
-    ScoreTraversal, Sequence, TempoVariant, UnreplacedScore,
+    ScoreTraversal, Sequence, TempoVariant,
 };
 
 fn make_note(tick: u64, part_id: u32, with_variants: bool) -> ScoreNote {
@@ -128,13 +128,26 @@ pub fn build_rnf3_max_pack() -> AudioPack {
         .collect();
 
     let remaining_entries = MAX_ENTRIES_PER_PACK - 1 - sequences.len();
-    let unreplaced_scores: Vec<UnreplacedScore> = (0..remaining_entries)
-        .map(|i| UnreplacedScore {
-            id: format!("unrep_{i}"),
+    let mut all_sequences = sequences;
+    for i in 0..remaining_entries {
+        all_sequences.push(Sequence {
+            id: format!("seq_extra_{i}"),
+            piece_id: None,
+            part_id: None,
             score_id: format!("score_{}", i % 16),
-            lane: LaneKind::MainMusic,
-        })
-        .collect();
+            hd_asset_path: String::new(),
+            fixed: true,
+            independent: true,
+            entry_point_samples: 0,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            volume_eighth_db: 0,
+            no_variant: NoVariantPolicy::HdUnsynced,
+            conditions: Vec::new(),
+            correspondence_points: Vec::new(),
+            tempo_variants: Vec::new(),
+        });
+    }
 
     // Distribute exactly MAX_NOTES_PER_PACK (1,000,000) across 16 scores:
     // 15 * 65,536 + 16,960 = 1,000,000.
@@ -206,8 +219,7 @@ pub fn build_rnf3_max_pack() -> AudioPack {
                 },
             },
             piece: vec![piece],
-            sequence: sequences,
-            unreplaced_score: unreplaced_scores,
+            sequence: all_sequences,
             soundfont: Vec::new(),
         },
         scores,
@@ -266,7 +278,6 @@ pub fn build_single_piece_pack(content_identity: &str, notes: Vec<ScoreNote>) ->
             },
             piece: vec![piece],
             sequence: vec![sequence],
-            unreplaced_score: Vec::new(),
             soundfont: Vec::new(),
         },
         scores: vec![Score {
@@ -295,9 +306,7 @@ mod tests {
     fn rnf3_max_pack_serializes_and_parses_within_limits() {
         let pack = build_rnf3_max_pack();
         assert_eq!(
-            pack.catalog.piece.len()
-                + pack.catalog.sequence.len()
-                + pack.catalog.unreplaced_score.len(),
+            pack.catalog.piece.len() + pack.catalog.sequence.len(),
             MAX_ENTRIES_PER_PACK
         );
         let total_notes: usize = pack.scores.iter().map(|s| s.notes.len()).sum();

@@ -132,12 +132,6 @@ struct SequenceSpec {
   std::vector<TempoVariantSpec> tempo_variants;
 };
 
-struct UnreplacedScoreSpec {
-  std::string id;
-  std::string score_id;
-  LaneKind lane = LaneKind::main_music;
-};
-
 struct SoundFontAssignmentSpec {
   std::string id;
   uint64_t instrument_hash = 0;
@@ -152,7 +146,6 @@ struct SyntheticPackModel {
   uint8_t effects_lane_limit = 8;
   std::vector<PieceSpec> pieces;
   std::vector<SequenceSpec> sequences;
-  std::vector<UnreplacedScoreSpec> unreplaced_scores;
   std::vector<SoundFontAssignmentSpec> soundfonts;
   std::vector<ScoreModel> scores;
 
@@ -169,7 +162,6 @@ public:
   SyntheticPackBuilder &add_score(ScoreModel score);
   SyntheticPackBuilder &add_piece(PieceSpec piece);
   SyntheticPackBuilder &add_sequence(SequenceSpec sequence);
-  SyntheticPackBuilder &add_unreplaced_score(UnreplacedScoreSpec unreplaced);
   SyntheticPackBuilder &add_soundfont(SoundFontAssignmentSpec soundfont);
 
   [[nodiscard]] const SyntheticPackModel &model() const noexcept {

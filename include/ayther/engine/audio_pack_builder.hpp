@@ -111,11 +111,6 @@ public:
     return ayther_audio_pack_builder_add_tempo_variant_correspondence(
         b_, sequence_id.c_str(), variant_id.c_str(), score_tick, hd_sample_pos);
   }
-  bool add_unreplaced_score(const std::string &id, const std::string &score_id,
-                            std::uint8_t lane) {
-    return ayther_audio_pack_builder_add_unreplaced_score(
-        b_, id.c_str(), score_id.c_str(), lane);
-  }
   bool add_soundfont(const std::string &id, std::uint64_t instrument_hash,
                      std::uint16_t bank, std::uint16_t preset,
                      std::int16_t gain_eighth_db, std::uint8_t lane) {

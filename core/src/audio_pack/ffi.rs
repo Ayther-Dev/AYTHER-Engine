@@ -979,19 +979,6 @@ pub struct AytherAudioPackAlternativeInfo {
     pub _pad: u32,
 }
 
-/// C-ABI summary of an unreplaced score (RF-9.5 of spec 013).
-#[repr(C)]
-pub struct AytherAudioPackUnreplacedInfo {
-    /// Entry identifier.
-    pub id: [c_char; 128],
-    /// Score it names.
-    pub score_id: [c_char; 128],
-    /// Lane whose volume applies.
-    pub lane: u8,
-    /// Padding.
-    pub _pad: [u8; 7],
-}
-
 /// C-ABI summary of a SoundFont assignment (RF-12 of spec 013).
 #[repr(C)]
 pub struct AytherAudioPackSoundFontInfo {
@@ -1122,54 +1109,6 @@ pub unsafe extern "C" fn ayther_audio_pack_sequence_condition_at(
         .get(seq_idx as usize)
         .and_then(|s| s.conditions.get(cond_idx as usize))
         .map_or(0, |c| write_condition(c, out_expr, cap, out_weight))
-}
-
-/// Number of unreplaced scores in `pack`.
-///
-/// # Safety
-///
-/// `pack` must be NULL or valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ayther_audio_pack_unreplaced_score_count(
-    pack: *const AytherAudioPack,
-) -> u32 {
-    if pack.is_null() {
-        return 0;
-    }
-    // SAFETY: Caller guarantees a valid pointer.
-    unsafe { (*pack).pack.catalog.unreplaced_score.len() as u32 }
-}
-
-/// Fills `out` with unreplaced score `idx`.
-///
-/// # Safety
-///
-/// `pack` and `out` must be NULL or valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ayther_audio_pack_unreplaced_score_at(
-    pack: *const AytherAudioPack,
-    idx: u32,
-    out: *mut AytherAudioPackUnreplacedInfo,
-) -> bool {
-    if pack.is_null() || out.is_null() {
-        return false;
-    }
-    // SAFETY: Caller guarantees valid pointers.
-    let p = unsafe { &*pack };
-    let Some(u) = p.pack.catalog.unreplaced_score.get(idx as usize) else {
-        return false;
-    };
-    let mut info = AytherAudioPackUnreplacedInfo {
-        id: [0; 128],
-        score_id: [0; 128],
-        lane: u.lane as u8,
-        _pad: [0; 7],
-    };
-    write_fixed_str(&mut info.id, &u.id);
-    write_fixed_str(&mut info.score_id, &u.score_id);
-    // SAFETY: `out` is non-null.
-    unsafe { *out = info };
-    true
 }
 
 /// Number of SoundFont assignments in `pack`.
@@ -1357,7 +1296,6 @@ mod tests {
                         }],
                     }],
                 }],
-                unreplaced_score: vec![],
                 soundfont: vec![],
             },
             scores: vec![Score {
