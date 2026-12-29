@@ -474,7 +474,7 @@ struct Result {
 Result run(unsigned mode) {
   Sink sink;
   sink.drop = mode == 2;
-  ayther::synth::Rom rom("AYTHER QA DETECTOR 128");
+  ayther::synth::Rom rom("AYTHER QA DETECTOR 9952");
   ayther::synth::program_canonical(rom, true);
   const auto path = std::filesystem::current_path() / "match-sequence.md";
   const auto wav_path = std::filesystem::current_path() / "observer.wav";
@@ -612,6 +612,7 @@ Result run(unsigned mode) {
   constexpr std::size_t expected_exact = 2, expected_broad = 112,
                         expected_absent = 170;
   constexpr std::size_t expected_candidate_decisions = 112;
+  constexpr std::size_t expected_no_matches = 100;
   const bool playback_valid =
       sink.playback_requests == 26 && sink.playback_starts == 5 &&
       sink.playback_maintains == 13 && sink.playback_restarts == 8 &&
@@ -623,12 +624,15 @@ Result run(unsigned mode) {
       sink.main_output_blocks.load(std::memory_order_relaxed) > 0 &&
       sink.main_output_frames.load(std::memory_order_relaxed) > 0;
 #else
+  // The analysis publishes one of the two sustained channels: the noise one is
+  // at -26 dB, below the signal threshold, so it leaves no event to replay.
   constexpr std::array<std::size_t, Sink::use_names.size()> expected_uses{
-      32, 0, 2, 30, 10, 18, 42, 10};
-  constexpr std::size_t expected_queries = 144;
+      32, 0, 2, 20, 9, 18, 28, 9};
+  constexpr std::size_t expected_queries = 118;
   constexpr std::size_t expected_exact = 44, expected_broad = 0,
-                        expected_absent = 100;
+                        expected_absent = 74;
   constexpr std::size_t expected_candidate_decisions = 0;
+  constexpr std::size_t expected_no_matches = 74;
   const bool playback_valid =
       sink.playback_requests == 14 && sink.playback_starts == 3 &&
       sink.playback_maintains == 9 && sink.playback_restarts == 1 &&
@@ -644,11 +648,12 @@ Result run(unsigned mode) {
       mode != 1 ||
       (sink.valid && sink.queries == expected_queries &&
        sink.exact == expected_exact && sink.broad == expected_broad &&
-       sink.absent == expected_absent && sink.replay == 30 &&
+       sink.absent == expected_absent && sink.replay == expected_uses[3] &&
        sink.sequence == expected_uses[1] &&
        sink.candidate_decisions == expected_candidate_decisions &&
-       sink.selections == expected_queries && sink.no_matches == 100 &&
-       playback_valid && sink.use_counts == expected_uses);
+       sink.selections == expected_queries &&
+       sink.no_matches == expected_no_matches && playback_valid &&
+       sink.use_counts == expected_uses);
 #if defined(QA_SEQUENCE_SESSION)
   result.valid =
       result.valid &&

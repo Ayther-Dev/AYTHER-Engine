@@ -8625,8 +8625,10 @@ bool AytherSession::start_analyze_audio_events(const AytherRecording &rec) {
       int max_s = -32768;
       for (int16_t s : probe) {
         const int v = static_cast<int>(s);
-        if (v < min_s) min_s = v;
-        if (v > max_s) max_s = v;
+        if (v < min_s)
+          min_s = v;
+        if (v > max_s)
+          max_s = v;
       }
       if ((max_s - min_s) > 200)
         active0 |= solo;
@@ -8745,12 +8747,13 @@ AytherSession::step_analyze_audio_events(double budget_ms) {
 
   uint32_t k = ayther_audio_event_count(im.audio_event_det.get());
   im.audio_events.resize(k);
-  const uint32_t returned_events =
+  uint32_t returned_events =
       k ? ayther_audio_event_get(im.audio_event_det.get(),
                                  im.audio_events.data(), k)
         : 0;
-  if (returned_events < im.audio_events.size())
-    im.audio_events.resize(returned_events);
+  returned_events = (std::min)(returned_events, k);
+  const uint32_t unread_events = k - returned_events;
+  im.audio_events.resize(returned_events);
 
   // Filtrar eventos fantasma sin audio real (p. ej. 1 frame en f0 o canales
   // PSG/DAC abiertos de principio a fin con silencio en PCM).
@@ -8758,9 +8761,9 @@ AytherSession::step_analyze_audio_events(double budget_ms) {
     std::vector<int16_t> probe;
     auto has_pcm_signal = [&](uint8_t chip, uint8_t ch, uint32_t f0,
                               uint32_t win) -> bool {
-      const int bit = (chip == 0 && ch < 6) ? ch
-                    : (chip == 1 && ch < 4) ? (6 + ch)
-                                            : -1;
+      const int bit = (chip == 0 && ch < 6)   ? ch
+                      : (chip == 1 && ch < 4) ? (6 + ch)
+                                              : -1;
       if (bit < 0)
         return true;
       const uint32_t solo = 1u << bit;
@@ -8771,18 +8774,20 @@ AytherSession::step_analyze_audio_events(double budget_ms) {
       int max_s = -32768;
       for (int16_t s : probe) {
         const int v = static_cast<int>(s);
-        if (v < min_s) min_s = v;
-        if (v > max_s) max_s = v;
+        if (v < min_s)
+          min_s = v;
+        if (v > max_s)
+          max_s = v;
       }
       return (max_s - min_s) > 200;
     };
     std::erase_if(im.audio_events, [&](const AytherAudioEvent &ev) {
       const bool single_f0 =
           ev.chip <= 1 && ev.start_frame == 0 && ev.end_frame == 0;
-      const bool full_span_psg_or_dac =
-          ((ev.chip == 1 && ev.channel < 4) ||
-           (ev.chip == 0 && ev.channel == 5)) &&
-          ev.start_frame == 0 && ev.end_frame + 2u >= n;
+      const bool full_span_psg_or_dac = ((ev.chip == 1 && ev.channel < 4) ||
+                                         (ev.chip == 0 && ev.channel == 5)) &&
+                                        ev.start_frame == 0 &&
+                                        ev.end_frame + 2u >= n;
       if (!single_f0 && !full_span_psg_or_dac)
         return false;
       const uint32_t probe_f = single_f0 ? 0u : (n / 2u);
@@ -8790,17 +8795,20 @@ AytherSession::step_analyze_audio_events(double budget_ms) {
           single_f0 ? 2u : (std::min)(n - probe_f, static_cast<uint32_t>(16u));
       return !has_pcm_signal(ev.chip, ev.channel, probe_f, win);
     });
-    k = static_cast<uint32_t>(im.audio_events.size());
+    // What is reported is what is published: only an event that could not be
+    // read makes the output incomplete, not one dropped on purpose.
+    returned_events = static_cast<uint32_t>(im.audio_events.size());
+    k = returned_events + unread_events;
   }
   if (im.qa_observer.on_fact != nullptr) {
     const auto output = im.qa_analysis_detector.closed(
         im.qa_observer, im.qa_identities,
         {im.frame_index, audio_qa::DetectorUse::analysis_result, k,
          returned_events, k},
-        std::span{im.audio_events}.first((std::min)(k, returned_events)));
+        std::span{im.audio_events}.first(returned_events));
     im.qa_detector_complete = im.qa_detector_complete && output.complete;
     im.qa_analysis_outputs = output.batch;
-    im.qa_analysis_output_count = (std::min)(k, returned_events);
+    im.qa_analysis_output_count = returned_events;
   }
   im.audio_events_changed();
 
@@ -8809,7 +8817,7 @@ AytherSession::step_analyze_audio_events(double budget_ms) {
   st.frames_done = n;
   st.frames_total = n;
   st.progress = 1.0f;
-  st.event_count = k;
+  st.event_count = returned_events;
   return st;
 }
 

@@ -281,7 +281,7 @@ multiple of 32, and equals the sprite hash of the same tiles read from VRAM.
 ## Audio-event signature
 
 Reference: `core/src/audio_event.rs`. The detector output is versioned by
-`AytherSession::kAudioEventAlgo`, currently `3`.
+`AytherSession::kAudioEventAlgo`, currently `6`.
 
 Input is the raw chip-write stream `{cycle, addr, data, chip}`. `cycle` does
 not participate, which keeps the identity stable during replay. Chip IDs are

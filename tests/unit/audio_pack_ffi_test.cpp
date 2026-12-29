@@ -54,8 +54,9 @@ int main() {
           failures);
     check(ayther_audio_pack_piece_count(pack) == 1, "piece count is 1",
           failures);
-    check(ayther_audio_pack_sequence_count(pack) == 32, "sequence count is 32",
-          failures);
+    // The pack is at its limit of 4096 entries: one piece, the rest Sequences.
+    check(ayther_audio_pack_sequence_count(pack) == 4095,
+          "sequence count is 4095", failures);
     check(ayther_audio_pack_score_count(pack) == 16, "score count is 16",
           failures);
 

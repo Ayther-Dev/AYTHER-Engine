@@ -193,9 +193,10 @@ std::optional<Result> run(unsigned mode) {
   ayther::AytherSession::Config config;
   config.core_path = AYTHER_TEST_CORE_PATH;
   // The test core derives writes from the ROM CRC. This title makes the
-  // canonical program's CRC 0x6ecdfdd0: PSG ch1 opens (0xba) and closes
-  // (0xbf) within each frame while ch0/ch3 remain active. No core changes.
-  ayther::synth::Rom rom("AYTHER QA DETECTOR 128");
+  // canonical program's CRC 0xe76fb593: PSG ch2 opens (0xda) and closes
+  // (0xdf) within each frame while ch1/ch3 remain active. The tones have a
+  // real period: with 0 or 1 they are silent and never open.
+  ayther::synth::Rom rom("AYTHER QA DETECTOR 9952");
   ayther::synth::program_canonical(rom, true);
   const auto rom_path =
       std::filesystem::current_path() / "detector-sequence.md";

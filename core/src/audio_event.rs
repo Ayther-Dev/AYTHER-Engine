@@ -307,6 +307,9 @@ pub struct AudioEventDetector {
     // -- SN76489 (PSG) ------------------------------------------------------
     psg_latch: u8,
     psg_freq: [u16; 4], // frecuencia/control por canal (10 bits tono; control de ruido en ch3)
+    /// Attenuation each channel holds (`0x0F` = muted, also the value before any
+    /// write): a tone with period 0 or 1 is silent and opens when it gets a real one.
+    psg_vol: [u8; 4],
     psg_on: [bool; 4],
     psg_start: [u32; 4],
     psg_sig: [u64; 4],
@@ -411,7 +414,8 @@ impl Default for AudioEventDetector {
 
 impl AudioEventDetector {
     /// Current serialized detector-state contract.
-    pub const STATE_VERSION: u16 = 1;
+    /// 2 adds the PSG attenuations; 1 is still read.
+    pub const STATE_VERSION: u16 = 2;
     /// Maximum accepted serialized detector state.
     pub const STATE_SIZE_LIMIT: usize = 1024 * 1024;
 
@@ -437,6 +441,7 @@ impl AudioEventDetector {
             dac_frame_hash: 0,
             psg_latch: 0,
             psg_freq: [0; 4],
+            psg_vol: [0x0F; 4],
             psg_on: [false; 4],
             psg_start: [0; 4],
             psg_sig: [0; 4],
@@ -531,6 +536,7 @@ impl AudioEventDetector {
         output.extend_from_slice(&self.psg_pitch);
         output.extend_from_slice(&self.fm_vel);
         output.extend_from_slice(&self.psg_vel);
+        output.extend_from_slice(&self.psg_vol);
         state_write_bool(&mut output, self.pal);
         state_write_u32(&mut output, self.frame);
         state_write_u32(&mut output, self.events.len().try_into().ok()?);
@@ -552,7 +558,11 @@ impl AudioEventDetector {
         }
         let mut input = DetectorStateReader::new(payload);
         let restored = (|| -> Option<Self> {
-            if input.bytes(8)? != b"AYAEVST\0" || input.u16()? != Self::STATE_VERSION {
+            if input.bytes(8)? != b"AYAEVST\0" {
+                return None;
+            }
+            let version = input.u16()?;
+            if !(1..=Self::STATE_VERSION).contains(&version) {
                 return None;
             }
             let mut state = Self::new();
@@ -620,6 +630,12 @@ impl AudioEventDetector {
             state.psg_pitch.copy_from_slice(input.bytes(4)?);
             state.fm_vel.copy_from_slice(input.bytes(6)?);
             state.psg_vel.copy_from_slice(input.bytes(4)?);
+            if version >= 2 {
+                state.psg_vol.copy_from_slice(input.bytes(4)?);
+                if state.psg_vol.iter().any(|&vol| vol > 0x0F) {
+                    return None;
+                }
+            }
             state.pal = input.bool()?;
             state.frame = input.u32()?;
             let event_count = usize::try_from(input.u32()?).ok()?;
@@ -1172,11 +1188,17 @@ impl AudioEventDetector {
             if index & 1 == 0 && index <= 4 {
                 let ch = index >> 1;
                 self.psg_freq[ch] = (self.psg_freq[ch] & 0x00F) | (((data & 0x3F) as u16) << 4);
+                // The volume was set while the period was silent: the sound starts
+                // now. Only here, not at the latch byte: the period is complete.
+                if !self.psg_on[ch] && self.psg_vol[ch] != 0x0F && self.psg_freq[ch] > 1 {
+                    self.psg_atten(ch, self.psg_vol[ch]);
+                }
             }
         }
     }
 
     fn psg_atten(&mut self, ch: usize, atten: u8) {
+        self.psg_vol[ch] = atten;
         let on = atten != 0x0F && (ch == 3 || self.psg_freq[ch] > 1);
         if on && !self.psg_on[ch] {
             self.psg_on[ch] = true;
@@ -2251,6 +2273,58 @@ mod tests {
         assert_eq!(d.events()[0].channel, 3);
     }
 
+    /// The volume may be written before the period: the note starts when the
+    /// period is complete, with the signature of the usual order.
+    #[test]
+    fn psg_volume_before_period_opens_the_note() {
+        let mut usual = AudioEventDetector::new();
+        usual.process_frame(3, &[psg(0x8A), psg(0x1F), psg(0x90)]);
+        usual.process_frame(9, &[psg(0x9F)]);
+
+        let mut d = AudioEventDetector::new();
+        d.process_frame(3, &[psg(0x90)]);
+        assert!(d.active_channels().is_empty(), "period 0 is silent");
+        // The state in between survives a save.
+        let state = d.save_state().expect("state");
+        let mut d = AudioEventDetector::new();
+        assert!(d.restore_state(&state));
+        d.process_frame(5, &[psg(0x8A), psg(0x1F)]);
+        d.process_frame(9, &[psg(0x9F)]);
+        assert_eq!(d.event_count(), 1);
+        let (e, u) = (d.events()[0], usual.events()[0]);
+        assert_eq!((e.start_frame, e.end_frame), (5, 8));
+        assert_eq!(
+            (e.signature, e.pitch, e.velocity),
+            (u.signature, u.pitch, u.velocity)
+        );
+    }
+
+    /// A muted channel, or one whose period stays at 0 or 1, never opens.
+    #[test]
+    fn psg_silent_periods_stay_closed() {
+        let mut d = AudioEventDetector::new();
+        d.process_frame(1, &[psg(0x8A), psg(0x1F), psg(0x9F)]);
+        d.process_frame(2, &[psg(0x8B), psg(0x1F)]);
+        d.process_frame(3, &[psg(0xB0), psg(0xA1), psg(0x00)]);
+        d.finish();
+        assert_eq!(d.event_count(), 0);
+    }
+
+    /// States saved before the attenuations were kept are still read.
+    #[test]
+    fn version_1_state_is_restored() {
+        let mut source = AudioEventDetector::new();
+        source.process_frame(3, &[psg(0x8A), psg(0x1F), psg(0x90)]);
+        let mut old = source.save_state().expect("state");
+        let at = old.len() - 9 - 4; // before pal, frame and the event count
+        old.drain(at..at + 4);
+        old[8] = 1;
+        let mut d = AudioEventDetector::new();
+        assert!(d.restore_state(&old));
+        d.process_frame(9, &[psg(0x9F)]);
+        assert_eq!(d.event_count(), 1);
+    }
+
     #[test]
     fn psg_starts_muted_no_spurious_event() {
         let mut d = AudioEventDetector::new();
@@ -2308,7 +2382,7 @@ mod tests {
 
         let before = restored.save_state().expect("state before rejection");
         let mut invalid = state;
-        invalid[8] = 2;
+        invalid[8] = 3;
         assert!(!restored.restore_state(&invalid));
         assert_eq!(restored.save_state().expect("unchanged state"), before);
     }

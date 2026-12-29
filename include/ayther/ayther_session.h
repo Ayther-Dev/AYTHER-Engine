@@ -1238,7 +1238,11 @@ public:
   /// 3 (2026-10-17): the FM signature no longer hashes the carrier operators'
   /// Total Level, so a game fade keeps the authored signature. Signatures
   /// authored under 2 must be re-derived from their takes.
-  static constexpr uint32_t kAudioEventAlgo = 5;
+  /// 5 (2026-12-29): no events for the clean-up writes of frame 1, for channels
+  /// without signal, nor for PSG tones with period 0 or 1.
+  /// 6 (2026-12-29): a PSG tone whose volume is written before its period opens
+  /// when the period arrives; 5 lost it. Signatures are the same as in 3.
+  static constexpr uint32_t kAudioEventAlgo = 6;
 
   // -- Per-event audio substitution (C-A3b) ---------------------------------
   // It assigns an HD asset to an event SIGNATURE: ALL events with that

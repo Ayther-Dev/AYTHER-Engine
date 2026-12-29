@@ -48,6 +48,8 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Fixed
 
+- **PSG notes whose volume is written before the period.** Since periods 0 and 1 are treated as silent, a tone that set its volume first never opened. It now opens when the period is complete, with the usual signature. `kAudioEventAlgo` is 6, and the serialized detector state is version 2 (version 1 is still read).
+- **Analysis output of the audio observer.** After dropping events without signal, the analysis still reported the count before the filter, so its output was marked incomplete.
 - **Take id of `.arp` v12 recordings.** `patch_take_id` and `peek_take_id` looked for the id right before the provenance block, but v12 stores the chip settings and the condition masks in between: peek returned an unrelated number and patch overwrote eight bytes of those sections, leaving a take that no longer loads. Both now locate the id by walking the sections. Takes already damaged are not repaired.
 - Audio recognition: a main piece recognized by its opening is tracked from the score position the game is at (first score tick plus the time since the opening's first note), not from the game tick of that note; far from the session's first frame the piece used to close on the next frame. When late entry or a resumption opens a piece, the opening windows it had already heard are dropped, so that same pass no longer restarts the piece (`self_restart`) once they complete.
 
