@@ -48,6 +48,7 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Fixed
 
+- **Notes left sounding after a silent jump in a take.** When a replay moved with the audio closed (the return to the start after analysing the take), the voice router kept the notes of the place it came from, and the next playback opened with a beep. It now rebuilds its state before it is heard again.
 - **PSG notes whose volume is written before the period.** Since periods 0 and 1 are treated as silent, a tone that set its volume first never opened. It now opens when the period is complete, with the usual signature. `kAudioEventAlgo` is 6, and the serialized detector state is version 2 (version 1 is still read).
 - **Analysis output of the audio observer.** After dropping events without signal, the analysis still reported the count before the filter, so its output was marked incomplete.
 - **Take id of `.arp` v12 recordings.** `patch_take_id` and `peek_take_id` looked for the id right before the provenance block, but v12 stores the chip settings and the condition masks in between: peek returned an unrelated number and patch overwrote eight bytes of those sections, leaving a take that no longer loads. Both now locate the id by walking the sections. Takes already damaged are not repaired.

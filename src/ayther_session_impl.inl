@@ -2035,6 +2035,8 @@ struct AytherSession::Impl {
   ChannelRouter voice_router;
   StreamResampler voice_rs;
   int64_t voice_last_frame = -1;
+  /// The mirror holds the notes of another point of the take.
+  bool voice_stale = false;
   /// Los frames cuyas escrituras todavía no consumió el router, EN ORDEN.
   /// Incluye los frames bare del catch-up: sus escrituras existen (el juego
   /// las hizo) pero produce_frame resetea el log al empezar, así que si no se
@@ -2565,8 +2567,16 @@ struct AytherSession::Impl {
     // resampler para siempre. Medido: atraso=94194 muestras = 2,14 s de
     // desfase con la imagen, y la cola en 129.
     if (!voice_audible()) {
+      // A silent jump inside the take (the return to the start after the
+      // analysis) leaves the mirror on the notes of where it came from.
+      // Priming on top does not undo them: the next audible frame rebuilds.
+      if (voice_last_frame >= 0 && replay_rec &&
+          voice_prime_rec == static_cast<const void *>(replay_rec) &&
+          (int64_t)frame != voice_last_frame &&
+          (int64_t)frame != voice_last_frame + 1)
+        voice_stale = true;
       voice_router.mirror().prime_frame(w, n);
-      voice_last_frame = (int64_t)frame_index;
+      voice_last_frame = (int64_t)frame;
       ++vr_skipped;
       return;
     }
@@ -2845,7 +2855,7 @@ struct AytherSession::Impl {
     // toma: el caso «no hay estado previo» se leia como «no hace falta
     // reponer nada», cuando es exactamente al reves.
     const bool jumped =
-        (voice_last_frame < 0 && f > 0) ||
+        voice_stale || (voice_last_frame < 0 && f > 0) ||
         (voice_last_frame >= 0 &&
          (f < voice_last_frame || f > voice_last_frame + kVoiceCatchUpMax));
     if (jumped) {
@@ -3163,6 +3173,7 @@ struct AytherSession::Impl {
 
   void voice_prime_to(uint32_t target) {
     voice_router.reset();
+    voice_stale = false;
     voice_rs.reset();
     voice_pending.clear();
     ++vr_primes;

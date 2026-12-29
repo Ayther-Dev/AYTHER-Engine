@@ -613,6 +613,16 @@ add_dependencies(ayther_silent_production_test ayther_test_core)
 set_tests_properties(ayther.integration.silent_production_test PROPERTIES
     ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 
+# A silent jump inside a take leaves no notes behind when playback starts.
+ayther_add_native_test(
+    "${PROJECT_SOURCE_DIR}/tests/integration/replay_silent_jump_test.cpp"
+    integration)
+target_compile_definitions(ayther_replay_silent_jump_test PRIVATE
+    AYTHER_TEST_CORE_PATH="$<TARGET_FILE:ayther_test_core>")
+add_dependencies(ayther_replay_silent_jump_test ayther_test_core)
+set_tests_properties(ayther.integration.replay_silent_jump_test PROPERTIES
+    ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+
 # Spec 002 (P-9, DI-12): every audible frame reports its start on the device
 # line; silent production reports none.
 ayther_add_native_test(
