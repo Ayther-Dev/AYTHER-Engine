@@ -1009,26 +1009,25 @@ impl AudioEventDetector {
             && self.frame > 0
             && self.initial_active & (1u16 << ch) != 0
         {
-            // Key-off SIN key-on previo esta toma: la nota venía sonando desde
-            // el estado inicial → evento RESIDUAL [0, off-1] (firma/pitch del
-            // shadow actual; si los regs de frecuencia no se escribieron en la
-            // toma, el pitch cae a NO_PITCH — mejor un bloque sin altura que un
-            // sonido invisible).
+            // Key-off SIN key-on previo esta toma: si ocurre en frame 1 es un
+            // key-off de limpieza/init; consumir fm_seen sin emitir [0, 0].
             self.fm_seen[ch] = true;
-            let end = self.frame - 1;
-            let sig = self.fm_signature(ch);
-            let inst = self.fm_instrument(ch);
-            let pitch = self.fm_pitch_now(ch);
-            self.push_event(
-                sig,
-                inst,
-                CHIP_FM,
-                ch as u8,
-                0,
-                end,
-                pitch,
-                self.fm_velocity(ch),
-            );
+            if self.frame > 1 {
+                let end = self.frame - 1;
+                let sig = self.fm_signature(ch);
+                let inst = self.fm_instrument(ch);
+                let pitch = self.fm_pitch_now(ch);
+                self.push_event(
+                    sig,
+                    inst,
+                    CHIP_FM,
+                    ch as u8,
+                    0,
+                    end,
+                    pitch,
+                    self.fm_velocity(ch),
+                );
+            }
         } else if !on && self.fm_on[ch] {
             self.fm_on[ch] = false;
             // El evento abarca los frames que SONÓ: [key-on, key-off-1]. Así dos notas
@@ -1178,7 +1177,7 @@ impl AudioEventDetector {
     }
 
     fn psg_atten(&mut self, ch: usize, atten: u8) {
-        let on = atten != 0x0F;
+        let on = atten != 0x0F && (ch == 3 || self.psg_freq[ch] > 1);
         if on && !self.psg_on[ch] {
             self.psg_on[ch] = true;
             self.psg_seen[ch] = true;
@@ -1193,13 +1192,15 @@ impl AudioEventDetector {
             && self.frame > 0
             && self.initial_active & (1u16 << (6 + ch)) != 0
         {
-            // Ídem FM: mute sin encendido previo = sonido del estado inicial.
+            // Ídem FM: consumir mute de init en frame 1 sin emitir [0, 0].
             self.psg_seen[ch] = true;
-            let end = self.frame - 1;
-            let sig = self.psg_signature(ch);
-            let inst = self.psg_instrument(ch);
-            let pitch = self.psg_pitch_now(ch);
-            self.push_event(sig, inst, CHIP_PSG, ch as u8, 0, end, pitch, NO_VELOCITY);
+            if self.frame > 1 {
+                let end = self.frame - 1;
+                let sig = self.psg_signature(ch);
+                let inst = self.psg_instrument(ch);
+                let pitch = self.psg_pitch_now(ch);
+                self.push_event(sig, inst, CHIP_PSG, ch as u8, 0, end, pitch, NO_VELOCITY);
+            }
         } else if !on && self.psg_on[ch] {
             self.psg_on[ch] = false;
             let end = self.frame.saturating_sub(1).max(self.psg_start[ch]);

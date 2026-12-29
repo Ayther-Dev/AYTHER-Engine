@@ -1238,7 +1238,7 @@ public:
   /// 3 (2026-10-17): the FM signature no longer hashes the carrier operators'
   /// Total Level, so a game fade keeps the authored signature. Signatures
   /// authored under 2 must be re-derived from their takes.
-  static constexpr uint32_t kAudioEventAlgo = 3;
+  static constexpr uint32_t kAudioEventAlgo = 5;
 
   // -- Per-event audio substitution (C-A3b) ---------------------------------
   // It assigns an HD asset to an event SIGNATURE: ALL events with that

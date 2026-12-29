@@ -8621,11 +8621,14 @@ bool AytherSession::start_analyze_audio_events(const AytherRecording &rec) {
       const size_t fr = capture_channel_pcm(rec, 0, 8, solo, probe);
       if (fr == 0)
         continue;
-      double acc = 0.0;
-      const size_t ns = fr * 2;
-      for (size_t s = 0; s < ns; ++s)
-        acc += std::abs(static_cast<double>(probe[s]));
-      if (acc / static_cast<double>(ns) > 40.0)
+      int min_s = 32767;
+      int max_s = -32768;
+      for (int16_t s : probe) {
+        const int v = static_cast<int>(s);
+        if (v < min_s) min_s = v;
+        if (v > max_s) max_s = v;
+      }
+      if ((max_s - min_s) > 200)
         active0 |= solo;
     }
     ayther_audio_event_set_initial_active(im.audio_event_det.get(), active0);
@@ -8740,12 +8743,55 @@ AytherSession::step_analyze_audio_events(double budget_ms) {
       im.qa_analysis_detector,
       {im.frame_index, audio_qa::DetectorAction::finish});
 
-  const uint32_t k = ayther_audio_event_count(im.audio_event_det.get());
+  uint32_t k = ayther_audio_event_count(im.audio_event_det.get());
   im.audio_events.resize(k);
   const uint32_t returned_events =
       k ? ayther_audio_event_get(im.audio_event_det.get(),
                                  im.audio_events.data(), k)
         : 0;
+  if (returned_events < im.audio_events.size())
+    im.audio_events.resize(returned_events);
+
+  // Filtrar eventos fantasma sin audio real (p. ej. 1 frame en f0 o canales
+  // PSG/DAC abiertos de principio a fin con silencio en PCM).
+  if (!im.audio_events.empty()) {
+    std::vector<int16_t> probe;
+    auto has_pcm_signal = [&](uint8_t chip, uint8_t ch, uint32_t f0,
+                              uint32_t win) -> bool {
+      const int bit = (chip == 0 && ch < 6) ? ch
+                    : (chip == 1 && ch < 4) ? (6 + ch)
+                                            : -1;
+      if (bit < 0)
+        return true;
+      const uint32_t solo = 1u << bit;
+      const size_t fr = capture_channel_pcm(rec, f0, win, solo, probe);
+      if (fr == 0)
+        return true;
+      int min_s = 32767;
+      int max_s = -32768;
+      for (int16_t s : probe) {
+        const int v = static_cast<int>(s);
+        if (v < min_s) min_s = v;
+        if (v > max_s) max_s = v;
+      }
+      return (max_s - min_s) > 200;
+    };
+    std::erase_if(im.audio_events, [&](const AytherAudioEvent &ev) {
+      const bool single_f0 =
+          ev.chip <= 1 && ev.start_frame == 0 && ev.end_frame == 0;
+      const bool full_span_psg_or_dac =
+          ((ev.chip == 1 && ev.channel < 4) ||
+           (ev.chip == 0 && ev.channel == 5)) &&
+          ev.start_frame == 0 && ev.end_frame + 2u >= n;
+      if (!single_f0 && !full_span_psg_or_dac)
+        return false;
+      const uint32_t probe_f = single_f0 ? 0u : (n / 2u);
+      const uint32_t win =
+          single_f0 ? 2u : (std::min)(n - probe_f, static_cast<uint32_t>(16u));
+      return !has_pcm_signal(ev.chip, ev.channel, probe_f, win);
+    });
+    k = static_cast<uint32_t>(im.audio_events.size());
+  }
   if (im.qa_observer.on_fact != nullptr) {
     const auto output = im.qa_analysis_detector.closed(
         im.qa_observer, im.qa_identities,
