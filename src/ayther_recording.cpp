@@ -48,6 +48,11 @@
 //                        los últimos 4 bytes: peek/patch_take_id ubican el id
 //                        en size - 4 - provenance_size - 8. v <= 10 se lee como
 //                        gpgx.
+//   --- v12 (estado del chip y condiciones, ENTRE take_id y la procedencia) ---
+//   u32 chip_size            + chip_size bytes
+//   u32 condition_count      + condition_count × u64
+//                        El id ya no está a distancia fija del final:
+//                        peek/patch_take_id recorren las secciones.
 // ---------------------------------------------------------------------------
 #include "ayther_recording.h"
 #include "log.h"
@@ -291,6 +296,56 @@ std::optional<std::size_t> provenance_take_id_offset(std::size_t file_size,
       file_size - 4 < static_cast<std::size_t>(block_size) + 8)
     return std::nullopt;
   return file_size - 4 - block_size - 8;
+}
+
+// v12: offset of take_id. The chip snapshot and the condition masks sit between
+// the id and the provenance block, and their sizes are only stored ahead of
+// them, so the id is located from the start, skipping every section by its
+// declared size. `read_u32_at(offset, value)` reads one little-endian u32 and
+// returns false past the end.
+template <typename ReadU32At>
+std::optional<std::size_t> chip_take_id_offset(std::uint64_t file_size,
+                                               std::uint32_t provenance_size,
+                                               ReadU32At read_u32_at) {
+  std::uint64_t at = 8; // magic + version
+  std::uint32_t value = 0;
+  auto skip = [&](std::uint64_t bytes) {
+    at += bytes;
+    return at <= file_size;
+  };
+  auto next = [&] {
+    return at + 4U <= file_size && read_u32_at(at, value) && skip(4U);
+  };
+  for (int text = 0; text < 2; ++text) // game_id, name
+    if (!next() || !skip(value))
+      return std::nullopt;
+  if (!next() || value == 0U || value > kMaxRecordingFrames)
+    return std::nullopt;
+  const std::uint64_t frames = value;
+  if (!skip(4U) || !next() || !skip(value)) // raw size, compressed state
+    return std::nullopt;
+  if (!skip(frames * 2U + 8U + frames * 12U)) // inputs, trim, stats
+    return std::nullopt;
+  if (!next() || !skip(std::uint64_t{value} * 8U + frames * 4U)) // sprites
+    return std::nullopt;
+  if (!next() || value > frames + 1U)
+    return std::nullopt;
+  for (std::uint32_t left = value; left != 0U; --left)
+    if (!skip(8U) || !next() || !skip(value)) // keyframes
+      return std::nullopt;
+  if (!next() || !skip(std::uint64_t{value} * 8U + frames * 4U)) // audio
+    return std::nullopt;
+  if (!skip(4U) || !next() || !skip(value)) // hash_algo, FM shadow
+    return std::nullopt;
+  const std::uint64_t take_id_at = at;
+  if (!skip(8U) || !next() || !skip(value)) // chip snapshot
+    return std::nullopt;
+  if (!next() || !skip(std::uint64_t{value} * 8U)) // condition masks
+    return std::nullopt;
+  // The rest must be exactly the provenance block and its trailing size.
+  if (file_size - at != std::uint64_t{provenance_size} + 4U)
+    return std::nullopt;
+  return static_cast<std::size_t>(take_id_at);
 }
 
 class RecordingCursor {
@@ -1339,11 +1394,22 @@ bool AytherRecording::patch_take_id(const std::string &path,
       std::vector<char> image;
       if (version >= kFormatVersionProvenance) {
         // v11: el id precede al bloque de procedencia; se parchea in situ.
+        // v12: entre ambos van el estado del chip y las condiciones.
         std::uint32_t block = 0;
         for (int i = 0; i < 4; ++i)
           block |= std::uint32_t(std::uint8_t(buf[buf.size() - 4 + i]))
                    << (8 * i);
-        const auto at = provenance_take_id_offset(buf.size(), block);
+        auto at = provenance_take_id_offset(buf.size(), block);
+        if (at && version >= kFormatVersionChipAndConditions)
+          at = chip_take_id_offset(
+              buf.size(), block, [&](std::uint64_t from, std::uint32_t &value) {
+                value = 0;
+                for (std::size_t i = 0; i < 4; ++i)
+                  value |= std::uint32_t(std::uint8_t(
+                               buf[static_cast<std::size_t>(from) + i]))
+                           << (8U * i);
+                return true;
+              });
         if (!at)
           return false;
         std::uint64_t current = 0;
@@ -1415,8 +1481,20 @@ std::optional<uint64_t> AytherRecording::peek_take_id(const std::string &path) {
     std::uint32_t block = 0;
     for (int i = 0; i < 4; ++i)
       block |= std::uint32_t(std::uint8_t(size_tail[i])) << (8 * i);
-    const auto at =
-        provenance_take_id_offset(static_cast<std::size_t>(end), block);
+    auto at = provenance_take_id_offset(static_cast<std::size_t>(end), block);
+    if (at && version >= kFormatVersionChipAndConditions)
+      at = chip_take_id_offset(
+          static_cast<std::uint64_t>(end), block,
+          [&](std::uint64_t from, std::uint32_t &value) {
+            char bytes[4]{};
+            f.seekg(static_cast<std::streamoff>(from), std::ios::beg);
+            if (!f.read(bytes, sizeof(bytes)))
+              return false;
+            value = 0;
+            for (std::size_t i = 0; i < 4; ++i)
+              value |= std::uint32_t(std::uint8_t(bytes[i])) << (8U * i);
+            return true;
+          });
     if (!at)
       return std::nullopt;
     f.seekg(static_cast<std::streamoff>(*at), std::ios::beg);

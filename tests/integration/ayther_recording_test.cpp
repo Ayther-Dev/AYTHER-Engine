@@ -1156,6 +1156,39 @@ int main() {
           "v11: peek_take_id rechaza un tamaño de bloque inconsistente");
   }
 
+  // v12: the chip snapshot and the condition masks sit between take_id and the
+  // provenance block; patching the id must not write over them.
+  for (const bool with_conditions : {false, true}) {
+    AytherRecording t = make_rec();
+    t.take_id = 0x0123456789ABCDEFULL;
+    t.emulator_id = "tessera";
+    t.emulator_version = "0.1.0-dev";
+    t.audio_chip_snapshot.resize(528);
+    for (std::size_t i = 0; i < t.audio_chip_snapshot.size(); ++i)
+      t.audio_chip_snapshot[i] = static_cast<std::uint8_t>(i * 7U + 1U);
+    if (with_conditions)
+      t.condition_masks.assign(t.frame_count(), 0x8000000000000001ULL);
+    const fs::path v12 = test_directory / (with_conditions ? "take_id_v12c.arp"
+                                                           : "take_id_v12.arp");
+    CHECK(t.save(v12.string()), "v12: guardar");
+    std::uint32_t version = 0;
+    CHECK(read_u32_le(read_bytes(v12), 4, version) && version == 12U,
+          "v12: versión sellada 12");
+    const auto peeked = AytherRecording::peek_take_id(v12.string());
+    CHECK(peeked && *peeked == 0x0123456789ABCDEFULL,
+          "v12: peek_take_id encuentra el id");
+    const std::size_t size_before = read_bytes(v12).size();
+    CHECK(AytherRecording::patch_take_id(v12.string(), 0xABCDULL),
+          "v12: patch_take_id cambia el id");
+    const auto back = AytherRecording::load(v12.string());
+    CHECK(back && back->take_id == 0xABCDULL &&
+              back->audio_chip_snapshot == t.audio_chip_snapshot &&
+              back->condition_masks == t.condition_masks &&
+              back->emulator_id == "tessera" &&
+              read_bytes(v12).size() == size_before,
+          "v12: tras el parche la toma carga y nada más cambia");
+  }
+
   // Spec 008 (RF-6.1, TP-008.2): peek/patch of the provenance without
   // decompressing, same discipline as patch_take_id.
   {
