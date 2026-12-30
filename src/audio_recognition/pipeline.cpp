@@ -41,7 +41,91 @@ GameTick RecognitionPipeline::opening_cursor(const std::string &piece_id,
   return score->notes.front().start_tick + elapsed * num / den;
 }
 
+void RecognitionPipeline::trace_frame(const uint32_t frame,
+                                      const std::vector<NoteEvent> &events,
+                                      const FrameDecisions &decided,
+                                      const std::string &previous_main,
+                                      const std::string &previous_voice) {
+  std::string new_effect;
+  for (const auto &d : decided.decisions) {
+    if (d.kind == DecisionKind::open_effect) {
+      new_effect = d.sequence_id;
+    }
+  }
+  for (const auto &d : decided.decisions) {
+    AudioTraceRecord r = trace_decision(d);
+    const auto add_active = [&](const ActiveSequenceState &s) {
+      AudioTraceCandidate c;
+      c.piece_id = s.sequence_id;
+      c.lane = static_cast<uint8_t>(s.lane);
+      c.priority = s.priority;
+      r.candidates.push_back(std::move(c));
+    };
+    switch (d.kind) {
+    case DecisionKind::replace_piece:
+      r.rival_id = previous_main;
+      break;
+    case DecisionKind::close_piece:
+      if (!close_code_.empty()) {
+        r.code = close_code_;
+      }
+      if (close_missing_.has_value()) {
+        r.has_expected = true;
+        r.expected = trace_note(*close_missing_);
+      }
+      break;
+    case DecisionKind::replace_voice:
+      r.rival_id = previous_voice;
+      break;
+    case DecisionKind::reject_voice_lower_priority:
+      r.rival_id = previous_voice;
+      if (lanes_.voice().has_value()) {
+        add_active(*lanes_.voice());
+      }
+      break;
+    case DecisionKind::drop_effect:
+      // The effects that filled the lane, with their priorities.
+      for (const auto &e : lanes_.effects()) {
+        add_active(e);
+      }
+      break;
+    case DecisionKind::cut_effect_copy:
+      r.rival_id = new_effect;
+      break;
+    default:
+      break;
+    }
+    trace_->push(std::move(r));
+  }
+  if (!trace_->heard()) {
+    return;
+  }
+  // `attributions` has one entry per event, in order.
+  for (size_t i = 0; i < events.size() && i < decided.attributions.size();
+       ++i) {
+    if (events[i].kind != NoteEventKind::note_on) {
+      continue;
+    }
+    const auto &a = decided.attributions[i];
+    AudioTraceRecord r;
+    r.frame = frame;
+    r.stage = AudioTraceStage::note;
+    r.code = !events[i].trusted         ? "TRACE_NOTE_UNTRUSTED"
+             : a.owner_piece_id.empty() ? "TRACE_NOTE_UNCLAIMED"
+                                        : "TRACE_NOTE_OWNED";
+    r.lane = static_cast<uint8_t>(a.lane);
+    r.piece_id = a.owner_piece_id;
+    r.muted = a.muted;
+    r.has_note = true;
+    r.note = trace_note(events[i]);
+    trace_->push(std::move(r));
+  }
+}
+
 void RecognitionPipeline::reset() {
+  close_code_ = {};
+  close_missing_.reset();
+  resume_ambiguous_traced_ = false;
   opening_.reset();
   lanes_.reset();
   late_entry_.reset();
@@ -62,6 +146,18 @@ PipelineFrameResult RecognitionPipeline::process_frame(
     const std::vector<ChannelIntensitySample> &intensity_samples) {
   PipelineFrameResult out;
   std::vector<Decision> pending_decisions;
+  std::string previous_main;
+  std::string previous_voice;
+  if (trace_ != nullptr) {
+    close_code_ = {};
+    close_missing_.reset();
+    if (lanes_.main_piece().has_value()) {
+      previous_main = lanes_.main_piece()->piece_id;
+    }
+    if (lanes_.voice().has_value()) {
+      previous_voice = lanes_.voice()->sequence_id;
+    }
+  }
 
   // 1. Game volume (RF-9.7).
   out.game_volume_factor = game_volume_.process_frame(intensity_samples);
@@ -80,6 +176,14 @@ PipelineFrameResult RecognitionPipeline::process_frame(
     if (!step.closed)
       lanes_.set_main_tempo_fallback(step.tempo_mode ==
                                      TempoMode::original_fallback);
+    if (step.closed && trace_ != nullptr) {
+      close_code_ = step.end_of_score_tail ? "TRACE_CLOSED_END_OF_SCORE"
+                                           : "TRACE_CLOSED_NOTES_MISSING";
+      if (const ScoreNote *missing = main_tracker_->last_missing_note();
+          missing != nullptr && !step.end_of_score_tail) {
+        close_missing_ = *missing;
+      }
+    }
     if (step.closed && lanes_.main_piece().has_value()) {
       const std::string closed_id = lanes_.main_piece()->piece_id;
       const auto *piece = catalog_.find_piece(closed_id);
@@ -106,6 +210,22 @@ PipelineFrameResult RecognitionPipeline::process_frame(
   if (!lanes_.main_piece().has_value() && !memories_.entries().empty()) {
     const std::string mem_id = memories_.entries().front().owner_id;
     auto res = memories_.try_resume(frame, frame_tick, mem_id, events);
+    if (trace_ != nullptr) {
+      const bool ambiguous_now =
+          res.ambiguous_waiting && !resume_ambiguous_traced_;
+      resume_ambiguous_traced_ = res.ambiguous_waiting;
+      if (ambiguous_now || res.memory_discarded) {
+        AudioTraceRecord r;
+        r.frame = frame;
+        r.stage = AudioTraceStage::resumption;
+        r.verdict = res.memory_discarded ? AudioTraceVerdict::rejected
+                                         : AudioTraceVerdict::waiting;
+        r.code = res.memory_discarded ? "TRACE_RESUME_DISCARDED"
+                                      : "TRACE_RESUME_AMBIGUOUS";
+        r.piece_id = mem_id;
+        trace_->push(std::move(r));
+      }
+    }
     if (res.resumed) {
       // The openings already heard are this same pass, not a new start.
       opening_.discard_windows_of(res.owner_id);
@@ -217,6 +337,11 @@ PipelineFrameResult RecognitionPipeline::process_frame(
       soundfont_.process_frame(events, out.frame_decisions.mute_mask);
   if (out.hd_playback_allowed) {
     out.frame_decisions.mute_mask |= out.soundfont.mute_mask;
+  }
+
+  if (trace_ != nullptr) {
+    trace_frame(frame, events, out.frame_decisions, previous_main,
+                previous_voice);
   }
 
   // 8. Observation 2.0 (only when enabled, zero effect on decisions; RF-16,

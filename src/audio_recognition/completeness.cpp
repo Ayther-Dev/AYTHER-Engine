@@ -39,35 +39,41 @@ int cmp_u128(const U128 &a, const U128 &b) noexcept {
 
 } // namespace
 
-int compare_completeness(const CandidateScore &a,
-                         const CandidateScore &b) noexcept {
+RankResult rank_candidates(const CandidateScore &a,
+                           const CandidateScore &b) noexcept {
   if (a.total_weight == 0 && b.total_weight > 0) {
-    return -1;
+    return {-1, RankCriterion::completeness};
   }
   if (b.total_weight == 0 && a.total_weight > 0) {
-    return 1;
+    return {1, RankCriterion::completeness};
   }
   if (a.total_weight > 0 && b.total_weight > 0) {
     const U128 lhs = mul_u64(a.fulfilled_weight, b.total_weight);
     const U128 rhs = mul_u64(b.fulfilled_weight, a.total_weight);
     const int ratio_cmp = cmp_u128(lhs, rhs);
     if (ratio_cmp != 0) {
-      return ratio_cmp;
+      return {ratio_cmp, RankCriterion::completeness};
     }
   }
   if (a.fulfilled_weight != b.fulfilled_weight) {
-    return a.fulfilled_weight > b.fulfilled_weight ? 1 : -1;
+    return {a.fulfilled_weight > b.fulfilled_weight ? 1 : -1,
+            RankCriterion::fulfilled_weight};
   }
   if (a.in_resume_window != b.in_resume_window) {
-    return a.in_resume_window ? 1 : -1;
+    return {a.in_resume_window ? 1 : -1, RankCriterion::resume_window};
   }
   if (a.priority != b.priority) {
-    return a.priority > b.priority ? 1 : -1;
+    return {a.priority > b.priority ? 1 : -1, RankCriterion::priority};
   }
   if (a.piece_id != b.piece_id) {
-    return a.piece_id < b.piece_id ? 1 : -1;
+    return {a.piece_id < b.piece_id ? 1 : -1, RankCriterion::piece_id};
   }
-  return 0;
+  return {};
+}
+
+int compare_completeness(const CandidateScore &a,
+                         const CandidateScore &b) noexcept {
+  return rank_candidates(a, b).order;
 }
 
 bool has_minimum_evidence(const CandidateScore &c,

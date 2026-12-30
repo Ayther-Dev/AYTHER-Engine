@@ -68,7 +68,7 @@ add_test(
     NAME ayther.package.engine_public_contract
     COMMAND "${CMAKE_COMMAND}"
         "-DAYTHER_ENGINE_PUBLIC_DIR=${PROJECT_SOURCE_DIR}/include/ayther/engine"
-        "-DAYTHER_ENGINE_PUBLIC_HEADERS=acceptance.hpp;audio_fact_queue.hpp;audio_hd_state.hpp;audio_initial_snapshot.hpp;audio_observation_close.hpp;audio_observation_overflow.hpp;audio_observation_v2.hpp;audio_observation_worker.hpp;audio_observer.hpp;audio_pack_builder.hpp;audio_pcm_queue.hpp;audio_production_limit.hpp;audio_recognition.hpp;capabilities.hpp;core_probe.hpp;engine.hpp;input.hpp;music_sequence.hpp;native_emulation.hpp;pack.hpp;recognition_diag.hpp;render_observer.hpp;visual_state.hpp;vulkan_interop.hpp"
+        "-DAYTHER_ENGINE_PUBLIC_HEADERS=acceptance.hpp;audio_fact_queue.hpp;audio_hd_state.hpp;audio_initial_snapshot.hpp;audio_observation_close.hpp;audio_observation_overflow.hpp;audio_observation_v2.hpp;audio_observation_worker.hpp;audio_observer.hpp;audio_pack_builder.hpp;audio_pcm_queue.hpp;audio_production_limit.hpp;audio_recognition.hpp;audio_trace.hpp;capabilities.hpp;core_probe.hpp;engine.hpp;input.hpp;music_sequence.hpp;native_emulation.hpp;pack.hpp;recognition_diag.hpp;render_observer.hpp;visual_state.hpp;vulkan_interop.hpp"
         -P "${PROJECT_SOURCE_DIR}/tools/check_engine_public_contract.cmake")
 set_tests_properties(ayther.package.engine_public_contract PROPERTIES
     TIMEOUT 30

@@ -44,9 +44,29 @@ The audio recognition domain lives in `src/audio_recognition/` as a pure C++20 i
 | RF-13 (Audio State 2.0) | `audio_state.*` | `ayther_audio_recognition_state_chip_test` |
 | RF-14 (Pack format, 48 kHz) | `audio_pack`, `audio_hd_mixer.h` | `ayther_pack_ffi_test`, `ayther_audio_recognition_mixer_sf_test` |
 | RF-15 (Unified paths, Lab API) | `pipeline.*`, `audio_recognition.hpp`, `ayther_recording.*` | `ayther_audio_recognition_unified_test` |
-| RF-16 (Observation 2.0) | `audio_observation_v2.hpp`, `observation.cpp` | `ayther_audio_recognition_unified_test` |
+| RF-16 (Observation 2.0) | `audio_observation_v2.hpp`, `observation.cpp`, `audio_trace.hpp`, `trace.*` | `ayther_audio_recognition_unified_test`, `ayther_audio_recognition_trace_test` |
 
-## 4. In the Session
+## 4. Diagnosis Trace
+
+`include/ayther/engine/audio_trace.hpp` explains what the model does with the notes: who competes, with which values, who wins and why the others lose (RF-16.1). `AytherSession::set_audio_trace` and `RecognitionEngine::set_trace` turn it on; the records are read with `drain_audio_trace` and `drain_trace`. Off, it costs a null-pointer check. On, it changes no decision, mute or HD command (RNF-1, `ayther_audio_recognition_trace_test`): the loser's criterion comes from `rank_candidates`, the same function that ranks.
+
+A competition is recorded when it moves or when the reason nothing opens changes, not on every frame. A record keeps the first 8 candidates and counts them all. Frames nobody hears (the re-simulation of a seek) carry `heard = false` and no `note` records.
+
+| Stage | Codes |
+|---|---|
+| `model` | `TRACE_MODEL_RESTARTED`, `TRACE_STATE_RESTORED` |
+| `opening`, waiting | `TRACE_WAIT_EVIDENCE` (fewer than 4 notes or 2 instants), `TRACE_WAIT_MARGIN` (the leader has not led for 2 instants), `TRACE_WAIT_TIE` (the two first are equal in every criterion: neither can lead) |
+| `opening`, selected | `TRACE_OPENING_MARGIN`, `TRACE_OPENING_SHORT_COMPLETE` (an opening under 4 notes, complete), `TRACE_OPENING_ONLY_CANDIDATE` |
+| `opening`, rejected | `TRACE_OPENING_NOTE_DIFFERS` (same instrument, another note; once per piece and note), `TRACE_OPENING_INCOMPLETE` (its time went by; it still competes until something opens), `TRACE_CANDIDATE_LIMIT` |
+| `late_entry` | `TRACE_LATE_EVIDENCE`, `TRACE_LATE_AMBIGUOUS`, `TRACE_LATE_SELECTED`, `TRACE_LATE_ENTRY`, `TRACE_LATE_EXPIRED`, `TRACE_LATE_NO_CORRESPONDENCE` |
+| `resumption` | `TRACE_RESUMED`, `TRACE_RESUME_AMBIGUOUS`, `TRACE_RESUME_DISCARDED` |
+| `lane` | `TRACE_PIECE_OPENED`, `TRACE_PIECE_REPLACED`, `TRACE_PIECE_RESTARTED`, `TRACE_INDEPENDENT_OPENED`, `TRACE_INDEPENDENT_COVERED`, `TRACE_EFFECT_OPENED`, `TRACE_EFFECT_REJECTED_PRIORITY`, `TRACE_EFFECT_CUT_LIMIT`, `TRACE_VOICE_OPENED`, `TRACE_VOICE_REPLACED`, `TRACE_VOICE_REJECTED_PRIORITY`, `TRACE_CROSSFADE_STARTED`, `TRACE_INTERRUPTION_CLOSED` |
+| `tracking` | `TRACE_CLOSED_NOTES_MISSING` (with the last note expected and not heard), `TRACE_CLOSED_END_OF_SCORE`, `TRACE_PIECE_CLOSED`, `TRACE_PART_ENTERED`, `TRACE_PART_CLOSED`, `TRACE_SEGMENT`, `TRACE_LOOP`, `TRACE_RELOCATED`, `TRACE_TEMPO_CHANGED`, `TRACE_TEMPO_ORIGINAL`, `TRACE_CONDITION_CHANGED` |
+| `note` | `TRACE_NOTE_OWNED`, `TRACE_NOTE_UNCLAIMED`, `TRACE_NOTE_UNTRUSTED`, each with `muted` |
+| `playback` | `TRACE_HD_STARTED`, `TRACE_HD_START_FAILED`, `TRACE_HD_STOPPED`, `TRACE_HD_OFF` |
+| candidate | `TRACE_LOST_COMPLETENESS`, `TRACE_LOST_WEIGHT`, `TRACE_LOST_RESUME_WINDOW`, `TRACE_LOST_PRIORITY`, `TRACE_LOST_ID`, `TRACE_LOST_INSTANTS`, `TRACE_LOST_TIE` |
+
+## 5. In the Session
 
 Spec 015 (AL-0.04 to AL-0.07, AL-1.07 to AL-1.09) connects the model to
 `AytherSession`. The session decides nothing itself: it feeds the model and

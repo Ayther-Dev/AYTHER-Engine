@@ -19,6 +19,26 @@ struct CandidateScore {
   uint8_t priority = 0;
 };
 
+/// The criterion that separated two candidates.
+enum class RankCriterion : uint8_t {
+  none = 0, ///< tied
+  completeness,
+  fulfilled_weight,
+  resume_window,
+  priority,
+  piece_id,
+};
+
+struct RankResult {
+  int order = 0; ///< as compare_completeness
+  RankCriterion criterion = RankCriterion::none;
+};
+
+/// The comparison of `compare_completeness`, with the criterion that decided
+/// it: what explains a decision and what takes it are one function.
+[[nodiscard]] RankResult rank_candidates(const CandidateScore &a,
+                                         const CandidateScore &b) noexcept;
+
 /// Compares two candidates using exact 64x64->128-bit cross-multiplication
 /// (DT-4, A-3):
 /// 1. completeness (`fulfilled_weight / total_weight`)

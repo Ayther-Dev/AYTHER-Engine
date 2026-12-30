@@ -257,7 +257,7 @@ game do not reimplement it (spec 015 RF-4.13):
 
 - `AytherSession::set_pack` opens the pack's audio with the reader and runs the
   recognition model on every frame's chip writes; what it decides plays on the
-  HD mixer (see [Audio recognition](AUDIO_RECOGNITION.md#4-in-the-session)).
+  HD mixer (see [Audio recognition](AUDIO_RECOGNITION.md#5-in-the-session)).
   Besides each sequence's summary (`ayther_audio_pack_sequence_at`, with
   `part_id`), it reads the points that place the HD audio and the tempo
   variants: `ayther_audio_pack_sequence_correspondence_at`,

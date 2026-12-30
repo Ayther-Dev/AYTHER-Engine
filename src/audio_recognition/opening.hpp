@@ -2,10 +2,14 @@
 
 #include "audio_recognition/candidate_filter.hpp"
 #include "audio_recognition/completeness.hpp"
+#include "audio_recognition/trace.hpp"
 #include "audio_recognition/types.hpp"
 
 #include <cstdint>
+#include <set>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace ayther::audio_recognition {
@@ -42,6 +46,9 @@ public:
   /// heard belong to that same pass, not to a new start of the piece.
   void discard_windows_of(const std::string &piece_id);
 
+  /// Diagnosis: where the competition is explained (null: nowhere).
+  void set_trace(TraceSink *trace) noexcept { trace_ = trace; }
+
 private:
   struct PendingWindow {
     size_t piece_index = 0;
@@ -54,12 +61,28 @@ private:
     uint32_t lead_instants = 0;
     GameTick last_matched_tick = 0;
     std::vector<bool> note_matched;
+    bool stale_traced = false; ///< diagnosis only
   };
+
+  [[nodiscard]] CandidateScore score_of(const PendingWindow &w) const;
+  [[nodiscard]] bool is_stale(const PendingWindow &w,
+                              GameTick frame_tick) const;
+  void trace_near_misses(uint32_t frame, const std::vector<NoteEvent> &events,
+                         const std::string &active_main_piece_id);
+  void trace_stale(uint32_t frame, GameTick frame_tick);
+  void trace_competition(uint32_t frame, GameTick frame_tick,
+                         AudioTraceVerdict verdict, std::string_view code);
 
   const Catalog &catalog_;
   CandidateFilter filter_;
   GameTick tolerance_ticks_ = 2;
   std::vector<PendingWindow> windows_;
+
+  // Diagnosis only: nothing below takes part in a decision.
+  TraceSink *trace_ = nullptr;
+  std::string_view last_wait_code_;
+  /// (piece, signature, pitch) already reported as a different note.
+  std::set<std::tuple<size_t, uint64_t, uint8_t>> near_miss_seen_;
 };
 
 } // namespace ayther::audio_recognition

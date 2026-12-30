@@ -10,7 +10,7 @@ The installed surface and its stability are described in
 [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md).
 Appearing in this index does not by itself imply a stability guarantee.
 
-## The 43 headers
+## The 44 headers
 
 | header | what it provides |
 |---|---|
@@ -45,6 +45,7 @@ Appearing in this index does not by itself imply a stability guarantee.
 | [`engine/audio_pcm_queue.hpp`](#engineaudio_pcm_queuehpp) | Installed public header. |
 | [`engine/audio_production_limit.hpp`](#engineaudio_production_limithpp) | Installed public header. |
 | [`engine/audio_recognition.hpp`](#engineaudio_recognitionhpp) | Installed public header. |
+| [`engine/audio_trace.hpp`](#engineaudio_tracehpp) | Installed public header. |
 | [`engine/capabilities.hpp`](#enginecapabilitieshpp) | Installed public header. |
 | [`engine/core_probe.hpp`](#enginecore_probehpp) | Installed public header. |
 | [`engine/engine.hpp`](#engineenginehpp) | Installed public header. |
@@ -699,6 +700,16 @@ _The installed header (`include/ayther/engine/audio_production_limit.hpp`) carri
 **Declares:** `RecognitionEngine`, `RecognitionFrameOutput`, `RecognitionNoteEvent`
 
 _The installed header (`include/ayther/engine/audio_recognition.hpp`) carries the full documentation of every symbol._
+
+---
+
+<a id="engineaudio_tracehpp"></a>
+
+## engine/audio_trace.hpp
+
+**Declares:** `AudioTraceBatch`, `AudioTraceCandidate`, `AudioTraceNote`, `AudioTraceRecord`
+
+_The installed header (`include/ayther/engine/audio_trace.hpp`) carries the full documentation of every symbol._
 
 ---
 

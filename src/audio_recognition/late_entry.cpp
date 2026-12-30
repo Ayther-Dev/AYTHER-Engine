@@ -173,6 +173,60 @@ void LateEntryRecognizer::reset() {
   hypotheses_.clear();
   first_search_tick_.reset();
   staggered_variants_active_ = false;
+  last_code_ = {};
+  targets_traced_ = false;
+}
+
+void LateEntryRecognizer::trace_search(const uint32_t frame,
+                                       const AudioTraceVerdict verdict,
+                                       const std::string_view code) {
+  std::vector<size_t> order(hypotheses_.size());
+  for (size_t i = 0; i < order.size(); ++i) {
+    order[i] = i;
+  }
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return std::tie(hypotheses_[a].fulfilled_weight,
+                    hypotheses_[a].distinct_instants) >
+           std::tie(hypotheses_[b].fulfilled_weight,
+                    hypotheses_[b].distinct_instants);
+  });
+  AudioTraceRecord r;
+  r.frame = frame;
+  r.stage = AudioTraceStage::late_entry;
+  r.verdict = verdict;
+  r.code = code;
+  r.candidate_count = static_cast<uint32_t>(hypotheses_.size());
+  for (size_t i = 0; i < order.size() && i < TraceSink::kMaxCandidates; ++i) {
+    const auto &h = hypotheses_[order[i]];
+    const auto &t = targets_[h.target_idx];
+    AudioTraceCandidate c;
+    c.piece_id = t.owner_id;
+    c.lane = static_cast<uint8_t>(t.lane);
+    c.expected_notes = static_cast<uint32_t>(t.score->notes.size());
+    for (size_t ni = 0; ni < t.score->notes.size(); ++ni) {
+      c.fulfilled_notes += h.is_note_matched(ni) ? 1u : 0u;
+    }
+    c.fulfilled_weight = h.fulfilled_weight;
+    c.distinct_instants = h.distinct_instants;
+    c.score_tick = h.cursor_tick;
+    if (i > 0) {
+      const auto &lead = hypotheses_[order.front()];
+      c.code = h.fulfilled_weight != lead.fulfilled_weight ? "TRACE_LOST_WEIGHT"
+               : h.distinct_instants != lead.distinct_instants
+                   ? "TRACE_LOST_INSTANTS"
+                   : "TRACE_LOST_TIE";
+    }
+    r.candidates.push_back(std::move(c));
+  }
+  if (!r.candidates.empty()) {
+    r.piece_id = r.candidates.front().piece_id;
+    r.lane = r.candidates.front().lane;
+    r.score_tick = r.candidates.front().score_tick;
+    if (r.candidates.size() > 1) {
+      r.rival_id = r.candidates[1].piece_id;
+    }
+  }
+  trace_->push(std::move(r));
 }
 
 GameTick LateEntryRecognizer::window_ticks() const noexcept {
@@ -217,7 +271,7 @@ void LateEntryRecognizer::advance_hypotheses(const GameTick frame_tick) {
 }
 
 LateEntryResult LateEntryRecognizer::process_frame(
-    const uint32_t /*frame*/, const GameTick frame_tick,
+    const uint32_t frame, const GameTick frame_tick,
     const std::vector<NoteEvent> &events, const LaneKind target_lane,
     const bool search_pieces, const bool search_independents,
     const uint32_t excused_channels_mask) {
@@ -227,6 +281,25 @@ LateEntryResult LateEntryRecognizer::process_frame(
     return res;
   }
 
+  if (trace_ != nullptr && !targets_traced_) {
+    targets_traced_ = true;
+    // RF-6.3: what this search can never find.
+    for (const auto &piece : catalog_.pieces()) {
+      if (piece.lane != LaneKind::main_music ||
+          std::any_of(
+              targets_.begin(), targets_.end(),
+              [&](const TargetEntry &t) { return t.owner_id == piece.id; })) {
+        continue;
+      }
+      AudioTraceRecord r;
+      r.frame = frame;
+      r.stage = AudioTraceStage::late_entry;
+      r.code = "TRACE_LATE_NO_CORRESPONDENCE";
+      r.lane = static_cast<uint8_t>(piece.lane);
+      r.piece_id = piece.id;
+      trace_->push(std::move(r));
+    }
+  }
   if (!first_search_tick_.has_value()) {
     first_search_tick_ = frame_tick;
   }
@@ -421,9 +494,25 @@ LateEntryResult LateEntryRecognizer::process_frame(
           t.entry_point_samples, best.cursor_tick, sample_rate_,
           t.score->capture_fps_num, t.score->capture_fps_den,
           t.correspondence_points);
+      if (trace_ != nullptr) {
+        trace_search(frame, AudioTraceVerdict::selected, "TRACE_LATE_SELECTED");
+        last_code_ = {};
+      }
       hypotheses_.clear();
       return res;
     }
+    if (trace_ != nullptr) {
+      const std::string_view code =
+          enough_evidence ? "TRACE_LATE_AMBIGUOUS" : "TRACE_LATE_EVIDENCE";
+      if (code != last_code_) {
+        trace_search(frame, AudioTraceVerdict::waiting, code);
+        last_code_ = code;
+      }
+    }
+  } else if (trace_ != nullptr && !last_code_.empty()) {
+    // Every position it was considering went 2 s without a match.
+    trace_search(frame, AudioTraceVerdict::rejected, "TRACE_LATE_EXPIRED");
+    last_code_ = {};
   }
 
   advance_hypotheses(frame_tick);

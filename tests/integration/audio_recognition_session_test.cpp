@@ -530,6 +530,48 @@ int main() try {
           "DT-4: cleared, the session is back to no audio");
   }
 
+  // 7b. RF-16.1 of spec 013: the diagnosis trace. With it on, the session
+  // decides and mutes the same, frame by frame, and says why.
+  {
+    auto run = [&](bool traced, std::vector<std::string> &lines,
+                   std::vector<ayther::engine::AudioTraceRecord> &trace) {
+      auto session = ayther::AytherSession::create(config);
+      if (!session)
+        return false;
+      (*session)->set_audio_trace(traced);
+      for (uint32_t i = 0; i < kFrames; ++i) {
+        const ayther::FrameView &fv = (*session)->step();
+        std::string line = std::to_string(fv.audio_model_mute_mask);
+        for (uint32_t d = 0; d < fv.audio_decision_count; ++d)
+          line += "|" + describe(fv.audio_decisions[d]);
+        lines.push_back(line);
+        auto batch = (*session)->drain_audio_trace();
+        for (auto &r : batch.records)
+          trace.push_back(std::move(r));
+      }
+      return (*session)->audio_trace() == traced;
+    };
+    std::vector<std::string> plain;
+    std::vector<std::string> traced;
+    std::vector<ayther::engine::AudioTraceRecord> none;
+    std::vector<ayther::engine::AudioTraceRecord> trace;
+    check(run(false, plain, none) && run(true, traced, trace),
+          "RF-16.1: the diagnosis turns on and off");
+    check(plain == traced, "RNF-1: the diagnosis changes no decision or mute");
+    check(none.empty(), "RF-16.1: off, the session records nothing");
+    bool opened = false;
+    bool named = false;
+    for (const auto &r : trace) {
+      opened = opened || r.code == "TRACE_PIECE_OPENED";
+      named =
+          named || (r.stage == ayther::engine::AudioTraceStage::opening &&
+                    r.verdict == ayther::engine::AudioTraceVerdict::selected &&
+                    !r.candidates.empty());
+    }
+    check(opened && named,
+          "RF-16.1: the trace says what opened and against whom");
+  }
+
   // 8. Spec 015 (.arp v12): a take started while the music sounds carries
   // the full chip settings, PSG included, and so do its crops.
   {

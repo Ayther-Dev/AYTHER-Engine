@@ -133,6 +133,44 @@ FilterResult CandidateFilter::query(const Catalog &catalog,
   return result;
 }
 
+std::vector<CandidateFilter::NearMiss>
+CandidateFilter::near_misses(const Catalog &catalog,
+                             const NoteEvent &observed) const {
+  std::vector<NearMiss> out;
+  const auto it =
+      by_instrument_.find(InstrumentKey{observed.instrument, observed.chip});
+  if (!observed.trusted || it == by_instrument_.end()) {
+    return out;
+  }
+  for (const size_t pi : it->second) {
+    const CatalogScore *score =
+        catalog.score_at(catalog.pieces()[pi].score_index);
+    if (score == nullptr || score->notes.empty()) {
+      continue;
+    }
+    const uint64_t first_tick = score->notes.front().start_tick;
+    const ScoreNote *expected = nullptr;
+    bool matched = false;
+    for (const auto &note : score->notes) {
+      if (note.start_tick > first_tick) {
+        break;
+      }
+      if (match_note(note, observed).matched) {
+        matched = true;
+        break;
+      }
+      if (expected == nullptr && note.instrument == observed.instrument &&
+          note.chip == observed.chip) {
+        expected = &note;
+      }
+    }
+    if (!matched && expected != nullptr) {
+      out.push_back({pi, expected});
+    }
+  }
+  return out;
+}
+
 std::vector<size_t>
 CandidateFilter::exhaustive_query(const Catalog &catalog,
                                   const NoteEvent &observed) {

@@ -45,6 +45,11 @@ public:
   /// (RF-3.2 of spec 013). False if the snapshot is rejected.
   bool seed_chip(const AytherChipSettingsSnapshot &snapshot);
   void set_hd_enabled(bool enabled) { pipeline_.set_hd_enabled(enabled); }
+  /// Diagnosis: where the model explains itself (null: nowhere). The sink
+  /// outlives the adapter.
+  void set_trace(audio_recognition::TraceSink *trace) {
+    pipeline_.set_trace(trace);
+  }
   void set_observation_enabled(bool enabled) {
     pipeline_.set_observation_enabled(enabled);
   }

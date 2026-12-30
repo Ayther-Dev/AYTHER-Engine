@@ -607,6 +607,8 @@ void AytherSession::rebuild_audio_adapter_v2() {
       audio_recognition::Catalog::from_ffi(audio.get()), pal ? 50U : 60U, 1U);
   im.audio_adapter_v2->set_pal(pal);
   im.audio_adapter_v2->set_observation_enabled(true);
+  im.audio_adapter_v2->set_trace(im.audio_trace_on ? &im.audio_trace_sink
+                                                   : nullptr);
   if (!audio)
     return;
   im.audio_player_v2 = std::make_unique<session::AudioDecisionPlayer>(
@@ -625,6 +627,22 @@ void AytherSession::set_audio_note_capture(bool on) {
 
 bool AytherSession::audio_note_capture() const noexcept {
   return impl_->audio_note_capture;
+}
+
+void AytherSession::set_audio_trace(bool on) {
+  Impl &im = *impl_;
+  im.audio_trace_on = on;
+  im.audio_trace_sink.clear();
+  if (im.audio_adapter_v2)
+    im.audio_adapter_v2->set_trace(on ? &im.audio_trace_sink : nullptr);
+}
+
+bool AytherSession::audio_trace() const noexcept {
+  return impl_->audio_trace_on;
+}
+
+engine::AudioTraceBatch AytherSession::drain_audio_trace() {
+  return impl_->audio_trace_sink.drain();
 }
 
 Result<void> AytherSession::set_audio_pack_memory(
@@ -1887,6 +1905,8 @@ const FrameView &AytherSession::produce_frame() {
     if (im.audio_adapter_v2) {
       im.audio_adapter_v2->set_hd_enabled(im.hd_audio_gate_open() &&
                                           !im.audio_live_bypass);
+      im.audio_trace_sink.set_heard(true);
+      im.audio_trace_frame = static_cast<uint32_t>(im.frame_index);
       im.audio_v2_frame = &im.audio_adapter_v2->process_frame(
           static_cast<uint32_t>(im.frame_index),
           std::span<const AytherAudioWrite>(im.chip_writes.data(),
@@ -1894,6 +1914,7 @@ const FrameView &AytherSession::produce_frame() {
       if (im.audio_player_v2)
         im.run_model_audio(
             im.audio_player_v2->apply(im.audio_v2_frame->result));
+      im.trace_silent_decisions(im.audio_v2_frame->result);
       im.note_model_mute(static_cast<uint32_t>(im.frame_index),
                          im.audio_v2_frame->result.frame_decisions.mute_mask);
     }

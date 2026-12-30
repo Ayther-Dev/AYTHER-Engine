@@ -46,6 +46,16 @@ public:
   [[nodiscard]] static std::vector<size_t>
   exhaustive_query(const Catalog &catalog, const NoteEvent &observed);
 
+  /// Diagnosis: the pieces whose first instant uses the observed note's
+  /// instrument but no note of it matches. `query` discards them.
+  struct NearMiss {
+    size_t piece_index = 0;
+    /// The first note of the first instant with that instrument.
+    const ScoreNote *expected = nullptr;
+  };
+  [[nodiscard]] std::vector<NearMiss>
+  near_misses(const Catalog &catalog, const NoteEvent &observed) const;
+
 private:
   std::unordered_map<InstrumentKey, std::vector<size_t>, InstrumentKeyHash>
       by_instrument_;

@@ -17,6 +17,8 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Added
 
+- **Audio recognition diagnosis (spec 013 RF-16.1, Lab spec 008).** `AytherSession::set_audio_trace` / `drain_audio_trace` and `RecognitionEngine::set_trace` / `drain_trace` explain each step of the model: the candidates of an opening or a late entry with their values, the criterion each one lost by, lane priorities and limits, why a piece closed, who owns each note and what the HD playback did (`include/ayther/engine/audio_trace.hpp`, codes in [Audio recognition](docs/AUDIO_RECOGNITION.md#4-diagnosis-trace)). It changes no decision and no audio.
+
 - **Identity contract 2 (spec 014, image recognition).** Packs that declare `[identity] contract = 2` are recognized with the v2 rules; contract 1 packs keep the frozen v1 matcher and give the same recognition as before (checked on the Golden Axe corpus: 0 R-18 differences over 11 059 frames).
   - v2 identities: flip-invariant sprite hash with its dimensions, palette-independent plane cell content hash, transparency and near-transparency helpers, and quorum arithmetic (`core/src/identity_v2.rs`, C ABI in `ayther_core_ffi.h`).
   - v2 Drawing and Pose matchers: transparent members excused, per-member visibility (Window, masking, per-line drop), opt-in partial matching (`quorum`, `quorum_pct`), `palette_free` with a uniform palette mapping, `mirror`, and Poses in their four orientations.

@@ -16,6 +16,7 @@ add_library(audio_recognition STATIC
     recognition_engine_api.cpp
     soundfont.cpp
     tempo.cpp
+    trace.cpp
     tracker.cpp
 )
 

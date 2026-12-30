@@ -9,6 +9,7 @@
 #include "audio_recognition/memory.hpp"
 #include "audio_recognition/opening.hpp"
 #include "audio_recognition/soundfont.hpp"
+#include "audio_recognition/trace.hpp"
 #include "audio_recognition/tracker.hpp"
 #include "audio_recognition/types.hpp"
 
@@ -51,6 +52,14 @@ public:
     observation_enabled_ = enabled;
   }
 
+  /// Diagnosis: explains every step in `trace` until set to null. It changes
+  /// no decision (RF-16.1, RNF-1).
+  void set_trace(TraceSink *trace) noexcept {
+    trace_ = trace;
+    opening_.set_trace(trace);
+    late_entry_.set_trace(trace);
+  }
+
   void set_rewinding(bool rewinding) { lifecycle_.set_rewinding(rewinding); }
   void set_speed(float multiplier) { lifecycle_.set_speed(multiplier); }
   void on_game_reset();
@@ -82,6 +91,11 @@ private:
                                         GameTick anchor_tick,
                                         GameTick frame_tick) const;
 
+  void trace_frame(uint32_t frame, const std::vector<NoteEvent> &events,
+                   const FrameDecisions &decided,
+                   const std::string &previous_main,
+                   const std::string &previous_voice);
+
   const Catalog &catalog_;
   uint32_t session_fps_num_ = 60;
   uint32_t session_fps_den_ = 1;
@@ -99,6 +113,12 @@ private:
   LiveSoundFontRouter soundfont_;
   AudioSessionLifecycle lifecycle_;
   std::optional<ScoreTracker> main_tracker_;
+
+  // Diagnosis only: nothing below takes part in a decision.
+  TraceSink *trace_ = nullptr;
+  std::string_view close_code_;
+  std::optional<ScoreNote> close_missing_;
+  bool resume_ambiguous_traced_ = false;
 };
 
 } // namespace ayther::audio_recognition

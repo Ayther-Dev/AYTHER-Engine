@@ -72,9 +72,9 @@ ScoreTracker::ScoreTracker(const Catalog &catalog, std::string piece_or_seq_id,
   }
   note_fulfilled_.assign(score_->notes.size(), false);
   for (const auto &n : score_->notes) {
-    const GameTick note_end =
-        n.end_tick == kUnknownEndTick ? n.start_tick
-                                      : std::max(n.start_tick, n.end_tick);
+    const GameTick note_end = n.end_tick == kUnknownEndTick
+                                  ? n.start_tick
+                                  : std::max(n.start_tick, n.end_tick);
     max_score_tick_ = std::max(max_score_tick_, note_end);
     if (n.start_tick + tolerance_ticks_ < start_cursor_tick) {
       note_fulfilled_[static_cast<size_t>(&n - score_->notes.data())] = true;
@@ -106,6 +106,23 @@ std::optional<OccupationKind> ScoreTracker::channel_occupation(
     }
   }
   return std::nullopt;
+}
+
+const ScoreNote *ScoreTracker::last_missing_note() const noexcept {
+  const ScoreNote *last = nullptr;
+  if (score_ == nullptr) {
+    return last;
+  }
+  for (size_t ni = 0; ni < score_->notes.size(); ++ni) {
+    const auto &sn = score_->notes[ni];
+    if (sn.start_tick + tolerance_ticks_ >= cursor_tick_) {
+      break;
+    }
+    if (!note_fulfilled_[ni]) {
+      last = &sn;
+    }
+  }
+  return last;
 }
 
 GameTick ScoreTracker::deviation_limit_ticks() const noexcept {
@@ -338,9 +355,9 @@ TrackerStepResult ScoreTracker::process_frame(
     const bool past_tolerance =
         !note_fulfilled_[ni] &&
         (sn.start_tick + tolerance_ticks_ < cursor_tick_);
-    const bool active_span =
-        sn.end_tick != kUnknownEndTick && (sn.start_tick <= cursor_tick_) &&
-        (cursor_tick_ <= sn.end_tick);
+    const bool active_span = sn.end_tick != kUnknownEndTick &&
+                             (sn.start_tick <= cursor_tick_) &&
+                             (cursor_tick_ <= sn.end_tick);
 
     if (active_span && note_fulfilled_[ni]) {
       any_fulfilled_active_span = true;

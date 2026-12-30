@@ -73,6 +73,8 @@ public:
   [[nodiscard]] const std::vector<TrackedPartState> &parts() const noexcept {
     return parts_;
   }
+  /// Diagnosis: the last expected note that was not heard, null if none.
+  [[nodiscard]] const ScoreNote *last_missing_note() const noexcept;
   [[nodiscard]] const TempoMonitor &tempo() const noexcept { return tempo_; }
 
 private:

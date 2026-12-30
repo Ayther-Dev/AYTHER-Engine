@@ -2,11 +2,13 @@
 
 #include "audio_recognition/catalog.hpp"
 #include "audio_recognition/tempo.hpp"
+#include "audio_recognition/trace.hpp"
 #include "audio_recognition/types.hpp"
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -59,6 +61,9 @@ public:
   [[nodiscard]] size_t hypothesis_count() const noexcept {
     return hypotheses_.size();
   }
+
+  /// Diagnosis: where the search is explained (null: nowhere).
+  void set_trace(TraceSink *trace) noexcept { trace_ = trace; }
 
 private:
   struct TargetEntry {
@@ -126,6 +131,8 @@ private:
   [[nodiscard]] bool
   is_different_session_fps(const CatalogScore &sc) const noexcept;
   void advance_hypotheses(GameTick frame_tick);
+  void trace_search(uint32_t frame, AudioTraceVerdict verdict,
+                    std::string_view code);
 
   const Catalog &catalog_;
   uint32_t session_fps_num_ = 60;
@@ -139,6 +146,11 @@ private:
   std::vector<Hypothesis> hypotheses_;
   std::optional<GameTick> first_search_tick_;
   bool staggered_variants_active_ = false;
+
+  // Diagnosis only: nothing below takes part in a decision.
+  TraceSink *trace_ = nullptr;
+  std::string_view last_code_;
+  bool targets_traced_ = false;
 };
 
 } // namespace ayther::audio_recognition

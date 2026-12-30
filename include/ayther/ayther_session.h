@@ -61,6 +61,7 @@
 #include <ayther/engine/audio_observation_v2.hpp>
 #include <ayther/engine/audio_observer.hpp>
 #include <ayther/engine/audio_production_limit.hpp>
+#include <ayther/engine/audio_trace.hpp>
 #include <ayther/engine/native_emulation.hpp>
 #include <ayther/engine/render_observer.hpp>
 #include <ayther/engine/visual_state.hpp>
@@ -1517,6 +1518,17 @@ public:
   /// detector anyway.
   void set_audio_note_capture(bool on);
   [[nodiscard]] bool audio_note_capture() const noexcept;
+
+  /// Diagnosis of the audio replacement (RF-16.1 of spec 013): with it on,
+  /// the recognition model explains every frame it processes, including the
+  /// ones a seek re-simulates and a replay catches up on, which never reach a
+  /// FrameView. Read the records with `drain_audio_trace` after each step or
+  /// seek. It changes neither the decisions nor the audio. Off by default;
+  /// turning it off discards what was not read, and a model that starts over
+  /// (seek, reset) leaves a `TRACE_MODEL_RESTARTED` record as the first one.
+  void set_audio_trace(bool on);
+  [[nodiscard]] bool audio_trace() const noexcept;
+  [[nodiscard]] engine::AudioTraceBatch drain_audio_trace();
 
   /// Spec 015 DT-4: the audio of the Lab's preview, as a pack in memory
   /// (`audio/catalog.toml` text and `audio/scores.bin` bytes, as

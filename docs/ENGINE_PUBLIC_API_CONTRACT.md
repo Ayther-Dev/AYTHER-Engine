@@ -226,6 +226,9 @@ events (E-2). The rules are in
 | `set_audio_pack_memory(catalog, scores, len, asset_root)` | Replaces the pack's audio with one from memory, validated as a pack's; HD assets are read from disk under `asset_root`; a rejection changes nothing |
 | `clear_audio_pack_memory()`, `audio_pack_memory_active()` | Back to the pack's audio, and whether the memory pack is active |
 
+| `set_audio_trace(bool)`, `audio_trace()` | Diagnosis: the model explains every frame it processes, the re-simulated ones of a seek included; it changes no decision and no audio. Off by default |
+| `drain_audio_trace()` | The records since the last read (`engine/audio_trace.hpp`) and how many were lost; the queue holds 16384 and loses the oldest |
+
 These operations are called from the session's thread, like `step()`.
 
 ## Audio QA observation

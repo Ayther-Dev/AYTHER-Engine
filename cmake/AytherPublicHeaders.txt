@@ -34,6 +34,7 @@ engine/visual_state.hpp
 engine/audio_pcm_queue.hpp
 engine/audio_production_limit.hpp
 engine/audio_recognition.hpp
+engine/audio_trace.hpp
 engine/audio_pack_builder.hpp
 engine/capabilities.hpp
 engine/core_probe.hpp

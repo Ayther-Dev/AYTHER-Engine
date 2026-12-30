@@ -4729,6 +4729,11 @@ struct AytherSession::Impl {
   }
   /// The recognition model over `audio_pack_v2` (spec 015 AL-0.05); null
   /// without it. Fed with every frame's chip writes in produce_frame.
+  /// Diagnosis of the model (set_audio_trace). Declared before the adapter,
+  /// which points to it.
+  audio_recognition::TraceSink audio_trace_sink;
+  bool audio_trace_on = false;
+  uint32_t audio_trace_frame = 0;
   std::unique_ptr<session::AudioRecognitionAdapter> audio_adapter_v2;
   /// The adapter's output for the frame being built; null if it did not run.
   const session::AudioAdapterFrame *audio_v2_frame = nullptr;
@@ -4763,6 +4768,38 @@ struct AytherSession::Impl {
                                   model_asset_path(asset).c_str(), loose);
   }
 
+  /// Diagnosis: what the mixer did with a command of the model.
+  void trace_playback(const session::AudioMixCommand &c,
+                      audio_recognition::AudioTraceVerdict verdict,
+                      std::string_view code) {
+    if (!audio_trace_on)
+      return;
+    audio_recognition::AudioTraceRecord r;
+    r.frame = audio_trace_frame;
+    r.stage = audio_recognition::AudioTraceStage::playback;
+    r.verdict = verdict;
+    r.code = code;
+    r.lane = static_cast<uint8_t>(c.lane);
+    r.sequence_id = c.sequence_id;
+    r.asset_path = c.asset_path;
+    r.hd_sample_pos = c.offset_samples;
+    audio_trace_sink.push(std::move(r));
+  }
+  /// Diagnosis: decisions that would start HD audio while it is off.
+  void trace_silent_decisions(const audio_recognition::PipelineFrameResult &r) {
+    if (!audio_trace_on || r.hd_playback_allowed)
+      return;
+    for (const audio_recognition::Decision &d : r.frame_decisions.decisions) {
+      audio_recognition::AudioTraceRecord t =
+          audio_recognition::trace_decision(d);
+      if (t.verdict != audio_recognition::AudioTraceVerdict::selected)
+        continue;
+      t.stage = audio_recognition::AudioTraceStage::playback;
+      t.verdict = audio_recognition::AudioTraceVerdict::rejected;
+      t.code = "TRACE_HD_OFF";
+      audio_trace_sink.push(std::move(t));
+    }
+  }
   /// Executes the model's mixer commands (spec 015 AL-0.05).
   void run_model_audio(const std::vector<session::AudioMixCommand> &cmds) {
     if (!audio_enabled)
@@ -4777,14 +4814,21 @@ struct AytherSession::Impl {
         const std::string path = model_asset_path(c.asset_path);
         if (audio.play_model_voice(pack && !loose ? pack.get() : nullptr,
                                    path.c_str(), c.key, c.offset_samples,
-                                   c.gain, c.fade_ms, category, loose))
+                                   c.gain, c.fade_ms, category, loose)) {
           ++model_voice_starts;
-        else
+          trace_playback(c, audio_recognition::AudioTraceVerdict::selected,
+                         "TRACE_HD_STARTED");
+        } else {
           ++model_voice_failures;
+          trace_playback(c, audio_recognition::AudioTraceVerdict::rejected,
+                         "TRACE_HD_START_FAILED");
+        }
         break;
       }
       case session::AudioMixCommand::Kind::stop:
         audio.stop_model_voice(c.key, c.fade_ms);
+        trace_playback(c, audio_recognition::AudioTraceVerdict::info,
+                       "TRACE_HD_STOPPED");
         break;
       case session::AudioMixCommand::Kind::game_gain:
         audio.set_model_voice_game_gain(c.key, c.gain);
@@ -4804,6 +4848,8 @@ struct AytherSession::Impl {
       return;
     audio_adapter_v2->set_hd_enabled(hd_audio_gate_open() &&
                                      !audio_live_bypass);
+    audio_trace_sink.set_heard(heard);
+    audio_trace_frame = frame;
     const session::AudioAdapterFrame &f = audio_adapter_v2->process_frame(
         frame, std::span<const AytherAudioWrite>(writes, count));
     if (audio_player_v2)
@@ -4847,6 +4893,13 @@ struct AytherSession::Impl {
     if (audio_player_v2) {
       run_model_audio(audio_player_v2->stop_all(0));
       audio_player_v2->reset();
+    }
+    if (audio_trace_on) {
+      audio_trace_sink.clear();
+      audio_recognition::AudioTraceRecord r;
+      r.frame = start;
+      r.code = "TRACE_MODEL_RESTARTED";
+      audio_trace_sink.push(std::move(r));
     }
     audio_v2_frame = nullptr;
     model_mute_ring = {};

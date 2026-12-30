@@ -7,6 +7,7 @@ namespace ayther::engine {
 
 struct RecognitionEngine::Impl {
   audio_recognition::Catalog catalog;
+  audio_recognition::TraceSink trace;
   audio_recognition::RecognitionPipeline pipeline;
 
   Impl(const AytherAudioPack *pack, const uint32_t fps_num,
@@ -30,6 +31,15 @@ void RecognitionEngine::reset() { impl_->pipeline.reset(); }
 
 void RecognitionEngine::set_hd_enabled(const bool enabled) {
   impl_->pipeline.set_hd_enabled(enabled);
+}
+
+void RecognitionEngine::set_trace(const bool on) {
+  impl_->trace.clear();
+  impl_->pipeline.set_trace(on ? &impl_->trace : nullptr);
+}
+
+AudioTraceBatch RecognitionEngine::drain_trace() {
+  return impl_->trace.drain();
 }
 
 RecognitionFrameOutput RecognitionEngine::process_frame(
