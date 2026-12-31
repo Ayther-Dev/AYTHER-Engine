@@ -49,6 +49,7 @@
 #include "rewind_buffer.h"              // RewindBuffer (R6)
 #include "session/audio_decision_player.h"
 #include "session/audio_recognition_adapter.h"
+#include "session/audio_span_gate.h"
 #include "session/audio_span_render.h"
 #include "session/bg_capture_window.h"
 #include "session/emulation_observer.h"
@@ -7338,38 +7339,7 @@ size_t AytherSession::preview_audio_at(const AytherRecording &rec,
 }
 
 // Escritor WAV mínimo (PCM S16 estéreo) — para el handoff de audio base (C-A4).
-static bool write_wav_s16_stereo(const char *path, const int16_t *pcm,
-                                 size_t frames, uint32_t rate) {
-  std::ofstream f(path, std::ios::binary);
-  if (!f)
-    return false;
-  const uint32_t data_bytes =
-      static_cast<uint32_t>(frames * 2u * sizeof(int16_t));
-  auto u32 = [&](uint32_t v) {
-    char b[4] = {char(v), char(v >> 8), char(v >> 16), char(v >> 24)};
-    f.write(b, 4);
-  };
-  auto u16 = [&](uint16_t v) {
-    char b[2] = {char(v), char(v >> 8)};
-    f.write(b, 2);
-  };
-  f.write("RIFF", 4);
-  u32(36u + data_bytes);
-  f.write("WAVE", 4);
-  f.write("fmt ", 4);
-  u32(16u);
-  u16(1);
-  u16(2); // PCM, 2 canales
-  u32(rate);
-  u32(rate * 2u * sizeof(int16_t)); // sample rate, byte rate
-  u16(static_cast<uint16_t>(2u * sizeof(int16_t)));
-  u16(16); // block align, bits/sample
-  f.write("data", 4);
-  u32(data_bytes);
-  if (data_bytes)
-    f.write(reinterpret_cast<const char *>(pcm), data_bytes);
-  return static_cast<bool>(f);
-}
+using session::write_wav_s16_stereo;
 
 size_t AytherSession::capture_audio_window(const AytherRecording &rec,
                                            uint32_t f) {
@@ -7754,16 +7724,11 @@ AytherSession::step_preview_audio_span(double budget_ms) {
     restore_session();
     if (!job.wav_out_path.empty()) {
       if (job.ring_out) {
-        // One step of 16 bits is the noise of the rounding.
         const size_t least = session::AudioSpanRender::span_samples(
                                  job.start, job.span_end, im.emu_pal()) *
                              2;
-        while (pcm.size() > least && std::abs(pcm.back()) <= 1)
-          pcm.pop_back();
-        // Less than a frame more is only the edge of the filter.
-        const size_t frame = static_cast<size_t>(44100.0 / im.emu_fps()) * 2;
-        pcm.resize(
-            pcm.size() < least + frame ? least : (pcm.size() + 1) / 2 * 2, 0);
+        session::fit_ring_out(pcm, least,
+                              static_cast<size_t>(44100.0 / im.emu_fps()) * 2);
       }
       if (!pcm.empty() && pcm.size() >= 2)
         (void)write_wav_s16_stereo(job.wav_out_path.c_str(), pcm.data(),
@@ -8245,6 +8210,15 @@ AytherRecording AytherSession::take_recording() {
   return take;
 }
 
+std::optional<AytherChipSettingsSnapshot>
+AytherSession::audio_chip_settings() const {
+  AytherChipSettingsSnapshot snap{};
+  if (!impl_->chip_shadow_v2 ||
+      !ayther_audio_stream_v2_chip_snapshot(impl_->chip_shadow_v2.get(), &snap))
+    return std::nullopt;
+  return snap;
+}
+
 std::vector<uint8_t> AytherSession::audio_fm_registers() const {
   return impl_->live_fm_registers();
 }
@@ -8586,6 +8560,32 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
   return &v;
 }
 
+uint16_t AytherSession::channels_sounding_at_start(const AytherRecording &rec) {
+  uint16_t active0 = 0;
+  std::vector<int16_t> probe;
+  for (int b = 0; b < 10; ++b) {
+    const uint16_t solo = static_cast<uint16_t>(1u << b);
+    // From the emulator, not from the mirror: it may hold another take, and it
+    // never knows what was already sounding.
+    if (capture_pcm_span(rec, 0, 8, /*play=*/false, kAllChannels & ~solo,
+                         size_t{44100} * 2) == 0)
+      continue;
+    probe.assign(impl_->cap_pcm.begin(), impl_->cap_pcm.end());
+    int min_s = 32767;
+    int max_s = -32768;
+    for (int16_t s : probe) {
+      const int v = static_cast<int>(s);
+      if (v < min_s)
+        min_s = v;
+      if (v > max_s)
+        max_s = v;
+    }
+    if ((max_s - min_s) > 200)
+      active0 |= solo;
+  }
+  return active0;
+}
+
 // ---------------------------------------------------------------------------
 // Eventos de audio por comandos de chip (C-A2). Reproduce la toma una vez hacia
 // adelante (replay_seek secuencial = produce cada frame, que llena chip_writes
@@ -8628,25 +8628,7 @@ bool AytherSession::start_analyze_audio_events(const AytherRecording &rec) {
   // inicial — las escrituras no alcanzan: GA escribe frecuencias PSG aunque
   // el canal calle (reporte 2026-07-21).
   {
-    uint16_t active0 = 0;
-    std::vector<int16_t> probe;
-    for (int b = 0; b < 10; ++b) {
-      const uint16_t solo = static_cast<uint16_t>(1u << b);
-      const size_t fr = capture_channel_pcm(rec, 0, 8, solo, probe);
-      if (fr == 0)
-        continue;
-      int min_s = 32767;
-      int max_s = -32768;
-      for (int16_t s : probe) {
-        const int v = static_cast<int>(s);
-        if (v < min_s)
-          min_s = v;
-        if (v > max_s)
-          max_s = v;
-      }
-      if ((max_s - min_s) > 200)
-        active0 |= solo;
-    }
+    const uint16_t active0 = channels_sounding_at_start(rec);
     ayther_audio_event_set_initial_active(im.audio_event_det.get(), active0);
     im.observe_detector_operation(im.qa_analysis_detector,
                                   {im.frame_index,

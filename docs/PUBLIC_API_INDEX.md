@@ -10,7 +10,7 @@ The installed surface and its stability are described in
 [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md).
 Appearing in this index does not by itself imply a stability guarantee.
 
-## The 44 headers
+## The 45 headers
 
 | header | what it provides |
 |---|---|
@@ -30,6 +30,7 @@ Appearing in this index does not by itself imply a stability guarantee.
 | [`ayther_sdk_version.h`](#ayther_sdk_versionh) | Installed public header. |
 | [`ayther_sdk.h`](#ayther_sdkh) | Installed public header. |
 | [`ayther_session.h`](#ayther_sessionh) | Installed public header. |
+| [`ayther_sound_track.h`](#ayther_sound_trackh) | Installed public header. |
 | [`ayther_version.h`](#ayther_versionh) | Installed public header. |
 | [`emulation_generation.h`](#emulation_generationh) | Installed public header. |
 | [`engine/acceptance.hpp`](#engineacceptancehpp) | Installed public header. |
@@ -546,6 +547,31 @@ emulation thread), matching ayther_core's rule. Non-copyable; movable.
 **Declares:** `AudioDrainResult`, `ayther`, `ayther_plane_tile_hash_repalette`, `ayther_plane_tile_hash_variants`, `AytherRecording`, `AytherSession`, `ElementEffect`, `EnhancedElement`, `FrameView`, `HiddenElement`, `NativePresentationPolicy`, `PackPlaneSet`, `PlaneCellHit`, `PlaneTileOccurrence`, `RecordedFrameObservation`, `SceneElement`, `session`, `SpritePartition`, `subsystem_bit`, `uint8_t`
 
 _The installed header (`include/ayther/ayther_session.h`) carries the full documentation of every symbol._
+
+---
+
+<a id="ayther_sound_trackh"></a>
+
+## ayther_sound_track.h
+
+ayther_sound_track.h — the sound of a stretch of play, kept without the
+take or the emulator it came from (spec 017, Índice de sonidos).
+
+A sound TRACK holds every write the game made to its sound chips (YM2612
+and SN76489) over consecutive frames. From it the Engine derives the sound
+events and renders any stretch of them, isolated or whole, with no session,
+core or ROM: the same samples AytherSession::start_export_audio_wav gives
+with the take open. A track is small: about 20 KB per minute of play.
+
+Ownership: the Engine owns the FORMAT, the EVENTS and the RENDER. A frontend
+owns the policy: what is captured, when it is written and what it is called.
+
+The Sega CD PCM chip exposes no writes, so a track has none of its sound.
+A track is material of the game: it never belongs in a pack.
+
+**Declares:** `ayther`, `AytherRecording`, `read_sound_track`, `SoundRenderControl`, `SoundSpan`, `SoundTrack`, `SoundTrackLimits`, `write_sound_track`
+
+_The installed header (`include/ayther/ayther_sound_track.h`) carries the full documentation of every symbol._
 
 ---
 

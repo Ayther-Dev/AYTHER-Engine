@@ -3500,74 +3500,17 @@ struct AytherSession::Impl {
   ///
   /// Devuelve false (→ el caller cae al camino viejo de captura) si no hay
   /// aislamiento pedido, el router está apagado o la toma no tiene cache.
-  static constexpr uint32_t kPreviewTailFrames = 15; // = kMuteTailFrames ()
-  /// A file keeps the release of a note until another one takes its channel.
-  static constexpr uint32_t kWholeTail = 1u << 30;
+  static constexpr uint32_t kPreviewTailFrames = session::kPreviewTailFrames;
+  static constexpr uint32_t kWholeTail = session::kWholeTail;
   std::vector<uint32_t>
   build_seq_gate_per_frame(uint32_t start, uint32_t last,
                            const std::vector<uint64_t> *member_sigs,
                            uint32_t tail = kPreviewTailFrames,
                            uint32_t span_end = UINT32_MAX) const {
-    if (last <= start || !member_sigs || member_sigs->empty() ||
-        audio_events.empty())
+    if (!member_sigs)
       return {};
-    const uint32_t nframes = last - start;
-    std::vector<uint16_t> own_m(nframes, 0), tail_m(nframes, 0),
-        foreign_m(nframes, 0), fdac_m(nframes, 0);
-    std::unordered_set<uint64_t> member_set(member_sigs->begin(),
-                                            member_sigs->end());
-    // The same note again after the end of the span is not its own any more.
-    const auto own = [&](const AytherAudioEvent &e) {
-      return e.start_frame < span_end && member_set.count(e.signature) != 0;
-    };
-    // The release of a note lasts until something else takes its channel, and
-    // does not come back when that ends.
-    std::unordered_map<uint32_t, std::vector<uint32_t>> taken;
-    for (const AytherAudioEvent &e : audio_events)
-      if (!own(e))
-        taken[chan_bit(e.chip, e.channel)].push_back(e.start_frame);
-    for (auto &[_, starts] : taken)
-      std::sort(starts.begin(), starts.end());
-    for (const AytherAudioEvent &e : audio_events) {
-      const uint16_t bit = static_cast<uint16_t>(chan_bit(e.chip, e.channel));
-      if (own(e)) {
-        const uint32_t a0 = (std::max)(e.start_frame, start);
-        const uint32_t a1 = (std::min)(e.end_frame, last - 1);
-        if (e.start_frame <= e.end_frame && a0 <= a1) {
-          for (uint32_t ff = a0; ff <= a1; ++ff)
-            own_m[ff - start] |= bit;
-        }
-        const uint32_t t0 = (std::max)(e.end_frame + 1, start);
-        uint32_t t1 = (std::min)(e.end_frame + tail, last - 1);
-        if (const auto it = taken.find(chan_bit(e.chip, e.channel));
-            it != taken.end()) {
-          const auto next = std::lower_bound(it->second.begin(),
-                                             it->second.end(), e.start_frame);
-          if (next != it->second.end())
-            t1 = (std::min)(t1, *next);
-        }
-        if (t0 <= t1) {
-          for (uint32_t ff = t0; ff <= t1; ++ff)
-            tail_m[ff - start] |= bit;
-        }
-      } else {
-        const uint32_t a0 = (std::max)(e.start_frame, start);
-        const uint32_t a1 = (std::min)(e.end_frame, last - 1);
-        if (e.start_frame <= e.end_frame && a0 <= a1) {
-          const bool is_fdac = (e.chip == 0 && e.channel == 5 && e.pitch > 127);
-          for (uint32_t ff = a0; ff <= a1; ++ff) {
-            foreign_m[ff - start] |= bit;
-            if (is_fdac)
-              fdac_m[ff - start] |= bit;
-          }
-        }
-      }
-    }
-    std::vector<uint32_t> gate_per_frame(nframes);
-    for (uint32_t k = 0; k < nframes; ++k)
-      gate_per_frame[k] = static_cast<uint16_t>(
-          (own_m[k] | (tail_m[k] & ~foreign_m[k])) & ~fdac_m[k]);
-    return gate_per_frame;
+    return session::build_span_gate(audio_events, start, last, *member_sigs,
+                                    tail, span_end);
   }
 
   struct AudioSpanJob {

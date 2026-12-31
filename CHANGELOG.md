@@ -17,6 +17,8 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Added
 
+- **Sound tracks.** `ayther_sound_track.h` keeps what a game wrote to its sound chips over consecutive frames, with the chip settings it began with: `SoundTrack`, `write_sound_track` / `read_sound_track` (versioned, compressed, checked), `sound_track_events` and `render_sound_span` / `write_sound_wav`. A track gives the same events and the same WAV as the take it comes from, with no session, core or take, on any thread. `AytherSession::channels_sounding_at_start` and `audio_chip_settings` give what a track needs from a take or from the live game.
+
 - `AytherSession::decode_audio_asset` decodes an HD audio file to the PCM format of `play_pcm`, so an editor can mix several files into one preview.
 
 - **Order and lanes of an audio piece (spec 013 D-33).** Packs may carry `[ext.order]`: the Sequences of a piece by lanes, in order, with what repeats. When two candidates are equal in what was heard, the one the order expects opens first, before the author's priority; a wrong hint is corrected as any other tie. Sequences over the main piece take turns inside a lane and sound together across lanes, even when they start on the same frame. The trace says it with `TRACE_LOST_ORDER`, and with `TRACE_OUT_OF_ORDER` when the music does not follow the order. New accessors: `ayther_audio_pack_order_lane_count`, `ayther_audio_pack_order_lane_at`, `ayther_audio_pack_order_block_at`. Packs without the table are decided as before, and earlier readers ignore it with a warning.
@@ -54,6 +56,7 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Fixed
 
+- The audio analysis of a take could look for the notes already sounding at its start in another take, if one had been played before in the same session.
 - **Original audio of a span (`start_export_audio_wav`, `export_audio_event_wav`).** The file lasts exactly its frames: it had one more frame of silence at the end, so exported Sequences drifted apart when placed one after another. It is now the take's own audio sample by sample, including the envelopes of the first notes, which started at their attack (`src/session/audio_span_render.*`). Isolation by event also respects the channels asked for, and keeps the release of a note until another one takes its channel. With `ring_out`, the tail is only what still sounds.
 - **Exporting a take that has not played.** `start_export_audio_wav` with channels or events wrote the whole mix when the take had not been sought yet; it now prepares the chip itself. A take loaded in the object of another one no longer starts from the other's sound: the cached writes are kept only for the same take, by content.
 - **Dynamic parts were silent (spec 013 RF-5.5).** A part with `fixed = false` counted as already playing when its piece opened, so nothing started its recording unless the game first dropped it and brought it back. It now enters on its first note, also when that note is in the opening, in a late entry or in a resumption. In `secondary_music`, which is not followed note by note, every part starts with the piece. The last note heard before a late entry no longer counts as missing afterwards.

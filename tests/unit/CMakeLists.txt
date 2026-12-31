@@ -19,6 +19,7 @@ foreach(_source IN ITEMS
         audio_recognition_adapter_test.cpp
         audio_decision_player_test.cpp
         audio_span_render_test.cpp
+        sound_track_test.cpp
         audio_write_cycle_contract_test.cpp
         band_carry_test.cpp
         bg_capture_window_test.cpp

@@ -1,6 +1,7 @@
 // Integration test for AytherSession audio span preview, incremental export,
 // event-isolated capture, and replay/transport helpers added in audio-seq
 // anchoring work.
+#include "ayther_sound_track.h"
 #include <ayther/ayther_recording.h>
 #include <ayther/ayther_session.h>
 
@@ -157,6 +158,33 @@ int main() try {
   session.replay_reset();
   check(export_to(fresh, wav1) == swapped,
         "a take loaded in the same object exports as itself");
+
+  // A sound track gives the same file with no session.
+  {
+    ayther::SoundTrack track;
+    track.pal = session.timing_fps() < 55.0;
+    track.settings = ayther::sound_track_settings(take);
+    session.replay_reset();
+    for (std::uint32_t f = 0; f < take.frame_count(); ++f) {
+      const auto *fv = session.replay_seek(take, f, true);
+      track.push_frame(fv ? fv->chip_writes : nullptr,
+                       fv ? fv->chip_write_count : 0);
+    }
+    ayther::SoundSpan span;
+    span.first = 2;
+    span.last = 16;
+    span.solo_mask = 0x3FFu;
+    std::filesystem::remove(wav2, ec);
+    const std::vector<AytherAudioEvent> known(session.audio_events(),
+                                              session.audio_events() +
+                                                  session.audio_event_count());
+    if (!known.empty())
+      span.signatures = sigs;
+    check(ayther::write_sound_wav(
+              wav2, ayther::render_sound_span(track, known, span)) &&
+              bytes(wav2) == played,
+          "a sound track exports the same file as the take");
+  }
 
   // Blocking preview and capture helpers.
   session.preview_audio_span(take, 2, 12, 0u, nullptr, true);

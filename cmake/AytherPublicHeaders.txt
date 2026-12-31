@@ -3,6 +3,7 @@
 # This is the single inventory consumed by CMake installation checks and by
 # tools/gen_api_reference.ps1. Keep one path per line.
 ayther_core_ffi.h
+ayther_sound_track.h
 ayther_version.h
 audio_asset_level.h
 audio_match_rule.h

@@ -194,11 +194,13 @@ add_library(ayther_engine STATIC EXCLUDE_FROM_ALL
     src/ayther_sdk.cpp
     src/ayther_sdk_version.cpp
     src/ayther_session.cpp
+    src/ayther_sound_track.cpp
     src/session/frame_observation.cpp
     src/session/native_presentation.cpp
     src/session/plane_set_match_v2.cpp
     src/session/recognition_v2.cpp
     src/session/audio_decision_player.cpp
+    src/session/audio_span_gate.cpp
     src/session/audio_span_render.cpp
     src/session/audio_recognition_adapter.cpp
     src/session/recorded_observation.cpp

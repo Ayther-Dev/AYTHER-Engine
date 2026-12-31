@@ -1227,6 +1227,10 @@ public:
   /// the take in time-budgeted chunks so the UI stays responsive and can show
   /// a progress bar, pause, or cancel.
   bool start_analyze_audio_events(const AytherRecording &rec);
+  /// The channels of a take that sound in its first frames (ayther_chan_bit):
+  /// the evidence that a note comes from before it. It runs the emulator over
+  /// them. A SoundTrack keeps it (SoundTrack::sounding_at_start).
+  uint16_t channels_sounding_at_start(const AytherRecording &rec);
   AudioAnalysisStatus step_analyze_audio_events(double budget_ms = 8.0);
   void cancel_analyze_audio_events();
   /// Events from the last analyze_audio_events (valid until the next analysis
@@ -1665,6 +1669,10 @@ public:
   /// .arp v9) so a replay can identify the patches the game loaded before the
   /// take began.
   std::vector<uint8_t> audio_fm_registers() const;
+  /// Every setting of the sound chips after the last frame of the live game,
+  /// or none without a detector. A SoundTrack that begins there starts with
+  /// it (SoundTrack::settings).
+  std::optional<AytherChipSettingsSnapshot> audio_chip_settings() const;
   /// Seeds the live detector's YM2612 shadow with a take's `audio_fm_regs`.
   /// replay_seek() does this itself when it restores a take's initial state
   /// or a keyframe; hosts that restore the state with unserialize() and drive
