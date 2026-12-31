@@ -478,6 +478,7 @@ mod tests {
                     tempo_variants: vec![],
                 }],
                 soundfont: vec![],
+                ext: crate::audio_pack::types::CatalogExtensions::default(),
             },
             scores: vec![Score {
                 id: "s1".to_owned(),

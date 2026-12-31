@@ -193,6 +193,39 @@ void test_deviation_close_250ms() {
   TEST_CHECK(close_frame >= 27 && close_frame <= 30);
 }
 
+void test_provisional_closes_on_the_first_missing_note() {
+  // A piece opened by a single note is dropped as soon as the next one does
+  // not come (note 102 at tick 10, +2 of tolerance), without the 250 ms.
+  Catalog cat = build_tracker_catalog();
+  SessionTempoState st;
+  ScoreTracker trk(cat, "p1", true, 1);
+  trk.mark_opening_heard();
+  trk.set_provisional();
+  uint32_t closed_at = 0;
+  for (uint32_t f = 1; f <= 35 && closed_at == 0; ++f)
+    if (trk.process_frame(f, f, {}, {}, st).closed)
+      closed_at = f;
+  TEST_CHECK(closed_at == 13);
+}
+
+void test_note_end_is_not_the_note() {
+  // The end of a note carries its signature: it fulfils nothing.
+  Catalog cat = build_tracker_catalog();
+  SessionTempoState st;
+  ScoreTracker trk(cat, "p1", true);
+  (void)trk.process_frame(0, 0, {make_ev(0, 0, 0, 0, 101, 10, 60)}, {}, st);
+  bool closed = false;
+  for (uint32_t f = 1; f <= 35 && !closed; ++f) {
+    std::vector<NoteEvent> evs;
+    if (f == 10) {
+      evs.push_back(make_ev(10, 10, 0, 0, 102, 10, 62));
+      evs.back().kind = NoteEventKind::note_off;
+    }
+    closed = trk.process_frame(f, f, evs, {}, st).closed;
+  }
+  TEST_CHECK(closed);
+}
+
 void test_excused_occupied_channels() {
   // T-TRK-4: known shorter effect excuses channel indefinitely without close.
   Catalog cat = build_tracker_catalog();
@@ -450,6 +483,8 @@ void test_tempo_change_decision_carries_mode_and_variant() {
 int main() {
   test_cursor_tolerance_and_written_rest();
   test_deviation_close_250ms();
+  test_provisional_closes_on_the_first_missing_note();
+  test_note_end_is_not_the_note();
   test_excused_occupied_channels();
   test_relocation_50ms();
   test_segment_successors_and_non_looping_end();

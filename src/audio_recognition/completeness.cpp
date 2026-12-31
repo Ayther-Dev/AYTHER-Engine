@@ -1,5 +1,7 @@
 #include "audio_recognition/completeness.hpp"
 
+#include <algorithm>
+
 namespace ayther::audio_recognition {
 
 namespace {
@@ -62,8 +64,21 @@ RankResult rank_candidates(const CandidateScore &a,
   if (a.in_resume_window != b.in_resume_window) {
     return {a.in_resume_window ? 1 : -1, RankCriterion::resume_window};
   }
-  if (a.priority != b.priority) {
-    return {a.priority > b.priority ? 1 : -1, RankCriterion::priority};
+  // The expected one goes first among those it takes turns with, and keeps its
+  // place against the others: so the ranking has no cycles.
+  const auto priority_of = [](const CandidateScore &c) {
+    return c.expected_next ? std::max(c.priority, c.turns_priority)
+                           : c.priority;
+  };
+  const int by_order =
+      static_cast<int>(a.expected_next) - static_cast<int>(b.expected_next);
+  const int by_priority =
+      static_cast<int>(priority_of(a)) - static_cast<int>(priority_of(b));
+  if (const int order = by_priority != 0 ? by_priority : by_order; order != 0) {
+    const bool own_priority =
+        order > 0 ? a.priority > b.priority : b.priority > a.priority;
+    return {order > 0 ? 1 : -1,
+            own_priority ? RankCriterion::priority : RankCriterion::order};
   }
   if (a.piece_id != b.piece_id) {
     return {a.piece_id < b.piece_id ? 1 : -1, RankCriterion::piece_id};
@@ -81,7 +96,10 @@ bool has_minimum_evidence(const CandidateScore &c,
   if (opening_note_count > 0 && opening_note_count < 4) {
     return c.fulfilled_notes >= opening_note_count;
   }
-  return c.fulfilled_notes >= 4 && c.distinct_instants >= 2;
+  // An opening longer than 4 notes starts with a chord, and part of a chord is
+  // heard again and again inside the piece: only all of it is its start.
+  return c.fulfilled_notes >= std::max(opening_note_count, 4u) &&
+         c.distinct_instants >= 2;
 }
 
 bool has_required_margin(const CandidateScore &leader,

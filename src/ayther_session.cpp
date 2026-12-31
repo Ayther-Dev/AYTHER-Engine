@@ -49,6 +49,7 @@
 #include "rewind_buffer.h"              // RewindBuffer (R6)
 #include "session/audio_decision_player.h"
 #include "session/audio_recognition_adapter.h"
+#include "session/audio_span_render.h"
 #include "session/bg_capture_window.h"
 #include "session/emulation_observer.h"
 #include "session/frame_composability.h"
@@ -7390,6 +7391,17 @@ size_t AytherSession::capture_pcm_span(const AytherRecording &rec, uint32_t f,
   if (!im.save_state(cur) || cur.empty())
     return 0;
   const int saved_pos = im.replay_pos;
+  // The view outlives the capture and still shows the playhead: own its image.
+  if (im.snap.data != nullptr && im.snap.data != im.held_frame.data()) {
+    const auto *px = static_cast<const uint8_t *>(im.snap.data);
+    const bool shown = im.view.fb_pixels == im.snap.data;
+    im.held_frame.assign(px, px + static_cast<size_t>(im.snap.pitch) *
+                                      static_cast<size_t>(im.snap.h));
+    im.snap.data = im.held_frame.data();
+    if (shown)
+      im.view.fb_pixels = im.held_frame.data();
+  }
+  const auto held_snap = im.snap;
 
   im.cap_active = true;
   im.cap_collect = false;
@@ -7473,6 +7485,7 @@ size_t AytherSession::capture_pcm_span(const AytherRecording &rec, uint32_t f,
   // staged.
   (void)im.load_state(cur);
   im.replay_pos = saved_pos;
+  im.snap = held_snap;
   im.audio.discard_emulator();
 
   const size_t frames = im.cap_pcm.size() / 2;
@@ -7639,7 +7652,7 @@ void AytherSession::start_preview_audio_span(
   if (use_mirror) {
     const uint32_t built = im.voice_prime_built();
     job.prime_from = built;
-    if (built < job.last) {
+    if (built < job.prime_to()) {
       job.phase = Impl::AudioSpanJob::Phase::VoicePrime;
       job.next_frame = built;
     } else {
@@ -7656,7 +7669,7 @@ void AytherSession::start_preview_audio_span(
 void AytherSession::start_export_audio_wav(
     const AytherRecording &rec, uint32_t start, uint32_t end,
     const char *wav_path, uint32_t tail, uint32_t solo_mask,
-    const std::vector<uint64_t> *member_sigs, uint32_t max_win) {
+    const std::vector<uint64_t> *member_sigs, uint32_t max_win, bool ring_out) {
   cancel_preview_audio_span();
   if (rec.empty() || !wav_path || wav_path[0] == '\0' ||
       start >= rec.frame_count())
@@ -7676,6 +7689,8 @@ void AytherSession::start_export_audio_wav(
   job.solo_mask = solo_mask;
   job.foreign_rec = false;
   job.wav_out_path = wav_path;
+  job.span_end = (std::min)(start + (std::min)(span, win), job.last);
+  job.ring_out = ring_out;
   if (member_sigs)
     job.member_sigs = *member_sigs;
   job.by_events = !job.member_sigs.empty() && !im.audio_events.empty();
@@ -7683,14 +7698,17 @@ void AytherSession::start_export_audio_wav(
   (void)im.save_state(job.saved_state);
   job.saved_replay_pos = im.replay_pos;
 
-  const bool use_mirror = (solo_mask || job.by_events) && im.voice_router_on &&
-                          im.replay_rec == &rec && im.voice_prime_rec == &rec &&
-                          !im.voice_prime_capped;
+  // A take that has not played yet has nothing cached: the job builds it. The
+  // capture from the core cannot isolate channels or notes with every core.
+  const bool by_mirror = (solo_mask || job.by_events) && im.voice_router_on;
+  if (by_mirror)
+    im.voice_prime_claim(rec);
+  const bool use_mirror = by_mirror && !im.voice_prime_capped;
 
   if (use_mirror) {
     const uint32_t built = im.voice_prime_built();
     job.prime_from = built;
-    if (built < job.last) {
+    if (built < job.prime_to()) {
       job.phase = Impl::AudioSpanJob::Phase::VoicePrime;
       job.next_frame = built;
     } else {
@@ -7735,6 +7753,18 @@ AytherSession::step_preview_audio_span(double budget_ms) {
   auto finish_pcm = [&](std::vector<int16_t> &pcm) {
     restore_session();
     if (!job.wav_out_path.empty()) {
+      if (job.ring_out) {
+        // One step of 16 bits is the noise of the rounding.
+        const size_t least = session::AudioSpanRender::span_samples(
+                                 job.start, job.span_end, im.emu_pal()) *
+                             2;
+        while (pcm.size() > least && std::abs(pcm.back()) <= 1)
+          pcm.pop_back();
+        // Less than a frame more is only the edge of the filter.
+        const size_t frame = static_cast<size_t>(44100.0 / im.emu_fps()) * 2;
+        pcm.resize(
+            pcm.size() < least + frame ? least : (pcm.size() + 1) / 2 * 2, 0);
+      }
       if (!pcm.empty() && pcm.size() >= 2)
         (void)write_wav_s16_stereo(job.wav_out_path.c_str(), pcm.data(),
                                    pcm.size() / 2, 44100u);
@@ -7748,6 +7778,14 @@ AytherSession::step_preview_audio_span(double budget_ms) {
     st.done = true;
     st.progress = 1.0f;
     return st;
+  };
+
+  const auto span_gate = [&]() {
+    const bool file = !job.wav_out_path.empty();
+    return im.build_seq_gate_per_frame(job.start, job.last, &job.member_sigs,
+                                       file ? Impl::kWholeTail
+                                            : Impl::kPreviewTailFrames,
+                                       file ? job.span_end : UINT32_MAX);
   };
 
   auto init_core_capture = [&]() {
@@ -7765,18 +7803,17 @@ AytherSession::step_preview_audio_span(double budget_ms) {
     job.core_end = job.last;
     job.next_frame = kf;
     if (job.by_events && job.last > job.start) {
-      job.gate_per_frame =
-          im.build_seq_gate_per_frame(job.start, job.last, &job.member_sigs);
+      job.gate_per_frame = span_gate();
     }
     job.phase = Impl::AudioSpanJob::Phase::CoreCapture;
     return true;
   };
 
   if (job.phase == Impl::AudioSpanJob::Phase::VoicePrime) {
-    while (im.voice_prime_built() < job.last && !im.voice_prime_capped &&
+    while (im.voice_prime_built() < job.prime_to() && !im.voice_prime_capped &&
            !im.voice_prime_offsets.empty()) {
       const uint32_t built = im.voice_prime_built();
-      const uint32_t chunk_target = (std::min)(job.last, built + 128u);
+      const uint32_t chunk_target = (std::min)(job.prime_to(), built + 128u);
       if (!im.voice_prime_state.empty() &&
           im.voice_prime_state_frame == built) {
         const std::vector<uint8_t> st_buf = im.voice_prime_state;
@@ -7793,103 +7830,57 @@ AytherSession::step_preview_audio_span(double budget_ms) {
       // Fallback a captura directa del emulador.
       if (!init_core_capture())
         return st;
-    } else if (im.voice_prime_built() >= job.last) {
+    } else if (im.voice_prime_built() >= job.prime_to()) {
       job.phase = Impl::AudioSpanJob::Phase::MirrorRender;
       job.next_frame = job.start;
     }
   }
 
   if (job.phase == Impl::AudioSpanJob::Phase::MirrorRender) {
-    if (!job.mirror) {
-      const uint32_t cached =
-          static_cast<uint32_t>(im.voice_prime_offsets.size() - 1);
+    const uint32_t cached =
+        static_cast<uint32_t>(im.voice_prime_offsets.size() - 1);
+    if (!job.render) {
       if (job.start >= cached) {
         if (!init_core_capture())
           return st;
       } else {
         job.last = (std::min)(job.last, cached);
-        job.mirror = std::make_unique<ChipMirror>();
-        const double sfps = im.emu_fps();
-        job.mirror->set_pal(sfps > 1.0 && sfps < 55.0);
-        for (uint32_t i = 0; i < job.start; ++i) {
-          const uint32_t a = im.voice_prime_offsets[i];
-          const uint32_t b = im.voice_prime_offsets[i + 1];
-          if (b > a)
-            job.mirror->prime_frame(im.voice_prime_writes.data() + a, b - a);
-        }
-        job.rs.set_rates(job.mirror->rate(), 44100.0);
+        std::vector<uint32_t> gate;
         if (job.by_events)
-          job.gate_per_frame = im.build_seq_gate_per_frame(job.start, job.last,
-                                                           &job.member_sigs);
-        job.next_frame = job.start;
+          gate = span_gate();
+        // Nothing rings past the end: the span is all there is.
+        const size_t after = job.span_end - job.start;
+        if (job.ring_out && after < gate.size() && gate[after] == 0) {
+          job.last = job.span_end;
+          gate.resize(after);
+        }
+        session::AudioSpanRender::Span span;
+        span.start = job.start;
+        span.last = job.last;
+        // A preview answers at once; a file has to be the take's own audio.
+        if (job.wav_out_path.empty())
+          span.warm_frames = Impl::kVoicePrimeRenderFrames;
+        span.max_samples = job.max_frames;
+        job.render = std::make_unique<session::AudioSpanRender>(
+            span, im.emu_pal(), job.solo_mask, std::move(gate));
       }
     }
 
     if (job.phase == Impl::AudioSpanJob::Phase::MirrorRender) {
-      std::vector<float> blk, mixf;
-      auto flush_avail = [&]() {
-        const size_t avail = job.rs.available();
-        if (!avail || job.out_pcm.size() / 2 >= job.max_frames)
-          return;
-        mixf.assign(avail * 2, 0.0f);
-        job.rs.pull(mixf.data(), avail);
-        const size_t room = job.max_frames * 2 - job.out_pcm.size();
-        const size_t take = (std::min)(mixf.size(), room);
-        for (size_t i = 0; i < take; ++i) {
-          const int v = static_cast<int>(std::lrint(mixf[i] * 32767.0f));
-          job.out_pcm.push_back(static_cast<int16_t>(
-              v > 32767 ? 32767 : (v < -32768 ? -32768 : v)));
-        }
-      };
-
-      while (job.next_frame < job.last &&
-             job.out_pcm.size() / 2 < job.max_frames) {
-        const uint32_t f = job.next_frame++;
-        const uint32_t a = im.voice_prime_offsets[f];
-        const uint32_t b = im.voice_prime_offsets[f + 1];
-        job.mirror->run_frame(im.voice_prime_writes.data() + a, b - a);
-        const size_t ns = job.mirror->frame_samples();
-        const uint32_t gate =
-            job.by_events ? job.gate_per_frame[f - job.start] : job.solo_mask;
-        blk.assign(ns * 2, 0.0f);
-        if (gate) {
-          for (int c = 0; c < ChipMirror::kChannels; ++c) {
-            if (!(gate & (1u << c)))
-              continue;
-            const float *ch = job.mirror->channel(c);
-            for (size_t i = 0; i < ns * 2; ++i)
-              blk[i] += ch[i];
-          }
-        }
-        job.rs.push(blk.data(), ns);
-        flush_avail();
+      while (!job.render->done()) {
+        job.render->step(im.voice_prime_writes.data(),
+                         im.voice_prime_offsets.data(), cached);
+        job.next_frame = job.render->next_frame();
         if ((job.next_frame & 31u) == 0u && elapsed_ms() >= budget_ms)
           break;
       }
-
-      if (job.next_frame >= job.last ||
-          job.out_pcm.size() / 2 >= job.max_frames) {
-        const double sfps = im.emu_fps();
-        const double fps_drain = sfps > 1.0 ? sfps : 60.0;
-        blk.assign(static_cast<size_t>(job.mirror->rate() / fps_drain + 1.0) *
-                       2,
-                   0.0f);
-        job.rs.push(blk.data(), blk.size() / 2);
-        flush_avail();
-
-        bool non_zero = false;
-        for (int16_t v : job.out_pcm) {
-          if (v != 0) {
-            non_zero = true;
-            break;
-          }
-        }
-        if (non_zero && job.out_pcm.size() >= 2)
+      if (job.render->done()) {
+        if (job.render->audible()) {
+          job.out_pcm = std::move(job.render->pcm());
           return finish_pcm(job.out_pcm);
-
+        }
         // Espejo vacío → fallback a captura del emulador.
-        job.out_pcm.clear();
-        job.mirror.reset();
+        job.render.reset();
         if (!init_core_capture())
           return st;
       }
@@ -7928,20 +7919,22 @@ AytherSession::step_preview_audio_span(double budget_ms) {
     if (job.next_frame >= job.core_end || im.cap_pcm.size() >= max_samples) {
       ayther_audio_hasher_end_tick(im.audio_hasher.get());
       job.out_pcm.swap(im.cap_pcm);
+      if (job.out_pcm.size() < max_samples)
+        im.fit_span(job.out_pcm, job.start, job.last);
       return finish_pcm(job.out_pcm);
     }
   }
 
   st.active = true;
   if (job.phase == Impl::AudioSpanJob::Phase::VoicePrime) {
-    const float denom = float((std::max)(1u, job.last - job.prime_from));
+    const float denom = float((std::max)(1u, job.prime_to() - job.prime_from));
     const float done_f = float(
         job.next_frame > job.prime_from ? job.next_frame - job.prime_from : 0u);
     st.progress = 0.5f * std::clamp(done_f / denom, 0.0f, 1.0f);
   } else if (job.phase == Impl::AudioSpanJob::Phase::MirrorRender) {
-    const float denom = float((std::max)(1u, job.last - job.start));
-    const float done_f =
-        float(job.next_frame > job.start ? job.next_frame - job.start : 0u);
+    // It also walks what comes before the stretch.
+    const float denom = float((std::max)(1u, job.last));
+    const float done_f = float(job.next_frame);
     const float p = std::clamp(done_f / denom, 0.0f, 1.0f);
     st.progress = (job.prime_from < job.last) ? (0.5f + 0.5f * p) : p;
   } else if (job.phase == Impl::AudioSpanJob::Phase::CoreCapture) {
@@ -8178,7 +8171,8 @@ bool AytherSession::export_audio_event_wav(
   Impl &im = *impl_;
   if (solo_mask || (member_sigs && !member_sigs->empty())) {
     if (im.preview_render_base(start, win, (44100u * 2u * 300u) / 2, solo_mask,
-                               member_sigs, im.cap_pcm))
+                               member_sigs, im.cap_pcm,
+                               session::AudioSpanRender::kWarmAll))
       return write_wav_s16_stereo(wav_path, im.cap_pcm.data(),
                                   im.cap_pcm.size() / 2, 44100u);
   }
@@ -8509,8 +8503,7 @@ const FrameView *AytherSession::replay_seek(const AytherRecording &rec,
     // arranque para el tramo faltante: el savestate propio del caché si
     // está justo al final de lo construido; si no, el mejor keyframe ≤
     // built (runtime/horneado/inicial), corriendo bare lo ya cacheado.
-    if (im.voice_prime_rec != static_cast<const void *>(&rec))
-      im.voice_prime_reset(rec);
+    im.voice_prime_claim(rec);
     const uint32_t built = im.voice_prime_built();
     if (!im.voice_prime_capped &&
         built < (std::min)(target + 1, rec.frame_count())) {
@@ -9717,6 +9710,12 @@ uint32_t AytherSession::audio_asset_frames(const char *path) const {
   return static_cast<uint32_t>(secs * fps + 0.5);
 }
 
+size_t AytherSession::decode_audio_asset(const char *path,
+                                         std::vector<int16_t> &out) const {
+  out.clear();
+  return path && path[0] ? impl_->audio.decode_asset_pcm_s16_44k(path, out) : 0;
+}
+
 // : el nivel medido de un asset. `const` de cara al caller aunque adentro
 // mida y cachee — la sesión no cambia por preguntar, y forzar al Lab a tener
 // una referencia mutable para leer un dato lo habría contagiado a media UI.
@@ -9737,6 +9736,8 @@ AytherSession::audio_asset_waveform(const std::string &abs_path,
 // basta.
 void AytherSession::replay_reset() {
   impl_->replay_rec = nullptr;
+  // It may be another take: the next use checks it (`voice_prime_claim`).
+  impl_->voice_prime_rec = nullptr;
   impl_->replay_pos = -1;
   impl_->replay_keys.clear();
   impl_->scrub_cache_clear();

@@ -116,6 +116,8 @@ public:
   std::vector<Decision> open_independent(uint32_t frame, GameTick tick,
                                          const std::string &sequence_id);
 
+  void close_independent(const std::string &sequence_id);
+
   /// Opens an effect sequence in `effects` respecting `max_copies`,
   /// `catalog.effects_limit()`, and D-13 priority eviction.
   std::vector<Decision> open_effect(uint32_t frame, GameTick tick,
@@ -142,6 +144,13 @@ public:
   /// while an HD piece or sequence claims them.
   void observe_note_events(const std::vector<NoteEvent> &events);
 
+  /// Remembers which sounding notes the music in HD mutes on this frame. They
+  /// stay muted until they end, even if their score ends before them: the HD
+  /// already played them, and the next piece does not know them.
+  void hold_muted_notes();
+  /// The piece was not the one playing: its notes are heard again.
+  void release_held_notes() { held_notes_.fill(false); }
+
   /// Evaluates per-note attribution (RF-9.4, RF-9.5), per-note muting (RF-1.7,
   /// RF-1.3), and arbitrates same-frame decisions (RF-7.10).
   [[nodiscard]] FrameDecisions evaluate_frame(
@@ -149,6 +158,10 @@ public:
       std::vector<Decision> frame_decisions = {},
       const std::string &leading_candidate_piece_id = {},
       std::optional<LaneKind> leading_candidate_lane = std::nullopt) const;
+
+  /// For each event, whether it is a note of the main piece's score.
+  [[nodiscard]] std::vector<bool>
+  notes_of_main_piece(const std::vector<NoteEvent> &events) const;
 
   [[nodiscard]] const std::optional<ActivePieceState> &
   main_piece() const noexcept {
@@ -182,6 +195,16 @@ private:
                                         const NoteEvent &observed) const;
   [[nodiscard]] bool score_uses_instrument(const std::string &score_id,
                                            const NoteEvent &observed) const;
+  /// Whether `observed` belongs to what `seq` plays. Several parts of a piece
+  /// share its score, and one that has no HD keeps its original sound
+  /// (RF-1.7, RF-12.5): only the notes of its own part count.
+  [[nodiscard]] bool part_plays_note(const CatalogSequence &seq,
+                                     const NoteEvent &observed) const;
+  /// `observed` is a note of something active that has no HD recording: the
+  /// game plays it.
+  [[nodiscard]] bool plays_without_hd(const NoteEvent &observed) const;
+  /// A Sequence without an HD recording mutes nothing: when it is the one
+  /// recognized, the original sounds.
   [[nodiscard]] bool sequence_mutes_note(const ActiveSequenceState &seq_state,
                                          const NoteEvent &observed) const;
   [[nodiscard]] std::optional<std::pair<LaneKind, std::string>>
@@ -210,11 +233,15 @@ private:
   std::vector<FlatInstScore> all_inst_to_scores_;
   std::optional<ActivePieceState> main_piece_;
   std::optional<ActivePieceState> outgoing_main_crossfade_;
+  /// Per score: its notes belong to more than one part.
+  std::vector<bool> score_is_divided_;
   std::optional<ActivePieceState> secondary_piece_;
   std::vector<ActiveSequenceState> independents_;
   std::vector<ActiveSequenceState> effects_;
   std::optional<ActiveSequenceState> voice_;
   std::array<std::optional<NoteEvent>, 18> active_notes_{};
+  /// Slots whose note is muted until it ends (`hold_muted_notes`).
+  std::array<bool, 18> held_notes_{};
   uint32_t next_instance_id_ = 1;
 };
 

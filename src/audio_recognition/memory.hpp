@@ -77,6 +77,8 @@ private:
     std::string owner_id;
     std::vector<GameTick> candidate_ticks;
     std::vector<uint64_t> weights;
+    /// When those ticks were heard: they move on with the game.
+    GameTick observed_tick = 0;
   };
 
   GameTick tolerance_ticks_ = 2;

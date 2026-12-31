@@ -8,12 +8,15 @@ add_library(audio_recognition STATIC
     game_volume.cpp
     lanes.cpp
     late_entry.cpp
+    layers.cpp
     memory.cpp
     note_match.cpp
     observation.cpp
     opening.cpp
+    order.cpp
     pipeline.cpp
     recognition_engine_api.cpp
+    rivals.cpp
     soundfont.cpp
     tempo.cpp
     trace.cpp

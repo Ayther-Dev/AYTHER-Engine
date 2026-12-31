@@ -83,6 +83,17 @@ ScoreTracker::ScoreTracker(const Catalog &catalog, std::string piece_or_seq_id,
   init_parts();
 }
 
+void ScoreTracker::mark_opening_heard() noexcept {
+  if (score_ == nullptr) {
+    return;
+  }
+  for (size_t ni = 0;
+       ni < score_->notes.size() && score_->notes[ni].start_tick < cursor_tick_;
+       ++ni) {
+    note_fulfilled_[ni] = true;
+  }
+}
+
 void ScoreTracker::init_parts() {
   if (piece_ == nullptr) {
     return;
@@ -92,9 +103,86 @@ void ScoreTracker::init_parts() {
     TrackedPartState st;
     st.part_id = p.id;
     st.fixed = p.fixed;
-    st.active = true;
+    st.active = p.fixed;
     parts_.push_back(st);
   }
+}
+
+std::vector<Decision>
+ScoreTracker::enter_heard_parts(const uint32_t frame, const GameTick frame_tick,
+                                const std::vector<bool> &heard,
+                                const GameTick score_tick,
+                                const uint32_t fade_ms) {
+  std::vector<Decision> out;
+  if (score_ == nullptr) {
+    return out;
+  }
+  for (size_t ni = 0; ni < heard.size() && ni < note_fulfilled_.size(); ++ni) {
+    note_fulfilled_[ni] = note_fulfilled_[ni] || heard[ni];
+  }
+  for (auto &part : parts_) {
+    if (part.active) {
+      continue;
+    }
+    std::optional<GameTick> last_heard;
+    for (size_t ni = 0; ni < score_->notes.size(); ++ni) {
+      const auto &sn = score_->notes[ni];
+      if (sn.start_tick > score_tick + tolerance_ticks_) {
+        break;
+      }
+      if (sn.part_id != part.part_id) {
+        continue;
+      }
+      if (ni < heard.size() && heard[ni]) {
+        part.active = true;
+        last_heard = sn.start_tick;
+      } else if (sn.start_tick <= score_tick && last_heard != sn.start_tick) {
+        part.active = false; // one about to sound is not missing yet
+      }
+    }
+    if (part.active) {
+      out.push_back(part_entry(frame, frame_tick, part.part_id, score_tick));
+      out.back().fade_ms = fade_ms;
+    }
+  }
+  return out;
+}
+
+void ScoreTracker::leave_parts_ahead(const uint32_t frame,
+                                     const GameTick frame_tick,
+                                     std::vector<Decision> &out) {
+  for (auto &part : parts_) {
+    if (part.fixed || !part.active) {
+      continue;
+    }
+    const auto first = std::find_if(
+        score_->notes.begin(), score_->notes.end(),
+        [&](const ScoreNote &n) { return n.part_id == part.part_id; });
+    if (first == score_->notes.end() ||
+        first->start_tick <= cursor_tick_ + tolerance_ticks_) {
+      continue;
+    }
+    part.active = false;
+    part.first_missing_tick.reset();
+    out.push_back(part_entry(frame, frame_tick, part.part_id, cursor_tick_));
+    out.back().kind = DecisionKind::close_part;
+    out.back().fade_ms = 50;
+  }
+}
+
+Decision ScoreTracker::part_entry(const uint32_t frame,
+                                  const GameTick frame_tick,
+                                  const uint32_t part_id,
+                                  const GameTick score_tick) const {
+  Decision d;
+  d.frame = frame;
+  d.tick = frame_tick;
+  d.lane = piece_ != nullptr ? piece_->lane : LaneKind::main_music;
+  d.piece_id = owner_id_;
+  d.part_id = part_id;
+  d.kind = DecisionKind::part_entry;
+  d.score_tick = score_tick;
+  return d;
 }
 
 std::optional<OccupationKind> ScoreTracker::channel_occupation(
@@ -196,6 +284,7 @@ TrackerStepResult ScoreTracker::process_frame(
         cursor_tick_ = 0;
         std::fill(note_fulfilled_.begin(), note_fulfilled_.end(), false);
         current_segment_idx_ = 0;
+        leave_parts_ahead(frame, frame_tick, res.decisions);
         Decision wrap;
         wrap.frame = frame;
         wrap.tick = frame_tick;
@@ -262,7 +351,29 @@ TrackerStepResult ScoreTracker::process_frame(
   const size_t start_ni =
       static_cast<size_t>(std::distance(score_->notes.begin(), it_begin));
 
+  res.explained.assign(events.size(), false);
+  for (size_t ei = 0; ei < events.size(); ++ei) {
+    if (events[ei].kind != NoteEventKind::note_on) {
+      continue;
+    }
+    // Apart from the matching below: there, each note is heard only once.
+    for (size_t ni = start_ni;
+         ni < score_->notes.size() && score_->notes[ni].start_tick <= max_tick;
+         ++ni) {
+      const auto m = match_note(score_->notes[ni], events[ei]);
+      if (m.matched &&
+          m.weight > specificity_weight(MatchRule::instrument_only)) {
+        res.explained[ei] = true;
+        break;
+      }
+    }
+  }
+
   for (const auto &ev : events) {
+    // The end of a note carries its signature, but it is not that note again.
+    if (ev.kind != NoteEventKind::note_on) {
+      continue;
+    }
     bool matched_this_event = false;
     for (size_t ni = start_ni; ni < score_->notes.size(); ++ni) {
       const auto &sn = score_->notes[ni];
@@ -279,6 +390,7 @@ TrackerStepResult ScoreTracker::process_frame(
         any_matched_at_cursor = true;
         matched_weight_at_cursor += m.weight;
         matched_score_tick = sn.start_tick;
+        ++provisional_notes_;
         for (size_t pi = 0; pi < parts_.size(); ++pi) {
           if (parts_[pi].part_id == sn.part_id) {
             part_matched[pi] = true;
@@ -316,7 +428,7 @@ TrackerStepResult ScoreTracker::process_frame(
     res.active_variant_index = tempo_.active_variant_index();
   }
 
-  // 3. Re-open any closed dynamic part that received a matching note (RF-7.12).
+  // 3. A dynamic part that is out enters on its note (RF-5.5, RF-7.12).
   for (size_t pi = 0; pi < parts_.size(); ++pi) {
     if (!parts_[pi].active && part_matched[pi]) {
       parts_[pi].active = true;
@@ -327,15 +439,8 @@ TrackerStepResult ScoreTracker::process_frame(
           note_fulfilled_[ni] = true;
         }
       }
-      Decision pe;
-      pe.frame = frame;
-      pe.tick = frame_tick;
-      pe.lane = piece_ != nullptr ? piece_->lane : LaneKind::main_music;
-      pe.piece_id = owner_id_;
-      pe.part_id = parts_[pi].part_id;
-      pe.kind = DecisionKind::part_entry;
-      pe.score_tick = cursor_tick_;
-      res.decisions.push_back(std::move(pe));
+      res.decisions.push_back(
+          part_entry(frame, frame_tick, parts_[pi].part_id, cursor_tick_));
     }
   }
 
@@ -450,10 +555,14 @@ TrackerStepResult ScoreTracker::process_frame(
                   !res.in_written_rest;
 
   // 5. Check 250 ms deviation close (RF-7.4, RF-7.5).
-  const GameTick limit_ticks = deviation_limit_ticks();
+  // The opening note counts too: 3 more make the minimum evidence.
+  if (provisional_ && provisional_notes_ >= 3) {
+    provisional_ = false;
+  }
+  const GameTick limit_ticks = provisional_ ? 0 : deviation_limit_ticks();
   const bool missing_expired =
       first_missing_tick_.has_value() &&
-      (cursor_tick_ - *first_missing_tick_ > limit_ticks);
+      (provisional_ || cursor_tick_ - *first_missing_tick_ > limit_ticks);
   const bool unknown_excused_expired =
       unknown_excused_only_since_.has_value() &&
       (cursor_tick_ - *unknown_excused_only_since_ > limit_ticks);
@@ -539,6 +648,7 @@ TrackerStepResult ScoreTracker::process_frame(
           first_missing_tick_.reset();
           unknown_excused_only_since_.reset();
           relocation_.reset();
+          leave_parts_ahead(frame, frame_tick, res.decisions);
 
           Decision rel;
           rel.frame = frame;

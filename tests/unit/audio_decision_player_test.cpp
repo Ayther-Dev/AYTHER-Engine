@@ -124,6 +124,39 @@ const AudioMixCommand *find(const std::vector<AudioMixCommand> &cmds, Kind kind,
   return nullptr;
 }
 
+/// RF-5.1: a piece recognized 45 frames after its first note starts 45 frames
+/// into its recording, not at the beginning.
+void test_late_opening_is_in_time() {
+  const Catalog cat = catalog();
+  AudioDecisionPlayer player(cat);
+  Decision d = decision(DecisionKind::open_piece, "battle");
+  d.opening_elapsed = 45;
+  const auto cmds = player.apply(frame({d}));
+  const auto *start = find(cmds, Kind::start, "battle_lead");
+  check(start != nullptr && start->offset_samples == 480 + 45 * 800,
+        "a late opening starts in time with the first note");
+}
+
+/// The piece chosen in a tie was not the one playing: both sound together
+/// during the crossfade, and the new one enters where the music is.
+void test_correction_is_a_crossfade() {
+  const Catalog cat = catalog();
+  AudioDecisionPlayer player(cat);
+  (void)player.apply(frame({decision(DecisionKind::open_piece, "title")}));
+  Decision d = decision(DecisionKind::replace_piece, "battle");
+  d.opening_elapsed = 45;
+  d.fade_ms = 50;
+  const auto cmds = player.apply(frame({d}));
+  const auto *start = find(cmds, Kind::start, "battle_lead");
+  const bool faded_out =
+      std::any_of(cmds.begin(), cmds.end(), [](const AudioMixCommand &c) {
+        return c.kind == Kind::stop && c.fade_ms == 50;
+      });
+  check(start != nullptr && start->fade_ms == 50 &&
+            start->offset_samples == 480 + 45 * 800 && faded_out,
+        "a correction crossfades into its position");
+}
+
 void test_open_starts_fixed_parts() {
   const Catalog cat = catalog();
   AudioDecisionPlayer player(cat);
@@ -139,6 +172,18 @@ void test_open_starts_fixed_parts() {
         "the voice key is the Sequence's");
   check(player.playing("battle_lead") && !player.playing("battle_drums"),
         "the player knows what plays");
+}
+
+/// Only the main music is followed note by note: in another lane nothing would
+/// bring a dynamic part in, so it sounds from the start.
+void test_dynamic_parts_out_of_the_main_lane() {
+  const Catalog cat = catalog();
+  AudioDecisionPlayer player(cat);
+  Decision open = decision(DecisionKind::open_piece, "battle");
+  open.lane = LaneKind::secondary_music;
+  (void)player.apply(frame({open}));
+  check(player.playing("battle_lead") && player.playing("battle_drums"),
+        "an interruption starts all its parts");
 }
 
 void test_part_entry_and_close() {
@@ -471,9 +516,63 @@ void test_stop_all_and_reset() {
 
 } // namespace
 
+/// A melody over the piece whose score ended keeps sounding until its
+/// recording ends or the melody goes on; one that was cut stops.
+void test_melody_rings_out() {
+  std::vector<CatalogSequence> seqs;
+  std::vector<CatalogScore> scores;
+  for (const char *id : {"lead_a", "lead_b", "bells"}) {
+    CatalogScore sc;
+    sc.id = std::string("sc_") + id;
+    sc.capture_fps_num = 60;
+    sc.capture_fps_den = 1;
+    sc.notes.resize(1);
+    sc.notes.front().instrument = sc.id == "sc_bells" ? 2 : 1;
+    auto s = sequence(id, "", LaneKind::main_music);
+    s.independent = true;
+    s.score_id = sc.id;
+    seqs.push_back(s);
+    scores.push_back(sc);
+  }
+  const Catalog cat = Catalog::from_data("ring", 8, {}, seqs, scores);
+  const auto open = [](const char *id) {
+    return decision(DecisionKind::open_independent, "", id);
+  };
+  Decision end = decision(DecisionKind::close_piece, "", "lead_a");
+  end.rings_out = true;
+
+  AudioDecisionPlayer player(cat);
+  (void)player.apply(frame({open("lead_a")}));
+  auto cmds = player.apply(frame({end}, 1.0f, true, 100));
+  check(cmds.empty() && !player.playing("lead_a"),
+        "the end of the score does not stop the recording");
+  cmds = player.apply(frame({open("bells")}, 1.0f, true, 110));
+  check(find(cmds, Kind::stop, "lead_a") == nullptr,
+        "another instrument does not stop it");
+  cmds = player.apply(frame({open("lead_b")}, 1.0f, true, 120));
+  check(find(cmds, Kind::stop, "lead_a") != nullptr &&
+            find(cmds, Kind::stop, "bells") == nullptr,
+        "the same melody going on does");
+  end.sequence_id = "lead_b";
+  (void)player.apply(frame({end}, 1.0f, true, 200));
+  (void)player.apply(frame({}, 1.0f, false, 201)); // HD off
+  cmds = player.apply(frame({}, 1.0f, true, 300));
+  check(find(cmds, Kind::start, "lead_b") == nullptr,
+        "what was ringing does not come back");
+  end.sequence_id = "bells";
+  end.rings_out = false;
+  cmds = player.apply(frame({end}, 1.0f, true, 301));
+  check(find(cmds, Kind::stop, "bells") != nullptr,
+        "a melody that was cut stops");
+}
+
 int main() {
+  test_melody_rings_out();
+  test_late_opening_is_in_time();
+  test_correction_is_a_crossfade();
   test_open_starts_fixed_parts();
   test_part_entry_and_close();
+  test_dynamic_parts_out_of_the_main_lane();
   test_late_entry_coalesces_with_open();
   test_replace_and_close();
   test_restart_piece();

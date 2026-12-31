@@ -119,6 +119,18 @@ mod tests {
                     gain_eighth_db: 8,
                     lane: LaneKind::MainMusic,
                 }],
+                ext: CatalogExtensions {
+                    order: Some(OrderExtension {
+                        required: false,
+                        piece: vec![PieceOrder {
+                            id: "piece_boss".to_owned(),
+                            lanes: vec![OrderLane {
+                                sequences: vec!["seq_boss".to_owned()],
+                                repeat: Some([0, 0]),
+                            }],
+                        }],
+                    }),
+                },
             },
             scores: vec![Score {
                 id: "score_boss".to_owned(),

@@ -123,6 +123,7 @@ impl AytherAudioPackBuilder {
                     piece: Vec::new(),
                     sequence: Vec::new(),
                     soundfont: Vec::new(),
+                    ext: crate::audio_pack::types::CatalogExtensions::default(),
                 },
                 scores: Vec::new(),
             },

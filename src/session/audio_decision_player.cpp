@@ -1,6 +1,7 @@
 #include "session/audio_decision_player.h"
 
 #include "audio_recognition/late_entry.hpp"
+#include "audio_recognition/layers.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -83,7 +84,7 @@ AudioDecisionPlayer::voice_key(const std::string &sequence_id,
 bool AudioDecisionPlayer::playing(
     const std::string &sequence_id) const noexcept {
   return std::any_of(voices_.begin(), voices_.end(), [&](const Voice &v) {
-    return v.sequence_id == sequence_id;
+    return v.sequence_id == sequence_id && !v.ringing;
   });
 }
 
@@ -94,10 +95,12 @@ std::uint64_t AudioDecisionPlayer::position_of(
       catalog_.score_at(seq.score_index);
   if (score == nullptr)
     score = catalog_.find_score(seq.score_id);
-  const std::uint32_t num = score != nullptr ? score->capture_fps_num : 60U;
-  const std::uint32_t den = score != nullptr ? score->capture_fps_den : 1U;
+  if (score != nullptr)
+    return audio_recognition::compute_hd_sample_pos(
+        seq.entry_point_samples, *score, score_tick, rate_of(seq.hd_asset_path),
+        seq.correspondence_points);
   return audio_recognition::compute_hd_sample_pos(
-      seq.entry_point_samples, score_tick, rate_of(seq.hd_asset_path), num, den,
+      seq.entry_point_samples, score_tick, rate_of(seq.hd_asset_path), 60U, 1U,
       seq.correspondence_points);
 }
 
@@ -171,7 +174,7 @@ std::uint64_t AudioDecisionPlayer::variant_position(
     const audio_recognition::GameTick score_tick) const {
   // The variant recording follows the game's tempo: a score tick lasts
   // `ratio` game ticks in it. Its own correspondence points anchor it; with
-  // none, score tick 0 is its first sample.
+  // none, its first note is its first sample, like any recording's.
   const audio_recognition::CatalogScore *score =
       catalog_.score_at(seq.score_index);
   if (score == nullptr)
@@ -180,6 +183,9 @@ std::uint64_t AudioDecisionPlayer::variant_position(
   const std::uint64_t den = score != nullptr ? score->capture_fps_den : 1U;
   std::uint64_t anchor_tick = 0;
   std::uint64_t anchor_pos = 0;
+  if (variant.correspondence_points.empty() && score != nullptr &&
+      !score->notes.empty())
+    anchor_tick = (std::min)(score->notes.front().start_tick, score_tick);
   for (const auto &pt : variant.correspondence_points)
     if (pt.score_tick <= score_tick && pt.score_tick >= anchor_tick) {
       anchor_tick = pt.score_tick;
@@ -264,6 +270,31 @@ void AudioDecisionPlayer::start_sequence(
   voices_.push_back(std::move(v));
 }
 
+void AudioDecisionPlayer::open_sequence(
+    const CatalogSequence &seq, const audio_recognition::GameTick elapsed,
+    const std::uint32_t fade_ms, std::vector<AudioMixCommand> &out) {
+  start_sequence(seq, std::nullopt, fade_or(fade_ms, seq.fade_in_ms), false,
+                 out);
+  if (elapsed == 0 || voices_.empty() || voices_.back().sequence_id != seq.id)
+    return;
+  const audio_recognition::CatalogScore *score =
+      catalog_.score_at(seq.score_index);
+  const audio_recognition::GameTick first =
+      score != nullptr && !score->notes.empty()
+          ? score->notes.front().start_tick
+          : 0;
+  // From the entry point, by what the recording advances in that time.
+  Voice &v = voices_.back();
+  v.start_offset += position_of(seq, first + elapsed) - position_of(seq, first);
+  constexpr std::uint32_t kLateFadeMs = 5; // it does not start at its attack
+  v.fade_in_ms = fade_or(v.fade_in_ms, kLateFadeMs);
+  for (AudioMixCommand &c : out)
+    if (c.kind == AudioMixCommand::Kind::start && c.key == v.key) {
+      c.offset_samples = v.start_offset;
+      c.fade_ms = v.fade_in_ms;
+    }
+}
+
 void AudioDecisionPlayer::apply_tempo_change(
     const Decision &d, std::vector<AudioMixCommand> &out) {
   const std::string owner = d.piece_id.empty() ? d.sequence_id : d.piece_id;
@@ -327,6 +358,17 @@ void AudioDecisionPlayer::stop_voice_at(const std::size_t index,
   voices_.erase(voices_.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
+void AudioDecisionPlayer::stop_ringing(const CatalogSequence &next,
+                                       std::vector<AudioMixCommand> &out) {
+  for (std::size_t i = voices_.size(); i-- > 0;) {
+    if (!voices_[i].ringing || voices_[i].sequence_id == next.id)
+      continue; // a start of the same one replaces it
+    const auto *seq = catalog_.find_sequence(voices_[i].sequence_id);
+    if (seq == nullptr || audio_recognition::take_turns(catalog_, next, *seq))
+      stop_voice_at(i, kRestartFadeMs, out);
+  }
+}
+
 void AudioDecisionPlayer::stop_where(const std::string &piece_id,
                                      const std::string &sequence_id,
                                      const std::uint32_t fade_ms,
@@ -345,13 +387,14 @@ void AudioDecisionPlayer::stop_where(const std::string &piece_id,
 
 void AudioDecisionPlayer::stop_lane_pieces_except(
     const LaneKind lane, const std::string &keep_piece,
-    std::vector<AudioMixCommand> &out) {
+    const std::uint32_t fade_ms, std::vector<AudioMixCommand> &out) {
   for (std::size_t i = voices_.size(); i-- > 0;) {
     const Voice &v = voices_[i];
     if (v.lane != lane || v.piece_id.empty() || v.piece_id == keep_piece)
       continue;
     const auto *seq = catalog_.find_sequence(v.sequence_id);
-    stop_voice_at(i, seq != nullptr ? seq->fade_out_ms : 0U, out);
+    stop_voice_at(i, fade_or(fade_ms, seq != nullptr ? seq->fade_out_ms : 0U),
+                  out);
   }
 }
 
@@ -383,6 +426,7 @@ void AudioDecisionPlayer::filter_heard(const bool audible,
       out.push_back(std::move(c));
     }
     sounding_.clear();
+    std::erase_if(voices_, [](const Voice &v) { return v.ringing; });
     audible_ = false;
     return;
   }
@@ -431,14 +475,17 @@ AudioDecisionPlayer::apply(const audio_recognition::PipelineFrameResult &result,
     case DecisionKind::replace_piece: {
       // A new piece replaces the previous one of its lane (RF-1.2); a
       // restart starts its own parts again from the entry point (RF-5.3).
-      stop_lane_pieces_except(d.lane, d.piece_id, out);
+      // With `fade_ms`, both sound together for that time (a crossfade).
+      stop_lane_pieces_except(d.lane, d.piece_id, d.fade_ms, out);
       // A new pass is tracked afresh, at the score's tempo.
       tempo_.erase(d.piece_id);
       if (d.kind == DecisionKind::restart_piece)
         stop_where(d.piece_id, {}, kRestartFadeMs, out);
+      // Only the main music is followed note by note: elsewhere no decision
+      // would bring a dynamic part in, so it sounds from the start.
       for (const CatalogSequence *seq : sequences_of(d))
-        if (seq->fixed)
-          start_sequence(*seq, std::nullopt, seq->fade_in_ms, false, out);
+        if (seq->fixed || d.lane != LaneKind::main_music)
+          open_sequence(*seq, d.opening_elapsed, d.fade_ms, out);
       break;
     }
     case DecisionKind::late_entry:
@@ -470,12 +517,24 @@ AudioDecisionPlayer::apply(const audio_recognition::PipelineFrameResult &result,
       break;
     }
     case DecisionKind::close_piece:
+      if (d.rings_out) {
+        for (Voice &v : voices_)
+          v.ringing = v.ringing || v.sequence_id == d.sequence_id;
+        break;
+      }
+      stop_where(d.piece_id, d.sequence_id, d.fade_ms, out);
+      break;
     case DecisionKind::close_interruption:
     case DecisionKind::close_independent:
     case DecisionKind::start_crossfade:
       stop_where(d.piece_id, d.sequence_id, d.fade_ms, out);
       break;
     case DecisionKind::open_independent:
+      if (const auto *seq = catalog_.find_sequence(d.sequence_id)) {
+        stop_ringing(*seq, out);
+        open_sequence(*seq, d.opening_elapsed, d.fade_ms, out);
+      }
+      break;
     case DecisionKind::open_voice:
       if (const auto *seq = catalog_.find_sequence(d.sequence_id))
         start_sequence(*seq, std::nullopt, seq->fade_in_ms, false, out);

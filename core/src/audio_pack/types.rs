@@ -444,6 +444,56 @@ pub struct Score {
     pub loop_region: Option<ScoreLoop>,
 }
 
+/// Lanes a piece may have in `[ext.order]`.
+pub const MAX_ORDER_LANES_PER_PIECE: usize = 32;
+
+/// One lane of a piece in `[ext.order]`: the Sequences that take turns, in
+/// order. The same one may appear several times.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderLane {
+    /// Sequence ids, in the order they play.
+    pub sequences: Vec<String>,
+    /// First and last index of the run that repeats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<[u32; 2]>,
+}
+
+/// The order of an authored piece in `[ext.order]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PieceOrder {
+    /// The authored piece. It names no `[[piece]]`: its sections may each be one.
+    pub id: String,
+    /// The first lane holds the sections; the others sound over them.
+    pub lanes: Vec<OrderLane>,
+}
+
+/// `[ext.order]`: a hint that breaks ties, never a rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderExtension {
+    /// Whether a reader that does not know it must reject the pack.
+    pub required: bool,
+    /// One entry per authored piece with an order.
+    #[serde(default)]
+    pub piece: Vec<PieceOrder>,
+}
+
+/// The `[ext.*]` tables this version reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogExtensions {
+    /// `[ext.order]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<OrderExtension>,
+}
+
+impl CatalogExtensions {
+    fn is_empty(&self) -> bool {
+        self.order.is_none()
+    }
+}
+
 /// Parsed `audio/catalog.toml` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioCatalog {
@@ -461,6 +511,9 @@ pub struct AudioCatalog {
     /// `[[soundfont]]` entries.
     #[serde(default)]
     pub soundfont: Vec<SoundFontAssignment>,
+    /// The known `[ext.*]` tables.
+    #[serde(default, skip_serializing_if = "CatalogExtensions::is_empty")]
+    pub ext: CatalogExtensions,
 }
 
 /// Complete v2 audio pack (catalog + binary scores).

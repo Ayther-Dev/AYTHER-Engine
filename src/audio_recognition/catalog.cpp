@@ -199,6 +199,27 @@ Catalog Catalog::from_ffi(const AytherAudioPack *pack) {
     cat.scores_.push_back(std::move(sc));
   }
 
+  const uint32_t order_lanes = ayther_audio_pack_order_lane_count(pack);
+  for (uint32_t i = 0; i < order_lanes; ++i) {
+    AytherAudioPackOrderLaneInfo info{};
+    if (!ayther_audio_pack_order_lane_at(pack, i, &info)) {
+      continue;
+    }
+    CatalogOrderLane lane;
+    lane.piece_id = info.piece_id;
+    lane.lane = info.lane;
+    if (info.has_repeat != 0) {
+      lane.repeat = {info.repeat_first, info.repeat_last};
+    }
+    for (uint32_t b = 0; b < info.block_count; ++b) {
+      std::string id(ayther_audio_pack_order_block_at(pack, i, b, nullptr, 0),
+                     '\0');
+      ayther_audio_pack_order_block_at(pack, i, b, id.data(), id.size() + 1);
+      lane.sequences.push_back(std::move(id));
+    }
+    cat.order_.push_back(std::move(lane));
+  }
+
   cat.resolve_cross_indices();
   return cat;
 }
@@ -207,13 +228,15 @@ Catalog Catalog::from_data(std::string content_identity,
                            const uint8_t effects_limit,
                            std::vector<CatalogPiece> pieces,
                            std::vector<CatalogSequence> sequences,
-                           std::vector<CatalogScore> scores) {
+                           std::vector<CatalogScore> scores,
+                           std::vector<CatalogOrderLane> order) {
   Catalog cat;
   cat.content_identity_ = std::move(content_identity);
   cat.effects_limit_ = effects_limit;
   cat.pieces_ = std::move(pieces);
   cat.sequences_ = std::move(sequences);
   cat.scores_ = std::move(scores);
+  cat.order_ = std::move(order);
   for (size_t i = 0; i < cat.pieces_.size(); ++i) {
     cat.piece_index_[cat.pieces_[i].id] = i;
     const uint8_t lane = static_cast<uint8_t>(cat.pieces_[i].lane);
@@ -232,6 +255,11 @@ Catalog Catalog::from_data(std::string content_identity,
 }
 
 void Catalog::resolve_cross_indices() {
+  for (size_t i = 0; i < order_.size(); ++i) {
+    for (const auto &id : order_[i].sequences) {
+      order_index_.emplace(id, i);
+    }
+  }
   for (auto &p : pieces_) {
     if (const auto it = score_index_.find(p.score_id);
         it != score_index_.end()) {
@@ -281,6 +309,12 @@ const CatalogSequence *Catalog::find_sequence(const std::string &id) const {
 const CatalogScore *Catalog::find_score(const std::string &id) const {
   const auto it = score_index_.find(id);
   return it == score_index_.end() ? nullptr : &scores_[it->second];
+}
+
+const CatalogOrderLane *
+Catalog::order_lane_of(const std::string &sequence_id) const {
+  const auto it = order_index_.find(sequence_id);
+  return it == order_index_.end() ? nullptr : &order_[it->second];
 }
 
 std::string Catalog::export_catalog_toml(const AytherAudioPack *pack) {

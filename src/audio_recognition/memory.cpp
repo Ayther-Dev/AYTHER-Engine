@@ -127,8 +127,9 @@ ResumptionResult AudioMemoryStore::try_resume(
   // Filter events to channels owned by this piece/sequence if a mask is set.
   std::vector<NoteEvent> relevant_events;
   for (const auto &ev : events) {
-    if (mem.channels_mask == 0u ||
-        (mem.channels_mask & ayther_chan_bit(ev.chip, ev.channel)) != 0u) {
+    if (ev.kind == NoteEventKind::note_on &&
+        (mem.channels_mask == 0u ||
+         (mem.channels_mask & ayther_chan_bit(ev.chip, ev.channel)) != 0u)) {
       relevant_events.push_back(ev);
     }
   }
@@ -142,21 +143,19 @@ ResumptionResult AudioMemoryStore::try_resume(
   // disambiguate using the next arriving note(s) by completeness (RF-8.2).
   if (ambiguous_.has_value() && ambiguous_->owner_id == owner_id) {
     for (size_t ci = 0; ci < ambiguous_->candidate_ticks.size(); ++ci) {
-      const GameTick next_expected =
-          ambiguous_->candidate_ticks[ci] +
-          (current_frame_tick > mem.closed_frame_tick ? 1 : 0);
-      for (const auto &sn : mem.score->notes) {
-        if (sn.start_tick < ambiguous_->candidate_ticks[ci]) {
-          continue;
-        }
-        for (const auto &ev : relevant_events) {
-          const auto m = match_note(sn, ev);
-          if (m.matched && sn.start_tick >= ambiguous_->candidate_ticks[ci] &&
-              sn.start_tick <= next_expected + 60) {
-            ambiguous_->weights[ci] += m.weight;
-            ambiguous_->candidate_ticks[ci] = sn.start_tick;
+      // Where this position is by now: it moved with the game since the note
+      // that made it a candidate.
+      const GameTick now = ambiguous_->candidate_ticks[ci] +
+                           (current_frame_tick - ambiguous_->observed_tick);
+      for (const auto &ev : relevant_events) {
+        uint64_t best = 0;
+        for (const auto &sn : mem.score->notes) {
+          if (tick_near(sn.start_tick, now, tolerance_ticks_)) {
+            const auto m = match_note(sn, ev);
+            best = std::max<uint64_t>(best, m.matched ? m.weight : 0u);
           }
         }
+        ambiguous_->weights[ci] += best;
       }
     }
     size_t best_ci = 0;
@@ -170,7 +169,9 @@ ResumptionResult AudioMemoryStore::try_resume(
       }
     }
     if (!tied && ambiguous_->weights[best_ci] > 0) {
-      const GameTick chosen_tick = ambiguous_->candidate_ticks[best_ci];
+      const GameTick chosen_tick =
+          ambiguous_->candidate_ticks[best_ci] +
+          (current_frame_tick - ambiguous_->observed_tick);
       res.resumed = true;
       res.owner_id = mem.owner_id;
       res.is_piece = mem.is_piece;
@@ -178,8 +179,7 @@ ResumptionResult AudioMemoryStore::try_resume(
       res.score_tick = chosen_tick;
       res.fade_ms = 5;
       res.hd_sample_pos = compute_hd_sample_pos(
-          mem.entry_point_samples, chosen_tick, mem.sample_rate,
-          mem.score->capture_fps_num, mem.score->capture_fps_den,
+          mem.entry_point_samples, *mem.score, chosen_tick, mem.sample_rate,
           mem.correspondence_points);
       Decision d;
       d.frame = frame;
@@ -273,8 +273,9 @@ ResumptionResult AudioMemoryStore::try_resume(
   }
 
   if (matched_ticks.size() > 1) {
-    ambiguous_ = AmbiguousCandidate{owner_id, std::move(matched_ticks),
-                                    std::move(matched_weights)};
+    ambiguous_ =
+        AmbiguousCandidate{owner_id, std::move(matched_ticks),
+                           std::move(matched_weights), current_frame_tick};
     res.ambiguous_waiting = true;
     return res;
   }
@@ -302,10 +303,9 @@ ResumptionResult AudioMemoryStore::try_resume(
                           mem.score->capture_fps_den);
     }
   } else {
-    res.hd_sample_pos = compute_hd_sample_pos(
-        mem.entry_point_samples, chosen_tick, mem.sample_rate,
-        mem.score->capture_fps_num, mem.score->capture_fps_den,
-        mem.correspondence_points);
+    res.hd_sample_pos =
+        compute_hd_sample_pos(mem.entry_point_samples, *mem.score, chosen_tick,
+                              mem.sample_rate, mem.correspondence_points);
   }
 
   Decision d;

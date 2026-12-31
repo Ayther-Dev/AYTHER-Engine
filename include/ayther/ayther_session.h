@@ -1104,12 +1104,15 @@ public:
   /// Incremental (non-blocking) version of `export_audio_event_wav` /
   /// `export_channel_wav`: shares `step_preview_audio_span` &
   /// `cancel_preview_audio_span` to render the span in time-budgeted chunks.
+  /// The file lasts exactly its frames, so spans that follow each other join
+  /// without a gap. `ring_out`: the `tail` is only what still sounds of the
+  /// last notes; it ends with them or with another note on their channels.
   void
   start_export_audio_wav(const AytherRecording &rec, uint32_t start,
                          uint32_t end, const char *wav_path, uint32_t tail = 0,
                          uint32_t solo_mask = 0,
                          const std::vector<uint64_t> *member_sigs = nullptr,
-                         uint32_t max_win = 18000u);
+                         uint32_t max_win = 18000u, bool ring_out = false);
   AudioSpanPreviewStatus step_preview_audio_span(double budget_ms = 8.0);
   void cancel_preview_audio_span();
   /// TRANSPORT state (the app sets it per frame): the assigned HD sounds
@@ -1640,6 +1643,11 @@ public:
   /// span of the Sequence timeline when the HD is longer than the events. 0 if
   /// it cannot be read/decoded. It needs no audio device.
   uint32_t audio_asset_frames(const char *path) const;
+  /// Decodes an HD disk asset (WAV/OGG/FLAC) to S16 stereo 44100 PCM, the
+  /// format of `play_pcm`, so an editor can mix several into one preview.
+  /// Returns the stereo frames; 0 if it cannot be read. It needs no audio
+  /// device.
+  size_t decode_audio_asset(const char *path, std::vector<int16_t> &out) const;
 
   // -- Recording + replay (R7) -----------------------------------------------
   // record_start() snapshots the current state as the take's initial frame and

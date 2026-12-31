@@ -17,6 +17,10 @@ struct CandidateScore {
   uint32_t lead_instants = 0;
   bool in_resume_window = false;
   uint8_t priority = 0;
+  /// The author's order says that it comes now (D-33). Then it counts with the
+  /// highest priority of the sections it takes turns with.
+  bool expected_next = false;
+  uint8_t turns_priority = 0;
 };
 
 /// The criterion that separated two candidates.
@@ -25,6 +29,7 @@ enum class RankCriterion : uint8_t {
   completeness,
   fulfilled_weight,
   resume_window,
+  order,
   priority,
   piece_id,
 };
@@ -44,7 +49,7 @@ struct RankResult {
 /// 1. completeness (`fulfilled_weight / total_weight`)
 /// 2. `fulfilled_weight`
 /// 3. `in_resume_window`
-/// 4. `priority`
+/// 4. `priority`, with `expected_next` ahead of the ones it takes turns with
 /// 5. `piece_id` (deterministic tie-break)
 /// Returns > 0 if `a` ranks strictly higher than `b`, < 0 if lower, 0 if
 /// identical.

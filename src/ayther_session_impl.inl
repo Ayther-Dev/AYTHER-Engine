@@ -1514,6 +1514,9 @@ struct AytherSession::Impl {
   bool cap_collect = false;
   std::vector<int16_t> cap_pcm;
 
+  /// The presented image, kept while a capture runs the machine again: the
+  /// provider may resize or reuse the memory `snap` points to.
+  std::vector<uint8_t> held_frame;
   // Framebuffer snapshot set by the video callback during run_frame().
   struct Snap {
     const void *data = nullptr;
@@ -3068,8 +3071,35 @@ struct AytherSession::Impl {
                ? 0u
                : static_cast<uint32_t>(voice_prime_offsets.size() - 1);
   }
+  /// What take the cache is of, by content: the caller reuses the same object
+  /// for another take, and calls `replay_reset` for the same one.
+  uint64_t voice_prime_id = 0;
+  static uint64_t voice_take_id(const AytherRecording &rec) {
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&](const void *data, size_t n) {
+      const auto *p = static_cast<const uint8_t *>(data);
+      for (size_t i = 0; i < n; ++i)
+        h = (h ^ p[i]) * 1099511628211ull;
+    };
+    const uint32_t frames = rec.frame_count();
+    mix(&frames, sizeof(frames));
+    mix(rec.inputs.data(), rec.inputs.size() * sizeof(rec.inputs[0]));
+    mix(rec.initial_state.data(), rec.initial_state.size());
+    return h;
+  }
+  /// Makes `rec` the owner of the cache, and keeps what is cached if it is the
+  /// same take.
+  void voice_prime_claim(const AytherRecording &rec) {
+    if (voice_prime_rec == static_cast<const void *>(&rec))
+      return;
+    if (!voice_prime_offsets.empty() && voice_prime_id == voice_take_id(rec))
+      voice_prime_rec = &rec;
+    else
+      voice_prime_reset(rec);
+  }
   void voice_prime_reset(const AytherRecording &rec) {
     voice_prime_rec = &rec;
+    voice_prime_id = voice_take_id(rec);
     voice_prime_writes.clear();
     voice_prime_offsets.assign(1, 0u);
     voice_prime_capped = false;
@@ -3115,8 +3145,7 @@ struct AytherSession::Impl {
   void voice_prime_build(const AytherRecording &rec, uint32_t upto,
                          uint32_t start,
                          const std::vector<uint8_t> *start_state) {
-    if (voice_prime_rec != &rec)
-      voice_prime_reset(rec);
+    voice_prime_claim(rec);
     const uint32_t n = rec.frame_count();
     if (upto > n)
       upto = n;
@@ -3197,18 +3226,22 @@ struct AytherSession::Impl {
     // son 18.000 frames de sintesis). Con dos segundos alcanza: es varias
     // veces el attack+decay mas largo del YM2612, asi que la envolvente
     // llega al mismo sustain que llegaria emulando desde el principio.
-    const uint32_t warm =
-        last < kVoicePrimeRenderFrames ? last : kVoicePrimeRenderFrames;
-    const uint32_t cut = last - warm;
+    voice_prime_mirror(voice_router.mirror(), last);
+  }
+
+  /// Leaves a mirror that starts from zero as the take has it at `last`.
+  void voice_prime_mirror(ChipMirror &mirror, uint32_t last) const {
+    const uint32_t cut =
+        last - (std::min)(last, uint32_t{kVoicePrimeRenderFrames});
     for (uint32_t i = 0; i < last; ++i) {
       const uint32_t a = voice_prime_offsets[i];
       const uint32_t b = voice_prime_offsets[i + 1];
       if (b <= a)
         continue;
       if (i < cut)
-        voice_router.mirror().prime_frame(voice_prime_writes.data() + a, b - a);
+        mirror.prime_frame(voice_prime_writes.data() + a, b - a);
       else
-        voice_router.mirror().run_frame(voice_prime_writes.data() + a, b - a);
+        mirror.run_frame(voice_prime_writes.data() + a, b - a);
     }
   }
 
@@ -3312,11 +3345,7 @@ struct AytherSession::Impl {
     router.set_policy(&pol);
     const double sfps = emu_fps();
     router.mirror().set_pal(sfps > 1.0 && sfps < 55.0);
-    for (uint32_t i = 0; i < start; ++i) {
-      const uint32_t a = voice_prime_offsets[i], b = voice_prime_offsets[i + 1];
-      if (b > a)
-        router.mirror().prime_frame(voice_prime_writes.data() + a, b - a);
-    }
+    voice_prime_mirror(router.mirror(), start);
     StreamResampler rs;
     rs.set_rates(router.mirror().rate(), 44100.0);
 
@@ -3444,6 +3473,8 @@ struct AytherSession::Impl {
                0.0f);
     rs.push(blk.data(), blk.size() / 2);
     flush_avail();
+    // That frame is only for the filter: the export lasts what it covers.
+    fit_span(out, start, last);
 
     for (auto &[_, sy] : osy)
       if (sy)
@@ -3469,10 +3500,14 @@ struct AytherSession::Impl {
   ///
   /// Devuelve false (→ el caller cae al camino viejo de captura) si no hay
   /// aislamiento pedido, el router está apagado o la toma no tiene cache.
+  static constexpr uint32_t kPreviewTailFrames = 15; // = kMuteTailFrames ()
+  /// A file keeps the release of a note until another one takes its channel.
+  static constexpr uint32_t kWholeTail = 1u << 30;
   std::vector<uint32_t>
   build_seq_gate_per_frame(uint32_t start, uint32_t last,
-                           const std::vector<uint64_t> *member_sigs) const {
-    constexpr uint32_t kTail = 15; // = kMuteTailFrames ()
+                           const std::vector<uint64_t> *member_sigs,
+                           uint32_t tail = kPreviewTailFrames,
+                           uint32_t span_end = UINT32_MAX) const {
     if (last <= start || !member_sigs || member_sigs->empty() ||
         audio_events.empty())
       return {};
@@ -3481,9 +3516,21 @@ struct AytherSession::Impl {
         foreign_m(nframes, 0), fdac_m(nframes, 0);
     std::unordered_set<uint64_t> member_set(member_sigs->begin(),
                                             member_sigs->end());
+    // The same note again after the end of the span is not its own any more.
+    const auto own = [&](const AytherAudioEvent &e) {
+      return e.start_frame < span_end && member_set.count(e.signature) != 0;
+    };
+    // The release of a note lasts until something else takes its channel, and
+    // does not come back when that ends.
+    std::unordered_map<uint32_t, std::vector<uint32_t>> taken;
+    for (const AytherAudioEvent &e : audio_events)
+      if (!own(e))
+        taken[chan_bit(e.chip, e.channel)].push_back(e.start_frame);
+    for (auto &[_, starts] : taken)
+      std::sort(starts.begin(), starts.end());
     for (const AytherAudioEvent &e : audio_events) {
       const uint16_t bit = static_cast<uint16_t>(chan_bit(e.chip, e.channel));
-      if (member_set.count(e.signature)) {
+      if (own(e)) {
         const uint32_t a0 = (std::max)(e.start_frame, start);
         const uint32_t a1 = (std::min)(e.end_frame, last - 1);
         if (e.start_frame <= e.end_frame && a0 <= a1) {
@@ -3491,7 +3538,14 @@ struct AytherSession::Impl {
             own_m[ff - start] |= bit;
         }
         const uint32_t t0 = (std::max)(e.end_frame + 1, start);
-        const uint32_t t1 = (std::min)(e.end_frame + kTail, last - 1);
+        uint32_t t1 = (std::min)(e.end_frame + tail, last - 1);
+        if (const auto it = taken.find(chan_bit(e.chip, e.channel));
+            it != taken.end()) {
+          const auto next = std::lower_bound(it->second.begin(),
+                                             it->second.end(), e.start_frame);
+          if (next != it->second.end())
+            t1 = (std::min)(t1, *next);
+        }
         if (t0 <= t1) {
           for (uint32_t ff = t0; ff <= t1; ++ff)
             tail_m[ff - start] |= bit;
@@ -3533,16 +3587,38 @@ struct AytherSession::Impl {
     uint32_t core_pos = 0;
     uint32_t core_end = 0;
     size_t max_frames = 44100u * 300u;
+    /// The writes it needs: a frame past the stretch, which the filter that
+    /// makes the last samples reaches into.
+    uint32_t prime_to() const {
+      return rec ? (std::min)(last + 1u, rec->frame_count()) : last;
+    }
     std::vector<uint8_t> saved_state;
     int64_t saved_replay_pos = -1;
-    std::unique_ptr<ChipMirror> mirror;
-    StreamResampler rs;
+    std::unique_ptr<session::AudioSpanRender> render;
     std::vector<int16_t> out_pcm;
     uint64_t cache_key = 0;
     std::string wav_out_path;
+    uint32_t span_end = 0; ///< one past the last frame, without the tail
+    bool ring_out = false;
     bool export_ok = false;
   };
   AudioSpanJob span_job;
+
+  /// PAL, as the chip mirror is told.
+  bool emu_pal() const noexcept {
+    const double fps = emu_fps();
+    return fps > 1.0 && fps < 55.0;
+  }
+
+  /// A WAV lasts what its frames last, whoever made the samples: the emulator
+  /// hands over blocks that can be a sample off at either end.
+  void fit_span(std::vector<int16_t> &pcm, uint32_t start,
+                uint32_t last) const {
+    const size_t want =
+        session::AudioSpanRender::span_samples(start, last, emu_pal()) * 2;
+    if (!pcm.empty())
+      pcm.resize(want, 0);
+  }
   struct AudioAnalysisJob {
     bool active = false;
     const AytherRecording *rec = nullptr;
@@ -3557,7 +3633,8 @@ struct AytherSession::Impl {
   bool preview_render_base(uint32_t start, uint32_t win, size_t max_frames,
                            uint32_t solo_mask,
                            const std::vector<uint64_t> *member_sigs,
-                           std::vector<int16_t> &out) {
+                           std::vector<int16_t> &out,
+                           uint32_t warm_frames = kVoicePrimeRenderFrames) {
     out.clear();
     const bool by_events =
         member_sigs && !member_sigs->empty() && !audio_events.empty();
@@ -3567,72 +3644,31 @@ struct AytherSession::Impl {
       return false; // coherencia con lo que se oye
     // : el caché es incremental — un export más allá de lo
     // construido lo extiende (offline: desde el savestate propio si está
-    // al final de lo construido, si no desde el inicio de la toma).
-    voice_prime_ensure(start + win);
+    // al final de lo construido, si no desde el inicio de la toma). Un frame
+    // más que el tramo: el filtro mira lo que sigue.
+    voice_prime_ensure(start + win + 1);
     if (voice_prime_capped || voice_prime_offsets.size() < 2)
       return false;
     const uint32_t cached =
         static_cast<uint32_t>(voice_prime_offsets.size() - 1);
     if (start >= cached)
       return false;
-    const uint32_t last = (std::min)(start + win, cached);
-
-    ChipMirror mirror;
-    const double sfps = emu_fps();
-    mirror.set_pal(sfps > 1.0 && sfps < 55.0);
-    for (uint32_t i = 0; i < start; ++i) {
-      const uint32_t a = voice_prime_offsets[i], b = voice_prime_offsets[i + 1];
-      if (b > a)
-        mirror.prime_frame(voice_prime_writes.data() + a, b - a);
-    }
-    StreamResampler rs;
-    rs.set_rates(mirror.rate(), 44100.0);
-
-    std::vector<float> blk, mixf;
-    auto flush_avail = [&]() {
-      const size_t avail = rs.available();
-      if (!avail || out.size() / 2 >= max_frames)
-        return;
-      mixf.assign(avail * 2, 0.0f);
-      rs.pull(mixf.data(), avail);
-      const size_t room = max_frames * 2 - out.size();
-      const size_t take = (std::min)(mixf.size(), room);
-      for (size_t i = 0; i < take; ++i) {
-        const int v = static_cast<int>(std::lrint(mixf[i] * 32767.0f));
-        out.push_back(static_cast<int16_t>(
-            v > 32767 ? 32767 : (v < -32768 ? -32768 : v)));
-      }
-    };
-
-    const std::vector<uint32_t> gate_per_frame =
-        by_events ? build_seq_gate_per_frame(start, last, member_sigs)
-                  : std::vector<uint32_t>{};
-    for (uint32_t f = start; f < last && out.size() / 2 < max_frames; ++f) {
-      const uint32_t a = voice_prime_offsets[f], b = voice_prime_offsets[f + 1];
-      mirror.run_frame(voice_prime_writes.data() + a, b - a);
-      const size_t ns = mirror.frame_samples();
-
-      const uint32_t gate = by_events ? gate_per_frame[f - start] : solo_mask;
-
-      blk.assign(ns * 2, 0.0f);
-      if (gate) {
-        for (int c = 0; c < ChipMirror::kChannels; ++c) {
-          if (!(gate & (1u << c)))
-            continue;
-          const float *ch = mirror.channel(c);
-          for (size_t i = 0; i < ns * 2; ++i)
-            blk[i] += ch[i];
-        }
-      }
-      rs.push(blk.data(), ns);
-      flush_avail();
-    }
-    // Colita del resampler: medio frame de lookahead — offline no hay
-    // próximo tick que la drene.
-    const double fps_drain = sfps > 1.0 ? sfps : 60.0;
-    blk.assign(static_cast<size_t>(mirror.rate() / fps_drain + 1.0) * 2, 0.0f);
-    rs.push(blk.data(), blk.size() / 2);
-    flush_avail();
+    session::AudioSpanRender::Span span;
+    span.start = start;
+    span.last = (std::min)(start + win, cached);
+    span.warm_frames = warm_frames;
+    span.max_samples = max_frames;
+    session::AudioSpanRender render(
+        span, emu_pal(), solo_mask,
+        by_events ? build_seq_gate_per_frame(
+                        start, span.last, member_sigs,
+                        warm_frames == session::AudioSpanRender::kWarmAll
+                            ? kWholeTail
+                            : kPreviewTailFrames)
+                  : std::vector<uint32_t>{});
+    while (!render.done())
+      render.step(voice_prime_writes.data(), voice_prime_offsets.data(),
+                  cached);
     // NO-VACUIDAD. El espejo puede devolver muestras y que sean TODAS CERO,
     // y hasta acá eso contaba como éxito: el caller se quedaba con el
     // silencio en vez de caer al core.
@@ -3649,11 +3685,10 @@ struct AytherSession::Impl {
     // el mismo span. Devolver «no pude» hace caer al camino del core, que
     // sí tiene el audio. Esto no INVENTA sonido: un span mudo de verdad
     // sigue mudo por el core; lo que deja de haber es un éxito vacío.
-    for (int16_t v : out)
-      if (v != 0)
-        return out.size() >= 2;
-    out.clear();
-    return false;
+    if (!render.audible())
+      return false;
+    out = std::move(render.pcm());
+    return true;
   }
 
   // -- LA PREGUNTA ÚNICA DEL MUTE () -----------------------------------

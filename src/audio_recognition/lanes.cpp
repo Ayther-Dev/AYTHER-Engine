@@ -138,8 +138,18 @@ void LaneRouter::build_lane_index() {
   score_lane_mask_.assign(scores.size(), 0u);
   score_id_to_idx_.clear();
   score_id_to_idx_.reserve(scores.size());
+  score_is_divided_.clear();
   for (size_t i = 0; i < scores.size(); ++i) {
     score_id_to_idx_.emplace(scores[i].id, i);
+    uint32_t part = 0;
+    bool divided = false;
+    for (const auto &n : scores[i].notes) {
+      if (n.part_id != 0u) {
+        divided = divided || (part != 0u && n.part_id != part);
+        part = n.part_id;
+      }
+    }
+    score_is_divided_.push_back(divided);
   }
   auto mark_lane = [&](const std::string &score_id, const LaneKind lane) {
     if (const auto it = score_id_to_idx_.find(score_id);
@@ -231,6 +241,7 @@ void LaneRouter::reset() {
   effects_.clear();
   voice_.reset();
   active_notes_.fill(std::nullopt);
+  held_notes_.fill(false);
   next_instance_id_ = 1;
 }
 
@@ -243,8 +254,12 @@ void LaneRouter::observe_note_events(const std::vector<NoteEvent> &events) {
     const size_t idx = static_cast<size_t>(slot);
     if (ev.kind == NoteEventKind::note_on) {
       active_notes_[idx] = ev;
+      held_notes_[idx] = false;
     } else if (ev.kind == NoteEventKind::note_change) {
       if (active_notes_[idx].has_value()) {
+        // Another pitch is another note of the game, played without a break.
+        held_notes_[idx] =
+            held_notes_[idx] && active_notes_[idx]->pitch == ev.pitch;
         active_notes_[idx]->pitch = ev.pitch;
         active_notes_[idx]->intensity_eighth_db = ev.intensity_eighth_db;
       } else {
@@ -252,6 +267,24 @@ void LaneRouter::observe_note_events(const std::vector<NoteEvent> &events) {
       }
     } else if (ev.kind == NoteEventKind::note_off) {
       active_notes_[idx].reset();
+      held_notes_[idx] = false;
+    }
+  }
+}
+
+void LaneRouter::hold_muted_notes() {
+  const auto any_mutes = [&](const std::vector<ActiveSequenceState> &list,
+                             const NoteEvent &note) {
+    return std::any_of(list.begin(), list.end(), [&](const auto &s) {
+      return sequence_mutes_note(s, note);
+    });
+  };
+  for (size_t i = 0; i < active_notes_.size(); ++i) {
+    if (active_notes_[i].has_value() &&
+        ((main_piece_.has_value() &&
+          any_mutes(main_piece_->active_parts, *active_notes_[i])) ||
+         any_mutes(independents_, *active_notes_[i]))) {
+      held_notes_[i] = true;
     }
   }
 }
@@ -425,6 +458,25 @@ LaneRouter::open_independent(const uint32_t frame, const GameTick tick,
   d.reason = DecisionReason::independent_coexists;
   out.push_back(std::move(d));
   return out;
+}
+
+std::vector<bool>
+LaneRouter::notes_of_main_piece(const std::vector<NoteEvent> &events) const {
+  std::vector<bool> out(events.size(), false);
+  const CatalogPiece *piece = main_piece_.has_value()
+                                  ? catalog_.find_piece(main_piece_->piece_id)
+                                  : nullptr;
+  for (size_t i = 0; piece != nullptr && i < events.size(); ++i) {
+    out[i] = events[i].kind == NoteEventKind::note_on &&
+             score_matches_note(piece->score_id, events[i]);
+  }
+  return out;
+}
+
+void LaneRouter::close_independent(const std::string &sequence_id) {
+  std::erase_if(independents_, [&](const ActiveSequenceState &s) {
+    return s.sequence_id == sequence_id;
+  });
 }
 
 std::vector<Decision> LaneRouter::open_effect(const uint32_t frame,
@@ -607,6 +659,8 @@ void LaneRouter::set_sequence_hd_active(const std::string &sequence_id,
 void LaneRouter::set_main_tempo_fallback(const bool fallback) {
   if (!main_piece_.has_value())
     return;
+  if (fallback)
+    release_held_notes();
   const auto *piece = catalog_.find_piece(main_piece_->piece_id);
   for (auto &part : main_piece_->active_parts) {
     const auto *seq = catalog_.find_sequence(part.sequence_id);
@@ -708,17 +762,80 @@ bool LaneRouter::score_uses_instrument(const std::string &score_id,
       });
 }
 
+bool LaneRouter::part_plays_note(const CatalogSequence &seq,
+                                 const NoteEvent &observed) const {
+  if (!score_matches_note(seq.score_id, observed) &&
+      !score_uses_instrument(seq.score_id, observed)) {
+    return false;
+  }
+  const auto sit = score_id_to_idx_.find(seq.score_id);
+  if (!seq.part_id.has_value() || !score_is_divided_[sit->second]) {
+    return true;
+  }
+  // The closest notes of the score say whose it is: first the ones that match
+  // it, then the ones of its instrument, and among them the ones on its
+  // channel, for two parts that play the same.
+  int closest = -1;
+  bool own = false;
+  bool part_has_notes = false;
+  for (const auto &n : catalog_.score_at(sit->second)->notes) {
+    const bool of_part = n.part_id == *seq.part_id;
+    part_has_notes = part_has_notes || of_part;
+    const bool same_instrument =
+        n.chip == observed.chip && observed.instrument != 0u &&
+        (n.instrument == observed.instrument ||
+         std::any_of(n.variants.begin(), n.variants.end(), [&](const auto &v) {
+           return v.instrument == observed.instrument;
+         }));
+    const bool matches = match_note(n, observed).matched;
+    if (!matches && !same_instrument) {
+      continue;
+    }
+    const int closeness =
+        (matches ? 2 : 0) +
+        (n.chip == observed.chip && n.channel == observed.channel ? 1 : 0);
+    if (closeness > closest) {
+      closest = closeness;
+      own = false;
+    }
+    // A note of no part belongs to all of them.
+    own = own || (closeness == closest && (of_part || n.part_id == 0u));
+  }
+  return own || !part_has_notes;
+}
+
+bool LaneRouter::plays_without_hd(const NoteEvent &observed) const {
+  const auto silent = [&](const ActiveSequenceState &s) {
+    const auto *seq = catalog_.find_sequence(s.sequence_id);
+    return seq != nullptr && seq->hd_asset_path.empty() &&
+           score_matches_note(seq->score_id, observed);
+  };
+  const auto any = [&](const std::vector<ActiveSequenceState> &list) {
+    return std::any_of(list.begin(), list.end(), silent);
+  };
+  return (main_piece_.has_value() && any(main_piece_->active_parts)) ||
+         (secondary_piece_.has_value() &&
+          any(secondary_piece_->active_parts)) ||
+         any(independents_) || any(effects_) ||
+         (voice_.has_value() && silent(*voice_));
+}
+
 bool LaneRouter::sequence_mutes_note(const ActiveSequenceState &seq_state,
                                      const NoteEvent &observed) const {
   if (!seq_state.hd_playing && !seq_state.fading_out) {
     return false;
   }
   const auto *seq = catalog_.find_sequence(seq_state.sequence_id);
-  if (seq == nullptr) {
+  if (seq == nullptr || seq->hd_asset_path.empty()) {
     return false;
   }
-  return score_matches_note(seq->score_id, observed) ||
-         score_uses_instrument(seq->score_id, observed);
+  // Sharing an instrument is not enough to take a note that another one, whose
+  // original sounds, expects.
+  if (!score_matches_note(seq->score_id, observed) &&
+      plays_without_hd(observed)) {
+    return false;
+  }
+  return part_plays_note(*seq, observed);
 }
 
 std::optional<std::pair<LaneKind, std::string>>
@@ -882,8 +999,16 @@ FrameDecisions LaneRouter::evaluate_frame(
       muted = true;
     }
     // Outgoing crossfade mutes notes matching outgoing piece and NOT incoming
-    // piece (RF-1.3).
+    // piece (RF-1.3), except those of a part that has no HD to fade.
+    const auto fades = [&](const ActiveSequenceState &s) {
+      const auto *seq = catalog_.find_sequence(s.sequence_id);
+      return seq != nullptr && !seq->hd_asset_path.empty() &&
+             part_plays_note(*seq, ev);
+    };
     if (!muted && outgoing_main_piece != nullptr &&
+        (outgoing_main_crossfade_->active_parts.empty() ||
+         std::any_of(outgoing_main_crossfade_->active_parts.begin(),
+                     outgoing_main_crossfade_->active_parts.end(), fades)) &&
         score_matches_note(outgoing_main_piece->score_id, ev)) {
       const bool matches_incoming =
           incoming_main_piece != nullptr &&
@@ -927,8 +1052,9 @@ FrameDecisions LaneRouter::evaluate_frame(
   // Also mute channels whose already-sounding note belongs to an active HD
   // piece or sequence (e.g. notes started during the opening window, sustained
   // chords, PSG legato, or DAC).
-  for (const auto &active : active_notes_) {
-    if (active.has_value() && note_is_muted(*active)) {
+  for (size_t i = 0; i < active_notes_.size(); ++i) {
+    const auto &active = active_notes_[i];
+    if (active.has_value() && (held_notes_[i] || note_is_muted(*active))) {
       result.mute_mask |= ayther_chan_bit(active->chip, active->channel);
     }
   }

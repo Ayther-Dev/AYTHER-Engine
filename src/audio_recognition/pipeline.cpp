@@ -1,6 +1,15 @@
 #include "audio_recognition/pipeline.hpp"
 
+#include "audio_recognition/note_match.hpp"
+
+#include <algorithm>
+
 namespace ayther::audio_recognition {
+
+namespace {
+/// A dynamic part that enters after its attack (RF-5.5).
+constexpr uint32_t kPartEntryFadeMs = 5;
+} // namespace
 
 RecognitionPipeline::RecognitionPipeline(const Catalog &catalog,
                                          const uint32_t session_fps_num,
@@ -9,36 +18,122 @@ RecognitionPipeline::RecognitionPipeline(const Catalog &catalog,
                                          const GameTick tolerance_ticks)
     : catalog_(catalog), session_fps_num_(session_fps_num),
       session_fps_den_(session_fps_den), sample_rate_(sample_rate),
-      tolerance_ticks_(tolerance_ticks), opening_(catalog, tolerance_ticks),
-      lanes_(catalog, tolerance_ticks),
+      tolerance_ticks_(tolerance_ticks),
+      order_(std::make_unique<OrderTracker>(catalog)),
+      opening_(catalog, tolerance_ticks), lanes_(catalog, tolerance_ticks),
       late_entry_(catalog, session_fps_num, session_fps_den, sample_rate,
                   tolerance_ticks),
       memories_(tolerance_ticks),
-      game_volume_(session_fps_num, session_fps_den) {
+      game_volume_(session_fps_num, session_fps_den),
+      rivals_(catalog, session_fps_num, session_fps_den, tolerance_ticks),
+      layers_(catalog, session_fps_num, session_fps_den, tolerance_ticks,
+              *order_) {
+  opening_.set_order(order_.get());
   lifecycle_.state.pack_content_identity = catalog_.content_identity();
+}
+
+GameTick RecognitionPipeline::opening_elapsed(const std::string &piece_id,
+                                              const GameTick anchor_tick,
+                                              const GameTick frame_tick) const {
+  const CatalogPiece *piece = catalog_.find_piece(piece_id);
+  const CatalogScore *score =
+      piece != nullptr ? catalog_.find_score(piece->score_id) : nullptr;
+  if (score == nullptr || score->notes.empty() || frame_tick <= anchor_tick)
+    return 0;
+  // The cursor is for the next frame; this one is a frame before.
+  return opening_cursor(piece_id, anchor_tick + 1, frame_tick) -
+         score->notes.front().start_tick;
+}
+
+std::vector<bool> RecognitionPipeline::notes_heard_at(
+    const std::string &piece_id, const GameTick score_tick,
+    const std::vector<NoteEvent> &events) const {
+  const CatalogPiece *piece = catalog_.find_piece(piece_id);
+  const CatalogScore *score =
+      piece != nullptr ? catalog_.find_score(piece->score_id) : nullptr;
+  if (score == nullptr) {
+    return {};
+  }
+  std::vector<bool> heard(score->notes.size(), false);
+  for (size_t ni = 0; ni < heard.size(); ++ni) {
+    const auto &sn = score->notes[ni];
+    const GameTick apart = sn.start_tick > score_tick
+                               ? sn.start_tick - score_tick
+                               : score_tick - sn.start_tick;
+    heard[ni] =
+        apart <= tolerance_ticks_ &&
+        std::any_of(events.begin(), events.end(), [&](const NoteEvent &ev) {
+          return ev.kind == NoteEventKind::note_on &&
+                 match_note(sn, ev).matched;
+        });
+  }
+  return heard;
 }
 
 GameTick RecognitionPipeline::opening_cursor(const std::string &piece_id,
                                              const GameTick anchor_tick,
                                              const GameTick frame_tick) const {
   // The opening's first note sounded at game tick `anchor_tick`, which is
-  // the score's first tick: the tracker starts where the score is now, the
-  // game time since then in capture ticks (as the tracker advances).
+  // the score's first tick. The tracker first runs on the next frame, and
+  // compares before it advances: it starts where the score will be then, the
+  // game time since the anchor in capture ticks, rounded.
   const CatalogPiece *piece = catalog_.find_piece(piece_id);
   const CatalogScore *score =
       piece != nullptr ? catalog_.find_score(piece->score_id) : nullptr;
-  if (score == nullptr || score->notes.empty())
-    return 0;
-  const GameTick elapsed =
-      frame_tick > anchor_tick ? frame_tick - anchor_tick : GameTick{0};
-  uint64_t num = 1;
-  uint64_t den = 1;
-  if (score->capture_fps_num > 0 && score->capture_fps_den > 0 &&
-      session_fps_num_ > 0 && session_fps_den_ > 0) {
-    num = static_cast<uint64_t>(score->capture_fps_num) * session_fps_den_;
-    den = static_cast<uint64_t>(score->capture_fps_den) * session_fps_num_;
+  return score != nullptr ? score_cursor(*score, anchor_tick, frame_tick,
+                                         session_fps_num_, session_fps_den_)
+                          : 0;
+}
+
+void RecognitionPipeline::change_to_rival(const uint32_t frame,
+                                          const GameTick frame_tick,
+                                          const RivalSwitch &to,
+                                          std::vector<Decision> &decisions) {
+  constexpr uint32_t kDefaultCrossfadeMs = 50;
+  const CatalogPiece *piece = catalog_.find_piece(to.piece_id);
+  const CatalogScore *score =
+      piece != nullptr ? catalog_.find_score(piece->score_id) : nullptr;
+  if (score == nullptr || score->notes.empty() ||
+      !lanes_.main_piece().has_value()) {
+    return;
   }
-  return score->notes.front().start_tick + elapsed * num / den;
+  const std::string replaced = lanes_.main_piece()->piece_id;
+  lanes_.release_held_notes();
+  const uint32_t fade_ms =
+      piece->crossfade_ms > 0 ? piece->crossfade_ms : kDefaultCrossfadeMs;
+  const GameTick first = score->notes.front().start_tick;
+  memories_.on_piece_started(LaneKind::main_music, to.piece_id);
+  order_->undo_main();
+  order_->main_opened(to.piece_id);
+  auto p_decs =
+      lanes_.open_piece(frame, frame_tick, to.piece_id, true, fade_ms);
+  for (auto &d : p_decs) {
+    if (d.kind == DecisionKind::replace_piece) {
+      d.fade_ms = fade_ms;
+      d.score_tick = to.cursor_tick;
+      d.opening_elapsed = to.cursor_tick > first ? to.cursor_tick - first : 0;
+    }
+    decisions.push_back(std::move(d));
+  }
+  const uint64_t fps = session_fps_den_ > 0
+                           ? std::max(1U, session_fps_num_ / session_fps_den_)
+                           : 60U;
+  crossfade_end_tick_ = frame_tick + (fade_ms * fps + 999U) / 1000U;
+  main_tracker_.emplace(catalog_, to.piece_id, true, to.cursor_tick,
+                        session_fps_num_, session_fps_den_, tolerance_ticks_,
+                        lifecycle_.session_tempo.confirmed_ratio_q32);
+  main_tracker_->mark_opening_heard();
+  for (auto &d : main_tracker_->enter_heard_parts(frame, frame_tick, to.heard,
+                                                  to.cursor_tick, fade_ms)) {
+    decisions.push_back(std::move(d));
+  }
+  verifying_opening_ = false;
+  opening_.discard_windows_of(to.piece_id);
+  opening_.trust_single_notes();
+  late_entry_.reset();
+  if (trace_ != nullptr) {
+    trace_->push(trace_correction(frame, to, replaced));
+  }
 }
 
 void RecognitionPipeline::trace_frame(const uint32_t frame,
@@ -132,10 +227,16 @@ void RecognitionPipeline::reset() {
   memories_.on_state_restore_or_reset();
   game_volume_.reset();
   main_tracker_.reset();
+  verifying_opening_ = false;
+  rivals_.clear();
+  crossfade_end_tick_.reset();
+  layers_.reset();
+  order_->forget();
 }
 
 void RecognitionPipeline::on_game_reset() {
   reset();
+  order_->rewind();
   lifecycle_.on_game_reset();
 }
 
@@ -165,11 +266,50 @@ PipelineFrameResult RecognitionPipeline::process_frame(
   out.hd_playback_allowed = hd_enabled_ && lifecycle_.hd_playback_allowed();
 
   // 2. Active tracker step (RF-7).
+  std::vector<bool> explained; // RF-5.2
+  if (crossfade_end_tick_.has_value() && frame_tick >= *crossfade_end_tick_) {
+    lanes_.finish_main_crossfade();
+    crossfade_end_tick_.reset();
+  }
+  if (main_tracker_.has_value() && main_tracker_->is_active() &&
+      rivals_.watching()) {
+    if (const auto to = rivals_.process_frame(events); to.has_value()) {
+      change_to_rival(frame, frame_tick, *to, pending_decisions);
+    }
+  }
   if (main_tracker_.has_value() && main_tracker_->is_active()) {
+    const bool was_provisional = main_tracker_->is_provisional();
     auto step = main_tracker_->process_frame(
         frame, frame_tick, events, occupied_channels, lifecycle_.session_tempo);
+    // Its notes stopped coming, and one it tied with fits better.
+    if (step.closed && !step.end_of_score_tail) {
+      if (auto to = rivals_.concede(); to.has_value()) {
+        step.closed = false;
+        step.decisions.clear();
+        change_to_rival(frame, frame_tick, *to, pending_decisions);
+      }
+    }
+    const bool jumped = std::any_of(
+        step.decisions.begin(), step.decisions.end(), [](const Decision &d) {
+          return d.kind == DecisionKind::relocate ||
+                 d.kind == DecisionKind::loop_wrap;
+        });
     for (auto &d : step.decisions) {
       pending_decisions.push_back(std::move(d));
+    }
+    explained = std::move(step.explained);
+    if (verifying_opening_ && !opening_deviated_) {
+      opening_deviated_ = main_tracker_->last_missing_note() != nullptr;
+      for (size_t i = 0; i < events.size(); ++i) {
+        opening_deviated_ =
+            opening_deviated_ ||
+            (events[i].kind == NoteEventKind::note_on && events[i].trusted &&
+             !(i < explained.size() && explained[i]));
+      }
+    }
+    // It jumped inside its score: its rivals jump with it.
+    if (!step.closed && rivals_.watching() && jumped) {
+      rivals_.rebase(main_tracker_->cursor_tick());
     }
     // D-8: with no variant for the game's tempo and `no_variant = original`,
     // the HD goes and the original sounds, so the piece mutes nothing.
@@ -184,10 +324,21 @@ PipelineFrameResult RecognitionPipeline::process_frame(
         close_missing_ = *missing;
       }
     }
+    if (step.closed && step.end_of_score_tail) {
+      opening_.discard_explained_windows();
+      rivals_.clear();
+    }
     if (step.closed && lanes_.main_piece().has_value()) {
       const std::string closed_id = lanes_.main_piece()->piece_id;
       const auto *piece = catalog_.find_piece(closed_id);
-      if (piece != nullptr) {
+      if (!step.end_of_score_tail) {
+        lanes_.release_held_notes();
+      }
+      if (was_provisional && !step.end_of_score_tail) {
+        // It was not its start: there is nothing to come back to.
+        opening_.distrust_single_note(closed_id);
+        order_->undo_main();
+      } else if (piece != nullptr) {
         AudioMemoryEntry mem;
         mem.owner_id = closed_id;
         mem.is_piece = true;
@@ -203,13 +354,16 @@ PipelineFrameResult RecognitionPipeline::process_frame(
       }
       lanes_.close_piece(LaneKind::main_music, closed_id);
       main_tracker_.reset();
+      verifying_opening_ = false;
     }
   }
 
+  bool resume_pending = false;
   // 3. Resumption from memory when no main piece is active (RF-8.2).
   if (!lanes_.main_piece().has_value() && !memories_.entries().empty()) {
     const std::string mem_id = memories_.entries().front().owner_id;
     auto res = memories_.try_resume(frame, frame_tick, mem_id, events);
+    resume_pending = res.ambiguous_waiting || res.resumed;
     if (trace_ != nullptr) {
       const bool ambiguous_now =
           res.ambiguous_waiting && !resume_ambiguous_traced_;
@@ -229,6 +383,7 @@ PipelineFrameResult RecognitionPipeline::process_frame(
     if (res.resumed) {
       // The openings already heard are this same pass, not a new start.
       opening_.discard_windows_of(res.owner_id);
+      order_->main_found(res.owner_id);
       auto open_decs = lanes_.open_piece(frame, frame_tick, res.owner_id);
       for (auto &d : open_decs) {
         pending_decisions.push_back(std::move(d));
@@ -236,10 +391,22 @@ PipelineFrameResult RecognitionPipeline::process_frame(
       for (auto &d : res.decisions) {
         pending_decisions.push_back(std::move(d));
       }
-      main_tracker_.emplace(catalog_, res.owner_id, true, res.score_tick,
+      // It first runs on the next frame (see opening_cursor).
+      main_tracker_.emplace(catalog_, res.owner_id, true, res.score_tick + 1,
                             session_fps_num_, session_fps_den_,
                             tolerance_ticks_,
                             lifecycle_.session_tempo.confirmed_ratio_q32);
+      for (auto &d : main_tracker_->enter_heard_parts(
+               frame, frame_tick,
+               notes_heard_at(res.owner_id, res.score_tick, events),
+               res.score_tick, res.fade_ms)) {
+        pending_decisions.push_back(std::move(d));
+      }
+      if (rivals_.chosen_id() == res.owner_id) {
+        rivals_.rebase(res.score_tick + 1);
+      } else {
+        rivals_.clear();
+      }
     }
   }
 
@@ -247,12 +414,45 @@ PipelineFrameResult RecognitionPipeline::process_frame(
   const std::string active_main_id = lanes_.main_piece().has_value()
                                          ? lanes_.main_piece()->piece_id
                                          : std::string{};
-  const auto open_res =
-      opening_.process_frame(frame, frame_tick, events, active_main_id);
+  const auto open_res = opening_.process_frame(
+      frame, frame_tick, events, active_main_id, explained, resume_pending);
   for (const auto &ex : open_res.excess_decisions) {
     pending_decisions.push_back(ex);
   }
-  if (open_res.decided) {
+  // Late entry looks for the music's position when none is followed (RF-6),
+  // and also while the opening of the one followed is not verified: a single
+  // note may be another one inside the piece.
+  const bool following = lanes_.main_piece().has_value();
+  if (following && !verifying_opening_) {
+    late_entry_.reset();
+  }
+  const bool opens_music =
+      open_res.decided && open_res.lane == LaneKind::main_music;
+  // While every note is the expected one it only listens (D-32).
+  const bool listen_only =
+      following ? !opening_deviated_ : opens_music && open_res.provisional;
+  late_entry_.set_trace(listen_only ? nullptr : trace_);
+  LateEntryResult late_res;
+  if ((!following || verifying_opening_) &&
+      (!opens_music || open_res.provisional)) {
+    // Only pieces: an independent Sequence waits for its next start.
+    late_res = late_entry_.process_frame(frame, frame_tick, events,
+                                         LaneKind::main_music, true, false);
+  }
+  bool enter_late = late_res.decided && late_res.is_piece;
+  if (enter_late && following) {
+    const bool same = late_res.owner_id == active_main_id;
+    const GameTick at = main_tracker_->cursor_tick();
+    // The tracker already moved to the next frame.
+    const GameTick found = late_res.score_tick + 1;
+    const bool in_place =
+        same && (at > found ? at - found : found - at) <= tolerance_ticks_;
+    enter_late = !in_place && opening_deviated_ &&
+                 (same || main_tracker_->is_provisional());
+    verifying_opening_ = verifying_opening_ && !in_place;
+  }
+
+  if (open_res.decided && !(opens_music && enter_late)) {
     if (open_res.lane == LaneKind::effects) {
       for (const auto &seq : catalog_.sequences()) {
         if (seq.piece_id == open_res.piece_id || seq.id == open_res.piece_id) {
@@ -279,44 +479,101 @@ PipelineFrameResult RecognitionPipeline::process_frame(
       for (auto &d : p_decs) {
         d.decided_by_priority = open_res.decided_by_priority;
         d.candidate_count = open_res.candidate_count;
+        if (d.kind == DecisionKind::open_piece ||
+            d.kind == DecisionKind::replace_piece ||
+            d.kind == DecisionKind::restart_piece) {
+          d.opening_elapsed = opening_elapsed(open_res.piece_id,
+                                              open_res.anchor_tick, frame_tick);
+        }
         pending_decisions.push_back(std::move(d));
       }
       if (open_res.lane == LaneKind::main_music) {
+        order_->main_opened(open_res.piece_id);
         main_tracker_.emplace(
             catalog_, open_res.piece_id, true,
             opening_cursor(open_res.piece_id, open_res.anchor_tick, frame_tick),
             session_fps_num_, session_fps_den_, tolerance_ticks_,
             lifecycle_.session_tempo.confirmed_ratio_q32);
+        main_tracker_->mark_opening_heard();
+        const GameTick elapsed = opening_elapsed(
+            open_res.piece_id, open_res.anchor_tick, frame_tick);
+        const CatalogScore *score = catalog_.find_score(
+            catalog_.find_piece(open_res.piece_id)->score_id);
+        for (auto &d : main_tracker_->enter_heard_parts(
+                 frame, frame_tick, open_res.heard,
+                 score->notes.front().start_tick + elapsed,
+                 elapsed > 0 ? kPartEntryFadeMs : 0)) {
+          pending_decisions.push_back(std::move(d));
+        }
+        std::vector<RivalSeed> rivals;
+        for (const auto &r : open_res.rivals) {
+          rivals.push_back(
+              {r.piece_id,
+               opening_cursor(r.piece_id, r.anchor_tick, frame_tick), r.heard,
+               r.unexplained});
+        }
+        rivals_.start({open_res.piece_id, main_tracker_->cursor_tick(),
+                       open_res.heard, 0},
+                      rivals);
+        verifying_opening_ = open_res.provisional;
+        opening_deviated_ = false;
+        if (open_res.provisional) {
+          main_tracker_->set_provisional();
+        } else {
+          opening_.trust_single_notes();
+        }
       }
     }
-  } else if (!lanes_.main_piece().has_value()) {
-    // 5. Late entry when no main piece is active (RF-6).
-    const auto late_res = late_entry_.process_frame(frame, frame_tick, events,
-                                                    LaneKind::main_music);
-    if (late_res.decided && late_res.is_piece) {
-      // The openings already heard are this same pass, not a new start.
-      opening_.discard_windows_of(late_res.owner_id);
-      memories_.on_piece_started(late_res.lane, late_res.owner_id);
-      auto p_decs = lanes_.open_piece(frame, frame_tick, late_res.owner_id);
-      for (auto &d : p_decs) {
-        pending_decisions.push_back(std::move(d));
-      }
-      Decision ld;
-      ld.frame = frame;
-      ld.tick = frame_tick;
-      ld.lane = late_res.lane;
-      ld.piece_id = late_res.owner_id;
-      ld.kind = DecisionKind::late_entry;
-      ld.score_tick = late_res.score_tick;
-      ld.hd_sample_pos = late_res.hd_sample_pos;
-      ld.fade_ms = late_res.fade_ms;
-      pending_decisions.push_back(std::move(ld));
+  }
+  if (enter_late) {
+    // 5. Late entry (RF-6).
+    verifying_opening_ = false;
+    opening_.trust_single_notes();
+    // The openings already heard are this same pass, not a new start.
+    opening_.discard_windows_of(late_res.owner_id);
+    memories_.on_piece_started(late_res.lane, late_res.owner_id);
+    order_->main_found(late_res.owner_id);
+    auto p_decs = lanes_.open_piece(frame, frame_tick, late_res.owner_id);
+    for (auto &d : p_decs) {
+      pending_decisions.push_back(std::move(d));
+    }
+    Decision ld;
+    ld.frame = frame;
+    ld.tick = frame_tick;
+    ld.lane = late_res.lane;
+    ld.piece_id = late_res.owner_id;
+    ld.kind = DecisionKind::late_entry;
+    ld.score_tick = late_res.score_tick;
+    ld.hd_sample_pos = late_res.hd_sample_pos;
+    ld.fade_ms = late_res.fade_ms;
+    pending_decisions.push_back(std::move(ld));
 
-      main_tracker_.emplace(catalog_, late_res.owner_id, true,
-                            late_res.score_tick, session_fps_num_,
-                            session_fps_den_, tolerance_ticks_,
-                            lifecycle_.session_tempo.confirmed_ratio_q32);
+    main_tracker_.emplace(catalog_, late_res.owner_id, true,
+                          late_res.score_tick + 1, session_fps_num_,
+                          session_fps_den_, tolerance_ticks_,
+                          lifecycle_.session_tempo.confirmed_ratio_q32);
+    for (auto &d : main_tracker_->enter_heard_parts(
+             frame, frame_tick, late_res.heard, late_res.score_tick,
+             late_res.fade_ms)) {
+      pending_decisions.push_back(std::move(d));
     }
+    for (auto &r : late_res.rivals) {
+      ++r.cursor_tick; // they also run from the next frame
+    }
+    rivals_.start({late_res.owner_id, late_res.score_tick + 1, {}, 0},
+                  late_res.rivals);
+  }
+
+  // 5b. The Sequences that sound over the main piece (RF-1.9). The notes of a
+  // piece that opened on this frame are also its own.
+  if (!layers_.empty()) {
+    if (lanes_.main_piece().has_value() &&
+        lanes_.main_piece()->started_frame == frame) {
+      explained = lanes_.notes_of_main_piece(events);
+    }
+    layers_.process_frame(frame, frame_tick, events, std::move(explained),
+                          occupied_channels, lifecycle_.session_tempo, lanes_,
+                          pending_decisions, trace_);
   }
 
   (void)conditions;
@@ -325,6 +582,7 @@ PipelineFrameResult RecognitionPipeline::process_frame(
   lanes_.observe_note_events(events);
   out.frame_decisions = lanes_.evaluate_frame(frame, frame_tick, events,
                                               std::move(pending_decisions));
+  lanes_.hold_muted_notes();
   if (!out.hd_playback_allowed) {
     out.frame_decisions.mute_mask = 0u;
     for (auto &a : out.frame_decisions.attributions) {
@@ -339,6 +597,17 @@ PipelineFrameResult RecognitionPipeline::process_frame(
     out.frame_decisions.mute_mask |= out.soundfont.mute_mask;
   }
 
+  for (auto &deviation : order_->take_deviations()) {
+    if (trace_ != nullptr) {
+      AudioTraceRecord r;
+      r.frame = frame;
+      r.stage = AudioTraceStage::tracking;
+      r.code = "TRACE_OUT_OF_ORDER";
+      r.piece_id = std::move(deviation.id);
+      r.rival_id = std::move(deviation.expected);
+      trace_->push(std::move(r));
+    }
+  }
   if (trace_ != nullptr) {
     trace_frame(frame, events, out.frame_decisions, previous_main,
                 previous_voice);

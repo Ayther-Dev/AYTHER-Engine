@@ -199,6 +199,7 @@ add_library(ayther_engine STATIC EXCLUDE_FROM_ALL
     src/session/plane_set_match_v2.cpp
     src/session/recognition_v2.cpp
     src/session/audio_decision_player.cpp
+    src/session/audio_span_render.cpp
     src/session/audio_recognition_adapter.cpp
     src/session/recorded_observation.cpp
     src/ayther_session_impl.inl

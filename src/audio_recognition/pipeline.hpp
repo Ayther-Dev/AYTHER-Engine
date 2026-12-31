@@ -6,8 +6,11 @@
 #include "audio_recognition/game_volume.hpp"
 #include "audio_recognition/lanes.hpp"
 #include "audio_recognition/late_entry.hpp"
+#include "audio_recognition/layers.hpp"
 #include "audio_recognition/memory.hpp"
 #include "audio_recognition/opening.hpp"
+#include "audio_recognition/order.hpp"
+#include "audio_recognition/rivals.hpp"
 #include "audio_recognition/soundfont.hpp"
 #include "audio_recognition/trace.hpp"
 #include "audio_recognition/tracker.hpp"
@@ -16,6 +19,7 @@
 #include <ayther/engine/audio_observation_v2.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -58,6 +62,7 @@ public:
     trace_ = trace;
     opening_.set_trace(trace);
     late_entry_.set_trace(trace);
+    layers_.set_trace(trace);
   }
 
   void set_rewinding(bool rewinding) { lifecycle_.set_rewinding(rewinding); }
@@ -90,6 +95,21 @@ private:
   [[nodiscard]] GameTick opening_cursor(const std::string &piece_id,
                                         GameTick anchor_tick,
                                         GameTick frame_tick) const;
+  /// Score ticks from the first note of that opening to `frame_tick`.
+  [[nodiscard]] GameTick opening_elapsed(const std::string &piece_id,
+                                         GameTick anchor_tick,
+                                         GameTick frame_tick) const;
+
+  /// By note of the score of `piece_id`: whether `events` play it now, with
+  /// the score at `score_tick`.
+  [[nodiscard]] std::vector<bool>
+  notes_heard_at(const std::string &piece_id, GameTick score_tick,
+                 const std::vector<NoteEvent> &events) const;
+
+  /// Changes the followed piece for the rival the notes point to, with a
+  /// crossfade and at its own position. The new one runs from this frame.
+  void change_to_rival(uint32_t frame, GameTick frame_tick,
+                       const RivalSwitch &to, std::vector<Decision> &decisions);
 
   void trace_frame(uint32_t frame, const std::vector<NoteEvent> &events,
                    const FrameDecisions &decided,
@@ -105,6 +125,9 @@ private:
   bool hd_enabled_ = true;
   bool observation_enabled_ = false;
 
+  /// Where the music is in the author's order (D-33). On the heap: the
+  /// recognizers keep a pointer to it.
+  std::unique_ptr<OrderTracker> order_;
   OpeningRecognizer opening_;
   LaneRouter lanes_;
   LateEntryRecognizer late_entry_;
@@ -113,6 +136,18 @@ private:
   LiveSoundFontRouter soundfont_;
   AudioSessionLifecycle lifecycle_;
   std::optional<ScoreTracker> main_tracker_;
+  /// The main piece opened by fewer notes than the minimum evidence: late
+  /// entry keeps looking for where it is, in case that was not its start.
+  bool verifying_opening_ = false;
+  /// Since that opening, a note came that the piece does not expect, or one it
+  /// expects did not. Until then nothing else is a candidate (D-32).
+  bool opening_deviated_ = false;
+  /// The pieces the followed one tied with, followed at the same time.
+  RivalMonitor rivals_;
+  /// When the piece a rival replaced finishes fading out.
+  std::optional<GameTick> crossfade_end_tick_;
+  /// The independent Sequences that sound over the main piece (RF-1.9).
+  LayerRecognizer layers_;
 
   // Diagnosis only: nothing below takes part in a decision.
   TraceSink *trace_ = nullptr;

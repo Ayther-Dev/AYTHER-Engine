@@ -26,7 +26,7 @@ struct ChannelOccupation {
 struct TrackedPartState {
   uint32_t part_id = 0;
   bool fixed = true;
-  bool active = true;
+  bool active = true; ///< a dynamic part starts out of the piece
   std::optional<GameTick> first_missing_tick;
 };
 
@@ -41,6 +41,9 @@ struct TrackerStepResult {
   TempoMode tempo_mode = TempoMode::score_tempo;
   std::optional<size_t> active_variant_index;
   std::vector<Decision> decisions;
+  /// RF-5.2: for each event of the frame, whether the score expected that very
+  /// note now. Another note of the same instrument does not count.
+  std::vector<bool> explained;
 };
 
 /// Real-time score tracker for a piece or standalone sequence (M-8, A-5, A-7,
@@ -62,6 +65,20 @@ public:
                 const std::vector<ChannelOccupation> &occupied_channels,
                 SessionTempoState &session_tempo);
 
+  /// The notes before the start cursor made the piece open: they were heard,
+  /// and are not missing.
+  void mark_opening_heard() noexcept;
+  /// The piece starts to be followed at `score_tick` with `heard` (by note of
+  /// its score) already heard: the dynamic parts whose last note so far is
+  /// among them enter with it. The others enter on their next note (RF-5.5).
+  [[nodiscard]] std::vector<Decision>
+  enter_heard_parts(uint32_t frame, GameTick frame_tick,
+                    const std::vector<bool> &heard, GameTick score_tick,
+                    uint32_t fade_ms);
+  /// The piece opened with less than the minimum evidence: until it has it,
+  /// the first expected note that does not come closes it.
+  void set_provisional() noexcept { provisional_ = true; }
+  [[nodiscard]] bool is_provisional() const noexcept { return provisional_; }
   void set_hd_enabled(const bool enabled) noexcept { hd_enabled_ = enabled; }
   [[nodiscard]] bool hd_enabled() const noexcept { return hd_enabled_; }
 
@@ -91,6 +108,13 @@ private:
   [[nodiscard]] GameTick deviation_limit_ticks() const noexcept;
   void advance_cursor_one_frame() noexcept;
   void init_parts();
+  /// After a jump back in the score: a dynamic part whose first note is still
+  /// ahead leaves until it, instead of sounding before its time (RF-5.5).
+  void leave_parts_ahead(uint32_t frame, GameTick frame_tick,
+                         std::vector<Decision> &out);
+  [[nodiscard]] Decision part_entry(uint32_t frame, GameTick frame_tick,
+                                    uint32_t part_id,
+                                    GameTick score_tick) const;
 
   const Catalog &catalog_;
   std::string owner_id_;
@@ -105,8 +129,12 @@ private:
 
   bool active_ = true;
   bool hd_enabled_ = true;
+  bool provisional_ = false;
+  uint32_t provisional_notes_ = 0;
   GameTick cursor_tick_ = 0;
-  uint64_t cursor_frac_q32_ = 0;
+  /// Starts at half a tick, so the cursor rounds: at 59.92 against 60 fps the
+  /// first steps of 0.999 would otherwise leave it one tick behind.
+  uint64_t cursor_frac_q32_ = kQ32One / 2;
   GameTick max_score_tick_ = 0;
   size_t current_segment_idx_ = 0;
 

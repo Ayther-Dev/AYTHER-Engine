@@ -114,6 +114,9 @@ private:
     /// Kept by the model but silent: no variant for the game's tempo and
     /// `no_variant = original` (D-8 of spec 013).
     bool suppressed = false;
+    /// The model closed it at the end of its score: the recording ends by
+    /// itself, or when its melody goes on.
+    bool ringing = false;
   };
 
   /// How the HD audio of a piece or independent Sequence follows the game's
@@ -130,6 +133,11 @@ private:
                       std::optional<audio_recognition::GameTick> score_tick,
                       std::uint32_t fade_in_ms, bool new_copy,
                       std::vector<AudioMixCommand> &out);
+  /// Starts `seq` with its piece, `elapsed` score ticks after the piece's
+  /// first note: that far into the recording (RF-5.1).
+  void open_sequence(const audio_recognition::CatalogSequence &seq,
+                     audio_recognition::GameTick elapsed, std::uint32_t fade_ms,
+                     std::vector<AudioMixCommand> &out);
   void apply_tempo_change(const audio_recognition::Decision &d,
                           std::vector<AudioMixCommand> &out);
   [[nodiscard]] static std::string
@@ -145,10 +153,13 @@ private:
                    audio_recognition::GameTick score_tick) const;
   void stop_where(const std::string &piece_id, const std::string &sequence_id,
                   std::uint32_t fade_ms, std::vector<AudioMixCommand> &out);
+  void stop_ringing(const audio_recognition::CatalogSequence &next,
+                    std::vector<AudioMixCommand> &out);
   void stop_voice_at(std::size_t index, std::uint32_t fade_ms,
                      std::vector<AudioMixCommand> &out);
   void stop_lane_pieces_except(audio_recognition::LaneKind lane,
                                const std::string &keep_piece,
+                               std::uint32_t fade_ms,
                                std::vector<AudioMixCommand> &out);
   [[nodiscard]] std::uint64_t elapsed_position(const Voice &v) const;
   [[nodiscard]] std::uint32_t rate_of(const std::string &asset_path) const;

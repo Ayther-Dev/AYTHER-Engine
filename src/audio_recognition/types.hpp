@@ -114,6 +114,12 @@ struct Decision {
   /// of the variant in the Sequence's `tempo_variants` (-1 otherwise).
   TempoMode tempo_mode = TempoMode::score_tempo;
   int32_t variant_index = -1;
+  /// Opening of a music piece: score ticks from its first note to this frame.
+  /// The HD audio starts that far in, in time with the note (RF-5.1).
+  GameTick opening_elapsed = 0;
+  /// Closing of a Sequence that sounds over the piece because its score ended:
+  /// its recording is not stopped, so its last note rings as recorded.
+  bool rings_out = false;
 };
 
 struct NoteAttribution {

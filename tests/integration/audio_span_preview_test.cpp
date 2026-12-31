@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -119,6 +121,42 @@ int main() try {
   for (int guard = 0; !exp_status.done && guard < 128; ++guard)
     exp_status = session.step_preview_audio_span(1000.0);
   check(exp_status.done, "incremental WAV export finishes");
+
+  // A take exported before it plays gives the same file, and another take in
+  // the same object does not inherit the first one's sound.
+  const auto bytes = [](const std::filesystem::path &p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+  };
+  const auto export_to = [&](const ayther::AytherRecording &rec,
+                             const std::filesystem::path &p) {
+    std::error_code gone;
+    std::filesystem::remove(p, gone);
+    session.start_export_audio_wav(rec, 2, 16, p.string().c_str(), 0, 0x3FFu,
+                                   &sigs);
+    for (int guard = 0; guard < 128; ++guard)
+      if (session.step_preview_audio_span(1000.0).done)
+        break;
+    return bytes(p);
+  };
+  (void)session.replay_seek(take, 20);
+  const std::string played = export_to(take, wav1);
+  check(played.size() > 44, "the take exports after playing");
+  session.replay_reset();
+  check(export_to(take, wav2) == played,
+        "it exports the same after a reset, before it plays");
+  ayther::AytherRecording other = take;
+  session.replay_reset();
+  check(export_to(other, wav2) == played,
+        "it exports the same from another object with the same take");
+  for (auto &pad : other.inputs)
+    pad = static_cast<std::uint16_t>(~pad);
+  session.replay_reset();
+  const std::string swapped = export_to(other, wav2);
+  const ayther::AytherRecording fresh = other;
+  session.replay_reset();
+  check(export_to(fresh, wav1) == swapped,
+        "a take loaded in the same object exports as itself");
 
   // Blocking preview and capture helpers.
   session.preview_audio_span(take, 2, 12, 0u, nullptr, true);

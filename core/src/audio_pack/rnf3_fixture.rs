@@ -221,6 +221,7 @@ pub fn build_rnf3_max_pack() -> AudioPack {
             piece: vec![piece],
             sequence: all_sequences,
             soundfont: Vec::new(),
+            ext: crate::audio_pack::types::CatalogExtensions::default(),
         },
         scores,
     }
@@ -279,6 +280,7 @@ pub fn build_single_piece_pack(content_identity: &str, notes: Vec<ScoreNote>) ->
             piece: vec![piece],
             sequence: vec![sequence],
             soundfont: Vec::new(),
+            ext: crate::audio_pack::types::CatalogExtensions::default(),
         },
         scores: vec![Score {
             id: "score_single".to_owned(),

@@ -166,6 +166,15 @@ void test_late_entry_correspondence_and_exclusions() {
   // Nearest prior point is tick 60 (50000 samples) + 30 ticks (0.5 s = 24000
   // samples) = 74000.
   TEST_CHECK(pos == 74000);
+  // Without them, sample 0 is the first note, as when the piece opens.
+  CatalogScore late_start;
+  late_start.capture_fps_num = 60;
+  late_start.capture_fps_den = 1;
+  late_start.notes.resize(1);
+  late_start.notes.front().start_tick = 1;
+  TEST_CHECK(compute_hd_sample_pos(1000, late_start, 1, 48000, {}) == 1000);
+  TEST_CHECK(compute_hd_sample_pos(1000, late_start, 31, 48000, {}) == 25000);
+  TEST_CHECK(compute_hd_sample_pos(1000, late_start, 90, 48000, pts) == 74000);
 
   Catalog cat = build_late_entry_catalog();
   LateEntryRecognizer rec(cat, 60, 1, 48000, 2);
@@ -314,6 +323,45 @@ void test_memory_and_am_example() {
   TEST_CHECK(store.has_memory("indep1"));
 }
 
+/// The same hi-hat fits several positions: the next one tells them apart by
+/// the time between both, and the piece resumes where the game is.
+void test_ambiguous_resume_follows_the_game() {
+  CatalogScore sc;
+  sc.id = "hat";
+  for (const GameTick t : {100, 118, 127, 145, 150}) {
+    ScoreNote n;
+    n.signature = 700;
+    n.instrument = 70;
+    n.pitch = 60;
+    n.match_rule = MatchRule::exact;
+    n.start_tick = t;
+    n.end_tick = t + 5;
+    sc.notes.push_back(n);
+  }
+  AudioMemoryEntry mem;
+  mem.owner_id = "hat";
+  mem.is_piece = true;
+  mem.score = &sc;
+  mem.detention_tick = 100;
+  mem.closed_frame_tick = 1000;
+  mem.max_score_tick = 150;
+  AudioMemoryStore store(2);
+  store.save_memory(mem);
+  // The music went on underneath: frame 1027 is score tick 127.
+  const auto first = store.try_resume(1027, 1027, "hat",
+                                      {make_ev(1027, 1027, 0, 0, 700, 70, 60)});
+  TEST_CHECK(!first.resumed && first.ambiguous_waiting);
+  NoteEvent off = make_ev(1032, 1032, 0, 0, 700, 70, 60);
+  off.kind = NoteEventKind::note_off;
+  TEST_CHECK(!store.try_resume(1032, 1032, "hat", {off}).resumed);
+  const auto second = store.try_resume(
+      1045, 1045, "hat", {make_ev(1045, 1045, 0, 0, 700, 70, 60)});
+  TEST_CHECK(!second.resumed); // 100 and 127 have a note 18 ticks later
+  const auto third = store.try_resume(1050, 1050, "hat",
+                                      {make_ev(1050, 1050, 0, 0, 700, 70, 60)});
+  TEST_CHECK(third.resumed && third.score_tick == 150);
+}
+
 void test_interruptions_pauses_and_no_correspondence_resume() {
   // T-MEM-8, T-MEM-9, T-MEM-10:
   InterruptionEvalInput in;
@@ -382,6 +430,7 @@ int main() {
   test_late_entry_correspondence_and_exclusions();
   test_late_entry_performance_at_limits();
   test_memory_and_am_example();
+  test_ambiguous_resume_follows_the_game();
   test_interruptions_pauses_and_no_correspondence_resume();
   std::printf("audio_recognition_late_entry_memory_test: ALL PASSED\n");
   return 0;

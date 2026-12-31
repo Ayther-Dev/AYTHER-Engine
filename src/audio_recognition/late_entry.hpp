@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio_recognition/catalog.hpp"
+#include "audio_recognition/rivals.hpp"
 #include "audio_recognition/tempo.hpp"
 #include "audio_recognition/trace.hpp"
 #include "audio_recognition/types.hpp"
@@ -23,6 +24,14 @@ namespace ayther::audio_recognition {
     const std::vector<CorrespondencePoint> &correspondence_points = {},
     uint64_t loop_duration_samples = 0) noexcept;
 
+/// The same for a Sequence and its score. Without correspondence points, the
+/// recording starts with the first note, which may not be on tick 0: that is
+/// where an opening starts it, so every other way in has to agree.
+[[nodiscard]] uint64_t compute_hd_sample_pos(
+    uint64_t entry_point_samples, const CatalogScore &score,
+    GameTick score_tick, uint32_t sample_rate,
+    const std::vector<CorrespondencePoint> &correspondence_points) noexcept;
+
 struct LateEntryResult {
   bool decided = false;
   std::string owner_id;
@@ -33,7 +42,11 @@ struct LateEntryResult {
   uint64_t tempo_ratio_q32 = kQ32One;
   std::optional<size_t> variant_index;
   uint32_t fade_ms = 5;
+  /// The pieces it tied with, and where each one is on this frame.
+  std::vector<RivalSeed> rivals;
   size_t active_hypotheses = 0;
+  /// Which notes of its score were the evidence.
+  std::vector<bool> heard;
 };
 
 /// Sliding-window late-entry recognizer for music pieces and independent
@@ -131,8 +144,14 @@ private:
   [[nodiscard]] bool
   is_different_session_fps(const CatalogScore &sc) const noexcept;
   void advance_hypotheses(GameTick frame_tick);
+  /// Among several pieces that fit equally, the index of the one with more
+  /// priority (then the first of the catalog), if its position is a single
+  /// one. The others go to `rivals`.
+  [[nodiscard]] std::optional<size_t>
+  break_tie(size_t best_idx, std::vector<RivalSeed> &rivals) const;
   void trace_search(uint32_t frame, AudioTraceVerdict verdict,
-                    std::string_view code);
+                    std::string_view code,
+                    std::optional<size_t> chosen = std::nullopt);
 
   const Catalog &catalog_;
   uint32_t session_fps_num_ = 60;

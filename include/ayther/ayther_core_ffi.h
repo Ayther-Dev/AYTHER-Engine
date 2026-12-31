@@ -2070,6 +2070,17 @@ struct AytherAudioPackSoundFontInfo {
   uint8_t _pad;
 };
 
+/* A lane of `[ext.order]` (D-33 of spec 013): the Sequences that take turns. */
+struct AytherAudioPackOrderLaneInfo {
+  char piece_id[128]; /* authored piece */
+  uint32_t lane;      /* place in its piece; 0 holds the sections */
+  uint32_t block_count;
+  uint32_t repeat_first;
+  uint32_t repeat_last;
+  uint8_t has_repeat;
+  uint8_t _pad[3];
+};
+
 AytherAudioPack *ayther_audio_pack_open(const char *catalog_toml,
                                         bool has_legacy_audio_events,
                                         const uint8_t *scores_bin,
@@ -2140,6 +2151,16 @@ size_t ayther_audio_pack_sequence_condition_at(const AytherAudioPack *pack,
 uint32_t ayther_audio_pack_soundfont_count(const AytherAudioPack *pack);
 bool ayther_audio_pack_soundfont_at(const AytherAudioPack *pack, uint32_t idx,
                                     AytherAudioPackSoundFontInfo *out);
+/// Lanes of every piece in `[ext.order]`; 0 without it. The lanes of a piece go
+/// together and in order.
+uint32_t ayther_audio_pack_order_lane_count(const AytherAudioPack *pack);
+bool ayther_audio_pack_order_lane_at(const AytherAudioPack *pack, uint32_t idx,
+                                     AytherAudioPackOrderLaneInfo *out);
+/// Sequence id of a block into `out` (NUL-terminated, up to `cap`). Returns its
+/// byte length, or 0 when there is no such block.
+size_t ayther_audio_pack_order_block_at(const AytherAudioPack *pack,
+                                        uint32_t lane_idx, uint32_t block_idx,
+                                        char *out, size_t cap);
 uint32_t ayther_audio_pack_score_note_intensity_change_count(
     const AytherAudioPack *pack, uint32_t score_idx, uint32_t note_idx);
 bool ayther_audio_pack_score_note_intensity_change_at(

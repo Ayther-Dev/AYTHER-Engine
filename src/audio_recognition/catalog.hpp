@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ayther::audio_recognition {
@@ -137,6 +138,15 @@ struct CatalogSequence {
   size_t score_index = SIZE_MAX;
 };
 
+/// A lane of `[ext.order]`: the Sequences of an authored piece that take turns.
+struct CatalogOrderLane {
+  std::string piece_id;
+  uint32_t lane = 0; ///< 0 holds the sections; the others sound over them
+  std::vector<std::string> sequences;
+  /// First and last of the ones that repeat.
+  std::optional<std::pair<uint32_t, uint32_t>> repeat;
+};
+
 /// In-memory immutable catalog built from the single Rust FFI
 /// (`ayther_audio_pack_*`).
 class Catalog {
@@ -145,7 +155,8 @@ public:
   static Catalog from_data(std::string content_identity, uint8_t effects_limit,
                            std::vector<CatalogPiece> pieces,
                            std::vector<CatalogSequence> sequences,
-                           std::vector<CatalogScore> scores);
+                           std::vector<CatalogScore> scores,
+                           std::vector<CatalogOrderLane> order = {});
 
   [[nodiscard]] const std::string &content_identity() const noexcept {
     return content_identity_;
@@ -163,6 +174,13 @@ public:
   [[nodiscard]] const std::vector<CatalogScore> &scores() const noexcept {
     return scores_;
   }
+
+  /// The author's order, a hint for ties (D-33). Empty in most packs.
+  [[nodiscard]] const std::vector<CatalogOrderLane> &order() const noexcept {
+    return order_;
+  }
+  [[nodiscard]] const CatalogOrderLane *
+  order_lane_of(const std::string &sequence_id) const;
 
   [[nodiscard]] std::vector<const CatalogPiece *>
   pieces_in_lane(LaneKind lane) const;
@@ -187,9 +205,11 @@ private:
   std::vector<CatalogPiece> pieces_;
   std::vector<CatalogSequence> sequences_;
   std::vector<CatalogScore> scores_;
+  std::vector<CatalogOrderLane> order_;
   std::unordered_map<std::string, size_t> piece_index_;
   std::unordered_map<std::string, size_t> sequence_index_;
   std::unordered_map<std::string, size_t> score_index_;
+  std::unordered_map<std::string, size_t> order_index_;
   std::vector<size_t> lane_piece_indices_[4];
 };
 

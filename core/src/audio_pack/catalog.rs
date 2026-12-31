@@ -2,11 +2,12 @@
 
 use super::types::{
     AUDIO_PACK_FORMAT_MAJOR, AUDIO_PACK_FORMAT_MINOR, Alternative, AudioCatalog, AudioPackError,
-    Condition, CorrespondencePoint, DEFAULT_EFFECTS_LANE_LIMIT, EffectsLaneConfig, FormatHeader,
-    LaneKind, LanesConfig, MAX_ALTERNATIVES_PER_ENTRY, MAX_CONDITIONS_PER_SEQUENCE,
-    MAX_CORRESPONDENCE_POINTS, MAX_EFFECTS_LANE_LIMIT, MAX_ENTRIES_PER_PACK, MAX_PARTS_PER_PIECE,
-    MAX_TEMPO_VARIANTS_PER_SEQUENCE, NoVariantPolicy, Part, Piece, Sequence, SoundFontAssignment,
-    TempoVariant,
+    CatalogExtensions, Condition, CorrespondencePoint, DEFAULT_EFFECTS_LANE_LIMIT,
+    EffectsLaneConfig, FormatHeader, LaneKind, LanesConfig, MAX_ALTERNATIVES_PER_ENTRY,
+    MAX_CONDITIONS_PER_SEQUENCE, MAX_CORRESPONDENCE_POINTS, MAX_EFFECTS_LANE_LIMIT,
+    MAX_ENTRIES_PER_PACK, MAX_ORDER_LANES_PER_PIECE, MAX_PARTS_PER_PIECE,
+    MAX_TEMPO_VARIANTS_PER_SEQUENCE, NoVariantPolicy, OrderExtension, Part, Piece, Sequence,
+    SoundFontAssignment, TempoVariant,
 };
 use std::collections::HashSet;
 use toml::Value;
@@ -258,12 +259,55 @@ fn parse_format_header(
     })
 }
 
+/// `[ext.order]`, or why it cannot be used.
+fn parse_order(val: &Value, sequence: &[Sequence]) -> Result<OrderExtension, String> {
+    let order: OrderExtension = val
+        .clone()
+        .try_into()
+        .map_err(|e: toml::de::Error| e.message().to_owned())?;
+    let known: HashSet<&str> = sequence.iter().map(|s| s.id.as_str()).collect();
+    let mut pieces = HashSet::new();
+    let mut placed = HashSet::new();
+    let mut blocks = 0usize;
+    for piece in &order.piece {
+        if !pieces.insert(piece.id.as_str()) {
+            return Err(format!("piece '{}' has two orders", piece.id));
+        }
+        if piece.lanes.len() > MAX_ORDER_LANES_PER_PIECE {
+            return Err(format!("piece '{}' has too many lanes", piece.id));
+        }
+        for lane in &piece.lanes {
+            blocks += lane.sequences.len();
+            let own: HashSet<&str> = lane.sequences.iter().map(String::as_str).collect();
+            for id in own {
+                if !known.contains(id) {
+                    return Err(format!("unknown sequence '{id}'"));
+                }
+                if !placed.insert(id) {
+                    return Err(format!("sequence '{id}' is in two lanes"));
+                }
+            }
+            if let Some([first, last]) = lane.repeat
+                && (first > last || last as usize >= lane.sequences.len())
+            {
+                return Err(format!("invalid repeat in piece '{}'", piece.id));
+            }
+        }
+    }
+    if blocks > MAX_ENTRIES_PER_PACK {
+        return Err(format!("{blocks} blocks exceed {MAX_ENTRIES_PER_PACK}"));
+    }
+    Ok(order)
+}
+
 fn parse_extensions(
     root: &toml::map::Map<String, Value>,
+    sequence: &[Sequence],
     warnings: &mut Vec<String>,
-) -> Result<(), AudioPackError> {
+) -> Result<CatalogExtensions, AudioPackError> {
+    let mut known = CatalogExtensions::default();
     let Some(ext_val) = root.get("ext") else {
-        return Ok(());
+        return Ok(known);
     };
     let ext_tbl = ext_val
         .as_table()
@@ -276,6 +320,21 @@ fn parse_extensions(
             )
         })?;
         match sub.get("required") {
+            Some(Value::Boolean(required)) if name == "order" => {
+                match parse_order(val, sequence) {
+                    Ok(order) => known.order = Some(order),
+                    // It is only a hint: without it the pack plays the same music.
+                    Err(why) if !required => {
+                        warnings.push(format!("ignored invalid [ext.order]: {why}"));
+                    }
+                    Err(why) => {
+                        return Err(AudioPackError::new(
+                            "CATALOG_INVALID_FIELD",
+                            format!("invalid [ext.order]: {why}"),
+                        ));
+                    }
+                }
+            }
             Some(Value::Boolean(false)) => {
                 warnings.push(format!("ignored optional extension [ext.{name}]"));
             }
@@ -293,7 +352,7 @@ fn parse_extensions(
             }
         }
     }
-    Ok(())
+    Ok(known)
 }
 
 fn parse_lanes(root: &toml::map::Map<String, Value>) -> Result<LanesConfig, AudioPackError> {
@@ -868,10 +927,10 @@ pub fn parse_catalog_strict(toml_text: &str) -> Result<CatalogParseOutcome, Audi
 
     let mut warnings = Vec::new();
     let format = parse_format_header(root)?;
-    parse_extensions(root, &mut warnings)?;
     let lanes = parse_lanes(root)?;
     let piece = parse_pieces(root)?;
     let sequence = parse_sequences(root)?;
+    let ext = parse_extensions(root, &sequence, &mut warnings)?;
     let soundfont = parse_soundfonts(root)?;
 
     let total_entries = piece.len() + sequence.len();
@@ -891,6 +950,7 @@ pub fn parse_catalog_strict(toml_text: &str) -> Result<CatalogParseOutcome, Audi
             piece,
             sequence,
             soundfont,
+            ext,
         },
         warnings,
     })
@@ -1089,6 +1149,51 @@ param = 42
             parse_catalog_strict(&missing_req_ext).unwrap_err().code,
             "CATALOG_UNSUPPORTED_EXTENSION"
         );
+    }
+
+    /// `[ext.order]` is read back; an invalid one is a warning, not an error,
+    /// unless it is required.
+    #[test]
+    fn order_extension_is_read_or_ignored() {
+        let seq = |id: &str| {
+            format!("[[sequence]]\nid = \"{id}\"\nscore_id = \"s\"\nhd_asset_path = \"\"\n")
+        };
+        let base = format!(
+            "[format]\nversion_major = 2\nversion_minor = 0\n\
+             fingerprint_contract = \"ayther-fp-v1\"\ncontent_identity = \"o\"\n{}{}",
+            seq("a"),
+            seq("b")
+        );
+        let with = |lanes: &str| {
+            format!(
+                "{base}[ext.order]\nrequired = false\n[[ext.order.piece]]\nid = \"p\"\nlanes = [{lanes}]\n"
+            )
+        };
+        let good =
+            with("{ sequences = [\"a\", \"b\", \"b\"], repeat = [1, 2] }, { sequences = [] }");
+        let out = parse_catalog_strict(&good).expect("valid order");
+        assert!(out.warnings.is_empty());
+        let order = out.catalog.ext.order.as_ref().expect("order read");
+        assert_eq!(order.piece[0].lanes[0].sequences, ["a", "b", "b"]);
+        assert_eq!(order.piece[0].lanes[0].repeat, Some([1, 2]));
+        let text = crate::audio_pack::write_catalog_toml(&out.catalog).expect("write");
+        assert_eq!(parse_catalog_strict(&text).expect("again"), out);
+
+        for bad in [
+            "{ sequences = [\"zz\"] }",
+            "{ sequences = [\"a\"], repeat = [0, 1] }",
+            "{ sequences = [\"a\"] }, { sequences = [\"a\"] }",
+            "{ sequences = 3 }",
+        ] {
+            let out = parse_catalog_strict(&with(bad)).expect("a hint never rejects a pack");
+            assert_eq!(out.warnings.len(), 1, "{bad}");
+            assert!(out.catalog.ext.order.is_none());
+            let must = with(bad).replace("required = false", "required = true");
+            assert_eq!(
+                parse_catalog_strict(&must).unwrap_err().code,
+                "CATALOG_INVALID_FIELD"
+            );
+        }
     }
 
     /// T-FMT-8: legacy pack (audio_events.toml, missing catalog, or major v1) rejected.

@@ -62,6 +62,19 @@ uint64_t compute_hd_sample_pos(
   return pos;
 }
 
+uint64_t compute_hd_sample_pos(
+    const uint64_t entry_point_samples, const CatalogScore &score,
+    const GameTick score_tick, const uint32_t sample_rate,
+    const std::vector<CorrespondencePoint> &correspondence_points) noexcept {
+  const GameTick first =
+      correspondence_points.empty() && !score.notes.empty()
+          ? std::min(score.notes.front().start_tick, score_tick)
+          : 0;
+  return compute_hd_sample_pos(entry_point_samples, score_tick - first,
+                               sample_rate, score.capture_fps_num,
+                               score.capture_fps_den, correspondence_points);
+}
+
 LateEntryRecognizer::LateEntryRecognizer(const Catalog &catalog,
                                          const uint32_t session_fps_num,
                                          const uint32_t session_fps_den,
@@ -169,6 +182,56 @@ void LateEntryRecognizer::build_targets() {
             });
 }
 
+std::optional<size_t>
+LateEntryRecognizer::break_tie(const size_t best_idx,
+                               std::vector<RivalSeed> &rivals) const {
+  const auto &best = hypotheses_[best_idx];
+  const auto priority = [&](const size_t hi) -> int {
+    const auto *p =
+        catalog_.find_piece(targets_[hypotheses_[hi].target_idx].owner_id);
+    return p != nullptr ? p->priority : -1;
+  };
+  std::vector<size_t> tied;
+  for (size_t i = 0; i < hypotheses_.size(); ++i) {
+    const auto &h = hypotheses_[i];
+    if (!targets_[h.target_idx].is_piece ||
+        targets_[h.target_idx].lane != LaneKind::main_music) {
+      return std::nullopt;
+    }
+    if (h.fulfilled_weight == best.fulfilled_weight &&
+        h.distinct_instants == best.distinct_instants) {
+      tied.push_back(i);
+    } else if (h.distinct_instants + 1 >= best.distinct_instants) {
+      return std::nullopt; // too close: the next note may still change it
+    }
+  }
+  size_t chosen = tied.front();
+  for (const size_t i : tied) {
+    if (priority(i) > priority(chosen) ||
+        (priority(i) == priority(chosen) &&
+         hypotheses_[i].target_idx < hypotheses_[chosen].target_idx)) {
+      chosen = i;
+    }
+  }
+  for (const size_t i : tied) {
+    if (i == chosen) {
+      continue;
+    }
+    if (hypotheses_[i].target_idx == hypotheses_[chosen].target_idx) {
+      rivals.clear();
+      return std::nullopt; // a repeated bar: where it is matters
+    }
+    rivals.push_back({targets_[hypotheses_[i].target_idx].owner_id,
+                      hypotheses_[i].cursor_tick,
+                      {},
+                      0});
+  }
+  if (rivals.empty()) {
+    return std::nullopt;
+  }
+  return chosen;
+}
+
 void LateEntryRecognizer::reset() {
   hypotheses_.clear();
   first_search_tick_.reset();
@@ -179,7 +242,8 @@ void LateEntryRecognizer::reset() {
 
 void LateEntryRecognizer::trace_search(const uint32_t frame,
                                        const AudioTraceVerdict verdict,
-                                       const std::string_view code) {
+                                       const std::string_view code,
+                                       const std::optional<size_t> chosen) {
   std::vector<size_t> order(hypotheses_.size());
   for (size_t i = 0; i < order.size(); ++i) {
     order[i] = i;
@@ -190,6 +254,10 @@ void LateEntryRecognizer::trace_search(const uint32_t frame,
            std::tie(hypotheses_[b].fulfilled_weight,
                     hypotheses_[b].distinct_instants);
   });
+  if (chosen.has_value()) {
+    const auto it = std::find(order.begin(), order.end(), *chosen);
+    std::rotate(order.begin(), it, it + 1); // the tie-break put it first
+  }
   AudioTraceRecord r;
   r.frame = frame;
   r.stage = AudioTraceStage::late_entry;
@@ -312,7 +380,8 @@ LateEntryResult LateEntryRecognizer::process_frame(
   std::vector<NoteEvent> filtered_events;
   filtered_events.reserve(events.size());
   for (const auto &ev : events) {
-    if ((excused_channels_mask & ayther_chan_bit(ev.chip, ev.channel)) == 0u) {
+    if (ev.kind == NoteEventKind::note_on &&
+        (excused_channels_mask & ayther_chan_bit(ev.chip, ev.channel)) == 0u) {
       filtered_events.push_back(ev);
     }
   }
@@ -411,6 +480,7 @@ LateEntryResult LateEntryRecognizer::process_frame(
         h.last_matched_frame_tick = frame_tick;
         h.fulfilled_weight = m.weight;
         h.distinct_instants = 1;
+        h.cursor_frac_q32 = kQ32One / 2; // rounded, as the tracker
         h.mark_note_matched(ni);
         hypotheses_.push_back(std::move(h));
       };
@@ -471,14 +541,23 @@ LateEntryResult LateEntryRecognizer::process_frame(
       }
     }
 
+    const bool enough_evidence = hypotheses_[best_idx].distinct_instants >= 2;
+    bool unambiguous = (second_idx == hypotheses_.size()) ||
+                       (hypotheses_[best_idx].distinct_instants >=
+                        hypotheses_[second_idx].distinct_instants + 2) ||
+                       (hypotheses_[best_idx].fulfilled_weight >
+                            hypotheses_[second_idx].fulfilled_weight &&
+                        hypotheses_[best_idx].distinct_instants >= 3);
+    bool by_tie = false;
+    if (!unambiguous && hypotheses_[best_idx].distinct_instants >= 3) {
+      if (const auto chosen = break_tie(best_idx, res.rivals);
+          chosen.has_value()) {
+        best_idx = *chosen;
+        unambiguous = true;
+        by_tie = true;
+      }
+    }
     const auto &best = hypotheses_[best_idx];
-    const bool enough_evidence = best.distinct_instants >= 2;
-    const bool unambiguous =
-        (second_idx == hypotheses_.size()) ||
-        (best.distinct_instants >=
-         hypotheses_[second_idx].distinct_instants + 2) ||
-        (best.fulfilled_weight > hypotheses_[second_idx].fulfilled_weight &&
-         best.distinct_instants >= 3);
 
     if (enough_evidence && unambiguous) {
       const auto &t = targets_[best.target_idx];
@@ -490,12 +569,17 @@ LateEntryResult LateEntryRecognizer::process_frame(
       res.tempo_ratio_q32 = best.tempo_ratio_q32;
       res.variant_index = best.variant_index;
       res.fade_ms = 5;
-      res.hd_sample_pos = compute_hd_sample_pos(
-          t.entry_point_samples, best.cursor_tick, sample_rate_,
-          t.score->capture_fps_num, t.score->capture_fps_den,
-          t.correspondence_points);
+      res.heard.resize(t.score->notes.size());
+      for (size_t ni = 0; ni < res.heard.size(); ++ni) {
+        res.heard[ni] = best.is_note_matched(ni);
+      }
+      res.hd_sample_pos = compute_hd_sample_pos(t.entry_point_samples, *t.score,
+                                                best.cursor_tick, sample_rate_,
+                                                t.correspondence_points);
       if (trace_ != nullptr) {
-        trace_search(frame, AudioTraceVerdict::selected, "TRACE_LATE_SELECTED");
+        trace_search(frame, AudioTraceVerdict::selected,
+                     by_tie ? "TRACE_LATE_TIE" : "TRACE_LATE_SELECTED",
+                     best_idx);
         last_code_ = {};
       }
       hypotheses_.clear();

@@ -104,6 +104,31 @@ An `.ay` pack with audio replacement contains two entries:
   - If `required = true` or `required` is missing/non-boolean: **rejected** with
     `CATALOG_UNSUPPORTED_EXTENSION`.
 
+### `[ext.order]`: lanes and order of a piece (D-33)
+
+```toml
+[ext.order]
+required = false
+
+[[ext.order.piece]]
+id = "0x0000000000000001"
+lanes = [
+  { sequences = ["intro", "loop_a", "loop_a", "loop_b"], repeat = [2, 3] },
+  { sequences = ["part_1", "part_2", "part_3"], repeat = [1, 2] }
+]
+```
+
+- `id` is the piece the author sees. It names no `[[piece]]`: the bake may turn
+  each of its sections into one.
+- `lanes`: up to 32. The Sequences of a lane take turns; those of different
+  lanes sound together. The first lane holds the sections.
+- `sequences`: ids of `[[sequence]]`, in the order they play. The same one may
+  appear several times, always in one lane. Up to 4096 in the whole pack.
+- `repeat`: first and last index, both included, of what comes back.
+- It is a hint for ties, so with `required = false` an invalid one is ignored
+  with a warning and the pack opens. With `required = true` it is rejected with
+  `CATALOG_INVALID_FIELD`. Readers without this table ignore it.
+
 ---
 
 ## 4. `audio/scores.bin`
@@ -272,7 +297,9 @@ game do not reimplement it (spec 015 RF-4.13):
   `ayther_audio_pack_soundfont_count` / `_at` and
   `ayther_audio_pack_score_note_intensity_change_count` / `_at`. A condition's
   expression comes back through a caller buffer, with its length to grow the
-  buffer and retry. `[ext.*]` tables are not read back.
+  buffer and retry. Of the `[ext.*]` tables only `[ext.order]` is read back:
+  `ayther_audio_pack_order_lane_count` / `_at` and
+  `ayther_audio_pack_order_block_at`.
 - `set_audio_note_capture(true)` runs the note detector without an audio pack;
   `FrameView::audio_notes` then carries every frame's note events, also with
   HD audio off (spec 015 E-3, DT-3).

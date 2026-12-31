@@ -1159,6 +1159,122 @@ pub unsafe extern "C" fn ayther_audio_pack_soundfont_at(
     true
 }
 
+/// C-ABI summary of a lane of `[ext.order]` (D-33 of spec 013).
+#[repr(C)]
+pub struct AytherAudioPackOrderLaneInfo {
+    /// Authored piece the lane belongs to.
+    pub piece_id: [c_char; 128],
+    /// Place of the lane in its piece; 0 holds the sections.
+    pub lane: u32,
+    /// Blocks, in the order they play.
+    pub block_count: u32,
+    /// First block that repeats.
+    pub repeat_first: u32,
+    /// Last block that repeats.
+    pub repeat_last: u32,
+    /// 1 if part of the lane repeats.
+    pub has_repeat: u8,
+    /// Padding.
+    pub _pad: [u8; 3],
+}
+
+fn order_lanes(
+    pack: &AytherAudioPack,
+) -> impl Iterator<Item = (&str, usize, &crate::audio_pack::types::OrderLane)> {
+    pack.pack
+        .catalog
+        .ext
+        .order
+        .iter()
+        .flat_map(|o| o.piece.iter())
+        .flat_map(|p| {
+            p.lanes
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (p.id.as_str(), i, l))
+        })
+}
+
+/// Lanes of every piece in `[ext.order]`; 0 without it.
+///
+/// # Safety
+///
+/// `pack` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_order_lane_count(pack: *const AytherAudioPack) -> u32 {
+    if pack.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees a valid pointer.
+    order_lanes(unsafe { &*pack }).count() as u32
+}
+
+/// Fills `out` with lane `idx` of `[ext.order]`. The lanes of a piece go
+/// together and in order.
+///
+/// # Safety
+///
+/// `pack` and `out` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_order_lane_at(
+    pack: *const AytherAudioPack,
+    idx: u32,
+    out: *mut AytherAudioPackOrderLaneInfo,
+) -> bool {
+    if pack.is_null() || out.is_null() {
+        return false;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let p = unsafe { &*pack };
+    let Some((piece_id, place, lane)) = order_lanes(p).nth(idx as usize) else {
+        return false;
+    };
+    let [first, last] = lane.repeat.unwrap_or_default();
+    let mut info = AytherAudioPackOrderLaneInfo {
+        piece_id: [0; 128],
+        lane: place as u32,
+        block_count: lane.sequences.len() as u32,
+        repeat_first: first,
+        repeat_last: last,
+        has_repeat: u8::from(lane.repeat.is_some()),
+        _pad: [0; 3],
+    };
+    write_fixed_str(&mut info.piece_id, piece_id);
+    // SAFETY: `out` is non-null.
+    unsafe { *out = info };
+    true
+}
+
+/// Sequence of block `block_idx` of lane `lane_idx`: its id goes to `out`
+/// (NUL-terminated, up to `cap`). Returns its byte length, or 0 when there is
+/// no such block.
+///
+/// # Safety
+///
+/// `pack` must be NULL or valid; `out` must be NULL or have `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_audio_pack_order_block_at(
+    pack: *const AytherAudioPack,
+    lane_idx: u32,
+    block_idx: u32,
+    out: *mut c_char,
+    cap: usize,
+) -> usize {
+    if pack.is_null() {
+        return 0;
+    }
+    // SAFETY: Caller guarantees a valid pointer.
+    let p = unsafe { &*pack };
+    let Some(id) = order_lanes(p)
+        .nth(lane_idx as usize)
+        .and_then(|(_, _, l)| l.sequences.get(block_idx as usize))
+    else {
+        return 0;
+    };
+    copy_cstr_buf(out, cap, id);
+    id.len()
+}
+
 /// Number of intensity changes of note `note_idx` of score `score_idx`.
 ///
 /// # Safety
@@ -1297,6 +1413,7 @@ mod tests {
                     }],
                 }],
                 soundfont: vec![],
+                ext: crate::audio_pack::types::CatalogExtensions::default(),
             },
             scores: vec![Score {
                 id: "s1".to_owned(),
