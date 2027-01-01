@@ -5,9 +5,13 @@
 #include "audio_recognition/types.hpp"
 
 #include <cstdint>
+#include <deque>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ayther::audio_recognition {
@@ -21,6 +25,7 @@ struct ChannelOccupation {
   uint8_t chip = 0;
   uint8_t channel = 0;
   OccupationKind kind = OccupationKind::unknown_or_longer_or_untrusted;
+  GameTick since = 0; ///< frame tick at which it was taken
 };
 
 struct TrackedPartState {
@@ -90,6 +95,27 @@ public:
   [[nodiscard]] const std::vector<TrackedPartState> &parts() const noexcept {
     return parts_;
   }
+  /// Its window is open and some of it still sounds as written (RF-7.13): a
+  /// note came since `anchor_tick`, or the last one the other start heard
+  /// (`latest_tick`) was its own too, or one holds on a channel that is not
+  /// among `claimed`, and none failed to come since. Notes that another sound
+  /// covers do not count as failed.
+  [[nodiscard]] bool
+  holds_since(GameTick anchor_tick, GameTick latest_tick,
+              const std::set<std::pair<uint8_t, uint8_t>> &claimed) const;
+  /// It has no note left to start: only its end is missing.
+  [[nodiscard]] bool all_notes_due() const noexcept {
+    return score_ == nullptr || score_->notes.empty() ||
+           cursor_tick_ > score_->notes.back().start_tick;
+  }
+  /// Of the last notes it had written on channels nothing covers, enough came.
+  /// In the wrong place only some do, those that place shares with the real
+  /// one.
+  [[nodiscard]] bool fits() const noexcept;
+  /// Frame tick of the last note that came on time.
+  [[nodiscard]] GameTick last_heard_frame_tick() const noexcept {
+    return last_heard_frame_tick_;
+  }
   /// Diagnosis: the last expected note that was not heard, null if none.
   [[nodiscard]] const ScoreNote *last_missing_note() const noexcept;
   [[nodiscard]] const TempoMonitor &tempo() const noexcept { return tempo_; }
@@ -107,6 +133,13 @@ private:
       const std::vector<ChannelOccupation> &occupied) const noexcept;
   [[nodiscard]] GameTick deviation_limit_ticks() const noexcept;
   void advance_cursor_one_frame() noexcept;
+  /// The game stopped the music and it goes on from where it was (D-29): the
+  /// score tick it is at, when a note of this frame says so. Everything written
+  /// between the stop and that note was heard or was covered.
+  [[nodiscard]] std::optional<GameTick>
+  position_after_stop(GameTick frame_tick, const std::vector<NoteEvent> &events,
+                      const std::vector<ChannelOccupation> &occupied) const;
+  void move_to(GameTick score_tick);
   void init_parts();
   /// After a jump back in the score: a dynamic part whose first note is still
   /// ahead leaves until it, instead of sounding before its time (RF-5.5).
@@ -141,6 +174,22 @@ private:
   std::optional<GameTick> first_missing_tick_;
   std::optional<GameTick> unknown_excused_only_since_;
   std::vector<bool> note_fulfilled_;
+  /// Another sound had its channel when it was due: it is not missing (RF-7.5).
+  std::vector<bool> note_excused_;
+  /// Where the music was last heard as written, in the score and in the game.
+  GameTick last_heard_tick_ = 0;
+  GameTick last_heard_frame_tick_ = 0;
+  bool started_ = false;
+  /// An expected note did not come since then, on a channel nothing covers.
+  bool missed_ = false;
+  /// The last notes that were due and not covered: whether they came.
+  std::deque<bool> recent_;
+  std::vector<bool> note_judged_;
+  void judge(size_t note, bool came);
+  /// Notes started since then that the score did not expect.
+  std::vector<std::pair<GameTick, NoteEvent>> unexpected_;
+  /// Notes of the score that still sound, by (chip, channel): their end.
+  std::map<std::pair<uint8_t, uint8_t>, GameTick> sounding_;
   std::vector<TrackedPartState> parts_;
   std::optional<RelocationCandidate> relocation_;
   TempoMonitor tempo_;

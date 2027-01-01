@@ -19,9 +19,12 @@
 #include <ayther/engine/audio_observation_v2.hpp>
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ayther::audio_recognition {
@@ -136,6 +139,22 @@ private:
   LiveSoundFontRouter soundfont_;
   AudioSessionLifecycle lifecycle_;
   std::optional<ScoreTracker> main_tracker_;
+  /// Channels taken from the main piece: by which kind of sound, and the tick
+  /// its note ended, if it did (RF-7.5).
+  struct TakenChannel {
+    OccupationKind kind = OccupationKind::unknown_or_longer_or_untrusted;
+    std::optional<GameTick> ended;
+    GameTick since = 0;
+  };
+  std::map<std::pair<uint8_t, uint8_t>, TakenChannel> taken_;
+  /// Channels whose last note had an instrument nobody knows (RF-3.1).
+  std::set<std::pair<uint8_t, uint8_t>> unknown_;
+  /// The section that follows the one that ended, until some music is followed.
+  AudioMemoryStore next_section_;
+  void remember_next_section(const std::string &ended_id, GameTick frame_tick);
+  void observe_taken_channels(GameTick frame_tick,
+                              const std::vector<NoteEvent> &events,
+                              const std::vector<bool> &explained);
   /// The main piece opened by fewer notes than the minimum evidence: late
   /// entry keeps looking for where it is, in case that was not its start.
   bool verifying_opening_ = false;

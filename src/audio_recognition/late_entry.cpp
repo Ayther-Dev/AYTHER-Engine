@@ -3,10 +3,12 @@
 #include "audio_recognition/candidate_filter.hpp"
 #include "audio_recognition/completeness.hpp"
 #include "audio_recognition/note_match.hpp"
+#include "audio_recognition/order.hpp"
 
 #include <ayther/ayther_core_ffi.h>
 
 #include <algorithm>
+#include <tuple>
 
 namespace ayther::audio_recognition {
 
@@ -142,6 +144,17 @@ void LateEntryRecognizer::build_targets() {
     targets_.push_back(std::move(t));
   }
 
+  next_target_.assign(targets_.size(), targets_.size());
+  const OrderTracker order(catalog_);
+  for (size_t ti = 0; ti < targets_.size(); ++ti) {
+    const std::string next = order.written_after(targets_[ti].owner_id);
+    const auto it = std::find_if(targets_.begin(), targets_.end(),
+                                 [&](const TargetEntry &t) {
+                                   return !next.empty() && t.owner_id == next;
+                                 });
+    next_target_[ti] = static_cast<size_t>(std::distance(targets_.begin(), it));
+  }
+
   for (size_t ti = 0; ti < targets_.size(); ++ti) {
     const auto &notes = targets_[ti].score->notes;
     const uint32_t uti = static_cast<uint32_t>(ti);
@@ -198,7 +211,7 @@ LateEntryRecognizer::break_tie(const size_t best_idx,
         targets_[h.target_idx].lane != LaneKind::main_music) {
       return std::nullopt;
     }
-    if (h.fulfilled_weight == best.fulfilled_weight &&
+    if (h.net_weight() == best.net_weight() &&
         h.distinct_instants == best.distinct_instants) {
       tied.push_back(i);
     } else if (h.distinct_instants + 1 >= best.distinct_instants) {
@@ -249,10 +262,10 @@ void LateEntryRecognizer::trace_search(const uint32_t frame,
     order[i] = i;
   }
   std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    return std::tie(hypotheses_[a].fulfilled_weight,
-                    hypotheses_[a].distinct_instants) >
-           std::tie(hypotheses_[b].fulfilled_weight,
-                    hypotheses_[b].distinct_instants);
+    return std::make_tuple(hypotheses_[a].net_weight(),
+                           hypotheses_[a].distinct_instants) >
+           std::make_tuple(hypotheses_[b].net_weight(),
+                           hypotheses_[b].distinct_instants);
   });
   if (chosen.has_value()) {
     const auto it = std::find(order.begin(), order.end(), *chosen);
@@ -279,7 +292,7 @@ void LateEntryRecognizer::trace_search(const uint32_t frame,
     c.score_tick = h.cursor_tick;
     if (i > 0) {
       const auto &lead = hypotheses_[order.front()];
-      c.code = h.fulfilled_weight != lead.fulfilled_weight ? "TRACE_LOST_WEIGHT"
+      c.code = h.net_weight() != lead.net_weight() ? "TRACE_LOST_WEIGHT"
                : h.distinct_instants != lead.distinct_instants
                    ? "TRACE_LOST_INSTANTS"
                    : "TRACE_LOST_TIE";
@@ -327,6 +340,18 @@ void LateEntryRecognizer::advance_hypotheses(const GameTick frame_tick) {
     it->cursor_frac_q32 += step_q32;
     it->cursor_tick += (it->cursor_frac_q32 >> 32);
     it->cursor_frac_q32 &= (kQ32One - 1ULL);
+    // A song goes from one section to the next: what was heard in the first
+    // still counts in the second.
+    const size_t next = next_target_[it->target_idx];
+    if (next < targets_.size() && !sc->segment_end_ticks.empty() &&
+        it->cursor_tick >= sc->segment_end_ticks.back() &&
+        !it->variant_index.has_value()) {
+      it->cursor_tick -= sc->segment_end_ticks.back();
+      it->target_idx = next;
+      it->matched_mask = 0;
+      it->extra_matched.clear();
+      it->next_to_judge = 0;
+    }
 
     // Prune stale hypotheses that haven't matched within the 2 s sliding
     // window (RF-6.2).
@@ -342,7 +367,7 @@ LateEntryResult LateEntryRecognizer::process_frame(
     const uint32_t frame, const GameTick frame_tick,
     const std::vector<NoteEvent> &events, const LaneKind target_lane,
     const bool search_pieces, const bool search_independents,
-    const uint32_t excused_channels_mask) {
+    const uint32_t excused_channels_mask, const bool already_placed) {
   LateEntryResult res;
   if (target_lane != LaneKind::main_music &&
       target_lane != LaneKind::secondary_music) {
@@ -423,13 +448,36 @@ LateEntryResult LateEntryRecognizer::process_frame(
     }
   }
 
+  // 1b. What was written since and did not come counts against the place. In a
+  // place that only looks like the real one, some notes are missing.
+  for (auto &h : hypotheses_) {
+    const auto &notes = targets_[h.target_idx].score->notes;
+    for (; h.next_to_judge < notes.size() &&
+           notes[h.next_to_judge].start_tick + tolerance_ticks_ < h.cursor_tick;
+         ++h.next_to_judge) {
+      const auto &sn = notes[h.next_to_judge];
+      if (!h.is_note_matched(h.next_to_judge) &&
+          (excused_channels_mask & ayther_chan_bit(sn.chip, sn.channel)) ==
+              0u) {
+        h.missing_weight += specificity_weight(sn.match_rule);
+      }
+    }
+  }
+
+  places_.clear();
+  if (!filtered_events.empty()) {
+    for (const auto &h : hypotheses_) {
+      places_.insert({h.target_idx, h.variant_index, h.cursor_tick});
+    }
+  }
+
   // 2. Seed new hypotheses from unmatched events via inverted note index.
   for (const auto &ev : filtered_events) {
-    if (!ev.trusted || hypotheses_.size() >= kMaxCandidatesPerLane) {
+    if (!ev.trusted || hypotheses_.size() >= kMaxLateEntryPlaces) {
       continue;
     }
     auto process_ref = [&](const NoteRef &ref) {
-      if (hypotheses_.size() >= kMaxCandidatesPerLane) {
+      if (hypotheses_.size() >= kMaxLateEntryPlaces) {
         return;
       }
       const size_t ti = ref.target_idx;
@@ -455,22 +503,20 @@ LateEntryResult LateEntryRecognizer::process_frame(
 
       auto try_seed = [&](std::optional<size_t> var_idx,
                           const uint64_t ratio_q32) {
-        if (hypotheses_.size() >= kMaxCandidatesPerLane) {
+        if (hypotheses_.size() >= kMaxLateEntryPlaces) {
           return;
         }
-        const bool exists = std::any_of(
-            hypotheses_.begin(), hypotheses_.end(), [&](const Hypothesis &h) {
-              if (h.target_idx != ti || h.variant_index != var_idx) {
-                return false;
-              }
-              const GameTick d = h.cursor_tick >= sn.start_tick
-                                     ? h.cursor_tick - sn.start_tick
-                                     : sn.start_tick - h.cursor_tick;
-              return d <= tolerance_ticks_;
-            });
-        if (exists) {
+        const Place from{ti, var_idx,
+                         sn.start_tick > tolerance_ticks_
+                             ? sn.start_tick - tolerance_ticks_
+                             : 0};
+        const auto near = places_.lower_bound(from);
+        if (near != places_.end() && near->target_idx == ti &&
+            near->variant_index == var_idx &&
+            near->cursor_tick <= sn.start_tick + tolerance_ticks_) {
           return;
         }
+        places_.insert({ti, var_idx, sn.start_tick});
         Hypothesis h;
         h.target_idx = ti;
         h.variant_index = var_idx;
@@ -482,6 +528,12 @@ LateEntryResult LateEntryRecognizer::process_frame(
         h.distinct_instants = 1;
         h.cursor_frac_q32 = kQ32One / 2; // rounded, as the tracker
         h.mark_note_matched(ni);
+        // Only what is written after it can be missing.
+        while (h.next_to_judge < t.score->notes.size() &&
+               t.score->notes[h.next_to_judge].start_tick <=
+                   sn.start_tick + tolerance_ticks_) {
+          ++h.next_to_judge;
+        }
         hypotheses_.push_back(std::move(h));
       };
 
@@ -526,30 +578,34 @@ LateEntryResult LateEntryRecognizer::process_frame(
     size_t best_idx = 0;
     size_t second_idx = hypotheses_.size();
     for (size_t i = 1; i < hypotheses_.size(); ++i) {
-      if (std::tie(hypotheses_[i].fulfilled_weight,
-                   hypotheses_[i].distinct_instants) >
-          std::tie(hypotheses_[best_idx].fulfilled_weight,
-                   hypotheses_[best_idx].distinct_instants)) {
+      if (std::make_tuple(hypotheses_[i].net_weight(),
+                          hypotheses_[i].distinct_instants) >
+          std::make_tuple(hypotheses_[best_idx].net_weight(),
+                          hypotheses_[best_idx].distinct_instants)) {
         second_idx = best_idx;
         best_idx = i;
       } else if (second_idx == hypotheses_.size() ||
-                 std::tie(hypotheses_[i].fulfilled_weight,
-                          hypotheses_[i].distinct_instants) >
-                     std::tie(hypotheses_[second_idx].fulfilled_weight,
-                              hypotheses_[second_idx].distinct_instants)) {
+                 std::make_tuple(hypotheses_[i].net_weight(),
+                                 hypotheses_[i].distinct_instants) >
+                     std::make_tuple(
+                         hypotheses_[second_idx].net_weight(),
+                         hypotheses_[second_idx].distinct_instants)) {
         second_idx = i;
       }
     }
 
     const bool enough_evidence = hypotheses_[best_idx].distinct_instants >= 2;
+    const uint64_t margin = already_placed ? kMoveMargin : kEnterMargin;
     bool unambiguous = (second_idx == hypotheses_.size()) ||
-                       (hypotheses_[best_idx].distinct_instants >=
-                        hypotheses_[second_idx].distinct_instants + 2) ||
-                       (hypotheses_[best_idx].fulfilled_weight >
-                            hypotheses_[second_idx].fulfilled_weight &&
+                       (!already_placed &&
+                        hypotheses_[best_idx].distinct_instants >=
+                            hypotheses_[second_idx].distinct_instants + 2) ||
+                       (hypotheses_[best_idx].net_weight() >=
+                            hypotheses_[second_idx].net_weight() + margin &&
                         hypotheses_[best_idx].distinct_instants >= 3);
     bool by_tie = false;
-    if (!unambiguous && hypotheses_[best_idx].distinct_instants >= 3) {
+    if (!unambiguous && !already_placed &&
+        hypotheses_[best_idx].distinct_instants >= 3) {
       if (const auto chosen = break_tie(best_idx, res.rivals);
           chosen.has_value()) {
         best_idx = *chosen;

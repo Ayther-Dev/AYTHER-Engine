@@ -75,12 +75,21 @@ struct ActiveSequenceState {
   LaneKind lane = LaneKind::main_music;
   uint32_t started_frame = 0;
   GameTick started_tick = 0;
+  /// When its first note came: an opening may be decided later.
+  GameTick first_note_tick = 0;
   uint8_t priority = 0;
   uint8_t max_copies = 32;
   bool hd_playing = true;
   bool fading_out = false;
   uint32_t fade_ms = 0;
   uint32_t instance_id = 0;
+};
+
+/// An effect or a voice that is sounding, and when its first note came.
+struct PlayingCopy {
+  std::string piece_id;
+  std::string sequence_id;
+  GameTick first_note_tick = 0;
 };
 
 struct ActivePieceState {
@@ -120,14 +129,16 @@ public:
 
   /// Opens an effect sequence in `effects` respecting `max_copies`,
   /// `catalog.effects_limit()`, and D-13 priority eviction.
-  std::vector<Decision> open_effect(uint32_t frame, GameTick tick,
-                                    const std::string &sequence_id);
+  std::vector<Decision>
+  open_effect(uint32_t frame, GameTick tick, const std::string &sequence_id,
+              std::optional<GameTick> first_note_tick = std::nullopt);
   void finish_effect(uint32_t instance_id);
 
   /// Opens a voice sequence in `voices` respecting limit 1 and D-13/regla 9
   /// priority replacement.
-  std::vector<Decision> open_voice(uint32_t frame, GameTick tick,
-                                   const std::string &sequence_id);
+  std::vector<Decision>
+  open_voice(uint32_t frame, GameTick tick, const std::string &sequence_id,
+             std::optional<GameTick> first_note_tick = std::nullopt);
   void finish_voice();
 
   /// Enables or disables HD playback for an active sequence (RF-1.7).
@@ -158,6 +169,23 @@ public:
       std::vector<Decision> frame_decisions = {},
       const std::string &leading_candidate_piece_id = {},
       std::optional<LaneKind> leading_candidate_lane = std::nullopt) const;
+
+  /// The channels that the effects and voices sounding now take from the
+  /// music: each one from its first note there to the end of the last, as their
+  /// scores say. The game keeps the channel between those notes.
+  struct HeldChannel {
+    uint8_t chip = 0;
+    uint8_t channel = 0;
+    GameTick since = 0;
+  };
+  [[nodiscard]] std::vector<HeldChannel>
+  channels_of_effects(GameTick frame_tick) const;
+
+  /// The effects and the voice that are sounding, one entry per copy.
+  [[nodiscard]] std::vector<PlayingCopy> playing_copies() const;
+
+  /// The note belongs to an effect or a voice that is sounding.
+  [[nodiscard]] bool effect_or_voice_plays(const NoteEvent &observed) const;
 
   /// For each event, whether it is a note of the main piece's score.
   [[nodiscard]] std::vector<bool>

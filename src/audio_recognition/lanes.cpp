@@ -5,7 +5,9 @@
 #include <ayther/ayther_core_ffi.h>
 
 #include <algorithm>
+#include <map>
 #include <tuple>
+#include <utility>
 
 namespace ayther::audio_recognition {
 
@@ -479,9 +481,10 @@ void LaneRouter::close_independent(const std::string &sequence_id) {
   });
 }
 
-std::vector<Decision> LaneRouter::open_effect(const uint32_t frame,
-                                              const GameTick tick,
-                                              const std::string &sequence_id) {
+std::vector<Decision>
+LaneRouter::open_effect(const uint32_t frame, const GameTick tick,
+                        const std::string &sequence_id,
+                        const std::optional<GameTick> first_note_tick) {
   std::vector<Decision> out;
   const auto *seq = catalog_.find_sequence(sequence_id);
   if (seq == nullptr || seq->lane != LaneKind::effects) {
@@ -551,6 +554,7 @@ std::vector<Decision> LaneRouter::open_effect(const uint32_t frame,
   st.lane = LaneKind::effects;
   st.started_frame = frame;
   st.started_tick = tick;
+  st.first_note_tick = first_note_tick.value_or(tick);
   st.priority = seq->priority;
   st.max_copies = max_copies;
   st.hd_playing = true;
@@ -576,9 +580,10 @@ void LaneRouter::finish_effect(const uint32_t instance_id) {
                  effects_.end());
 }
 
-std::vector<Decision> LaneRouter::open_voice(const uint32_t frame,
-                                             const GameTick tick,
-                                             const std::string &sequence_id) {
+std::vector<Decision>
+LaneRouter::open_voice(const uint32_t frame, const GameTick tick,
+                       const std::string &sequence_id,
+                       const std::optional<GameTick> first_note_tick) {
   std::vector<Decision> out;
   const auto *seq = catalog_.find_sequence(sequence_id);
   if (seq == nullptr || seq->lane != LaneKind::voices) {
@@ -623,6 +628,7 @@ std::vector<Decision> LaneRouter::open_voice(const uint32_t frame,
   st.lane = LaneKind::voices;
   st.started_frame = frame;
   st.started_tick = tick;
+  st.first_note_tick = first_note_tick.value_or(tick);
   st.priority = seq->priority;
   st.max_copies = 1;
   st.hd_playing = true;
@@ -883,6 +889,61 @@ LaneRouter::attribute_to_active(const NoteEvent &observed) const {
     }
   }
   return std::nullopt;
+}
+
+std::vector<LaneRouter::HeldChannel>
+LaneRouter::channels_of_effects(const GameTick frame_tick) const {
+  std::vector<HeldChannel> out;
+  const auto add = [&](const ActiveSequenceState &s) {
+    const auto *seq = catalog_.find_sequence(s.sequence_id);
+    const auto *score =
+        seq != nullptr ? catalog_.find_score(seq->score_id) : nullptr;
+    if (score == nullptr || score->notes.empty() ||
+        frame_tick < s.first_note_tick) {
+      return;
+    }
+    const GameTick base = score->notes.front().start_tick;
+    const GameTick now = frame_tick - s.first_note_tick + base;
+    std::map<std::pair<uint8_t, uint8_t>, std::pair<GameTick, GameTick>> spans;
+    for (const auto &n : score->notes) {
+      const GameTick end = n.end_tick == UINT64_MAX ? n.start_tick : n.end_tick;
+      const auto [it, added] =
+          spans.try_emplace({n.chip, n.channel}, n.start_tick, end);
+      it->second.second = std::max(it->second.second, end);
+    }
+    for (const auto &[channel, span] : spans) {
+      if (span.first <= now && now <= span.second) {
+        out.push_back({channel.first, channel.second,
+                       s.first_note_tick + (span.first - base)});
+      }
+    }
+  };
+  std::for_each(effects_.begin(), effects_.end(), add);
+  if (voice_.has_value()) {
+    add(*voice_);
+  }
+  return out;
+}
+
+std::vector<PlayingCopy> LaneRouter::playing_copies() const {
+  std::vector<PlayingCopy> out;
+  for (const auto &s : effects_) {
+    out.push_back({s.piece_id, s.sequence_id, s.first_note_tick});
+  }
+  if (voice_.has_value()) {
+    out.push_back(
+        {voice_->piece_id, voice_->sequence_id, voice_->first_note_tick});
+  }
+  return out;
+}
+
+bool LaneRouter::effect_or_voice_plays(const NoteEvent &observed) const {
+  const auto plays = [&](const ActiveSequenceState &s) {
+    const auto *seq = catalog_.find_sequence(s.sequence_id);
+    return seq != nullptr && score_matches_note(seq->score_id, observed);
+  };
+  return std::any_of(effects_.begin(), effects_.end(), plays) ||
+         (voice_.has_value() && plays(*voice_));
 }
 
 std::optional<LaneKind>

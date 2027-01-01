@@ -34,6 +34,14 @@ public:
   /// `id` is the block that comes next in `lane`.
   [[nodiscard]] bool expects(size_t lane, const std::string &id) const noexcept;
 
+  /// What comes after `id`, when that is where its lane is; empty if nothing.
+  [[nodiscard]] std::string next_after(const std::string &id) const;
+
+  /// What the order writes after `id`, wherever the music is; empty if nothing.
+  [[nodiscard]] std::string written_after(const std::string &id) const;
+  /// `id` is a section of a song, and not its first one.
+  [[nodiscard]] bool is_later_section(const std::string &id) const;
+
   /// A main piece started. The first section starts the other lanes again, and
   /// so does the music of another piece.
   void main_opened(const std::string &id);

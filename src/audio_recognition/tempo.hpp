@@ -92,6 +92,14 @@ public:
                                             GameTick observed_tick,
                                             SessionTempoState &session_state);
 
+  /// The music stopped and went on: the time it was stopped is not tempo.
+  void forget_instants() noexcept {
+    pairs_.clear();
+    monotonic_drift_count_ = 0;
+    drift_sign_ = 0;
+    has_last_drift_ = false;
+  }
+
   [[nodiscard]] TempoMode mode() const noexcept { return mode_; }
   [[nodiscard]] uint64_t measured_ratio_q32() const noexcept {
     return measured_ratio_q32_;

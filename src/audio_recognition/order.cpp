@@ -90,6 +90,33 @@ bool OrderTracker::expects(const size_t lane,
   return n != kNone && lanes_[lane].blocks[n] == id;
 }
 
+std::string OrderTracker::next_after(const std::string &id) const {
+  const size_t own = lane_of(id);
+  if (own == kNone || lanes_[own].at >= lanes_[own].blocks.size() ||
+      lanes_[own].blocks[lanes_[own].at] != id) {
+    return {};
+  }
+  const size_t n = next(lanes_[own], lanes_[own].at);
+  return n == kNone ? std::string{} : lanes_[own].blocks[n];
+}
+
+std::string OrderTracker::written_after(const std::string &id) const {
+  const size_t own = lane_of(id);
+  if (own == kNone) {
+    return {};
+  }
+  const Lane &lane = lanes_[own];
+  const auto it = std::find(lane.blocks.begin(), lane.blocks.end(), id);
+  const size_t n =
+      next(lane, static_cast<size_t>(std::distance(lane.blocks.begin(), it)));
+  return n == kNone ? std::string{} : lane.blocks[n];
+}
+
+bool OrderTracker::is_later_section(const std::string &id) const {
+  const size_t own = lane_of(id);
+  return own != kNone && lanes_[own].sections && lanes_[own].blocks[0] != id;
+}
+
 size_t OrderTracker::find(const Lane &lane, const std::string &id,
                           const bool may_stay) noexcept {
   if (may_stay && lane.at < lane.blocks.size() && lane.blocks[lane.at] == id) {

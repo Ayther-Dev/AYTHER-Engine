@@ -6,14 +6,26 @@
 #include "audio_recognition/trace.hpp"
 #include "audio_recognition/types.hpp"
 
+#include <compare>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 namespace ayther::audio_recognition {
+
+/// Places late entry considers at once, over every piece. A drum repeats
+/// hundreds of times in one song: with a low limit the first section took them
+/// all, and the real place was never looked at.
+inline constexpr size_t kMaxLateEntryPlaces = 2048;
+/// How far ahead of the next place the best one has to be, in note weight (an
+/// exact note is 3): any to enter (RF-6.2), and six notes to leave a place
+/// where the music already is (RF-7.13).
+inline constexpr uint64_t kEnterMargin = 1;
+inline constexpr uint64_t kMoveMargin = 18;
 
 /// Computes HD sample position for a late-entry or resumption tick (RF-6.3).
 /// Uses 1:1 offset when no correspondence points exist, or nearest prior
@@ -69,7 +81,8 @@ public:
   process_frame(uint32_t frame, GameTick frame_tick,
                 const std::vector<NoteEvent> &events, LaneKind target_lane,
                 bool search_pieces = true, bool search_independents = true,
-                uint32_t excused_channels_mask = 0);
+                uint32_t excused_channels_mask = 0,
+                bool already_placed = false);
 
   [[nodiscard]] size_t hypothesis_count() const noexcept {
     return hypotheses_.size();
@@ -102,6 +115,15 @@ private:
     GameTick last_matched_frame_tick = 0;
     uint64_t matched_mask = 0;
     std::vector<uint32_t> extra_matched;
+    /// Weight of the notes written since it was seeded that did not come, on
+    /// channels nothing covers, and the first one still to judge.
+    uint64_t missing_weight = 0;
+    size_t next_to_judge = 0;
+    [[nodiscard]] uint64_t net_weight() const noexcept {
+      return fulfilled_weight > missing_weight
+                 ? fulfilled_weight - missing_weight
+                 : 0;
+    }
 
     bool is_note_matched(const size_t ni) const noexcept {
       if (ni < 64) {
@@ -122,6 +144,17 @@ private:
       }
     }
   };
+
+  /// Places already considered on this frame, to look a new one up fast.
+  struct Place {
+    size_t target_idx = 0;
+    std::optional<size_t> variant_index;
+    GameTick cursor_tick = 0;
+    auto operator<=>(const Place &) const = default;
+  };
+  std::set<Place> places_;
+  /// Per target: the one the order writes after it (`targets_.size()`: none).
+  std::vector<size_t> next_target_;
 
   struct NoteRef {
     uint32_t target_idx = 0;

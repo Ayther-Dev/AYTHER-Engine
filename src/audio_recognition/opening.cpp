@@ -95,7 +95,8 @@ CandidateScore OpeningRecognizer::score_of(const PendingWindow &w,
     const GameTick base = score->notes.front().start_tick;
     cs.total_weight = 0;
     for (uint32_t i = 0; i < w.opening_note_count; ++i) {
-      if (w.note_matched[i] || score->notes[i].start_tick - base <= elapsed) {
+      if (w.note_matched[i] || (!w.note_covered[i] &&
+                                score->notes[i].start_tick - base <= elapsed)) {
         cs.total_weight += specificity_weight(score->notes[i].match_rule);
       }
     }
@@ -123,7 +124,8 @@ bool OpeningRecognizer::is_complete_so_far(const PendingWindow &w,
       frame_tick > w.anchor_tick ? frame_tick - w.anchor_tick : 0;
   const GameTick base = score->notes.front().start_tick;
   for (uint32_t i = 0; i < w.opening_note_count; ++i) {
-    if (!w.note_matched[i] && score->notes[i].start_tick - base <= elapsed) {
+    if (!w.note_matched[i] && !w.note_covered[i] &&
+        score->notes[i].start_tick - base <= elapsed) {
       return false;
     }
   }
@@ -158,6 +160,70 @@ bool OpeningRecognizer::is_alone(const PendingWindow &w,
 bool OpeningRecognizer::is_held(const PendingWindow &w,
                                 const std::string &active_main_piece_id) const {
   return !active_main_piece_id.empty() && !w.unexplained;
+}
+
+bool OpeningRecognizer::is_inside_followed(
+    const PendingWindow &w, const std::string &active_main_piece_id,
+    const ScoreTracker *followed) const {
+  if (followed == nullptr || order_ == nullptr || followed->is_provisional() ||
+      followed->all_notes_due()) {
+    return false;
+  }
+  const std::string &id = catalog_.pieces()[w.piece_index].id;
+  return id != active_main_piece_id && order_->is_later_section(id) &&
+         order_->lane_of(id) == order_->lane_of(active_main_piece_id);
+}
+
+bool OpeningRecognizer::is_inside_copy(
+    const PendingWindow &w, const std::vector<PlayingCopy> &playing) const {
+  const auto &piece = catalog_.pieces()[w.piece_index];
+  const CatalogScore *score = catalog_.score_at(piece.score_index);
+  if (score == nullptr || w.fulfilled_notes == 0) {
+    return false;
+  }
+  const auto &notes = score->notes;
+  const auto near = [&](const GameTick a, const GameTick b) {
+    return (a >= b ? a - b : b - a) <= tolerance_ticks_;
+  };
+  return std::any_of(
+      playing.begin(), playing.end(), [&](const PlayingCopy &copy) {
+        if ((piece.id != copy.piece_id && piece.id != copy.sequence_id) ||
+            w.anchor_tick < copy.first_note_tick) {
+          return false;
+        }
+        const GameTick since = w.anchor_tick - copy.first_note_tick;
+        for (uint32_t i = 0; i < w.opening_note_count; ++i) {
+          const auto &heard = notes[i];
+          if (w.note_matched[i] &&
+              std::none_of(notes.begin(), notes.end(), [&](const ScoreNote &n) {
+                return near(n.start_tick, heard.start_tick + since) &&
+                       n.chip == heard.chip && n.channel == heard.channel &&
+                       n.signature == heard.signature &&
+                       n.instrument == heard.instrument;
+              })) {
+            return false;
+          }
+        }
+        return true;
+      });
+}
+
+bool OpeningRecognizer::waits_for_followed(
+    const PendingWindow &w, const std::string &active_main_piece_id,
+    const ScoreTracker *followed) const {
+  const auto &piece = catalog_.pieces()[w.piece_index];
+  if (followed == nullptr || active_main_piece_id.empty() ||
+      piece.lane != LaneKind::main_music || followed->is_provisional()) {
+    return false;
+  }
+  std::set<std::pair<uint8_t, uint8_t>> claimed;
+  const CatalogScore *score = catalog_.score_at(piece.score_index);
+  for (uint32_t i = 0; score != nullptr && i < w.opening_note_count; ++i) {
+    if (w.note_matched[i]) {
+      claimed.insert({score->notes[i].chip, score->notes[i].channel});
+    }
+  }
+  return followed->holds_since(w.anchor_tick, w.last_matched_tick, claimed);
 }
 
 bool OpeningRecognizer::expects(const PendingWindow &w,
@@ -407,7 +473,9 @@ OpeningResult OpeningRecognizer::process_frame(
     const uint32_t frame, const GameTick frame_tick,
     const std::vector<NoteEvent> &events,
     const std::string &active_main_piece_id, const std::vector<bool> &explained,
-    const bool resume_pending) {
+    const bool resume_pending, const ScoreTracker *followed,
+    const std::vector<ChannelOccupation> &occupied,
+    const std::vector<PlayingCopy> &playing) {
   OpeningResult result;
   bool progressed = false; // diagnosis only
   if (trace_ != nullptr) {
@@ -421,6 +489,18 @@ OpeningResult OpeningRecognizer::process_frame(
            (w.runner_up && frame_tick > w.anchor_tick + tolerance_ticks_) ||
            (w.fulfilled_notes >= w.opening_note_count &&
             is_held(w, active_main_piece_id));
+  });
+
+  // The followed piece played on over a start that waited for it: it was not
+  // one.
+  constexpr uint32_t kFollowedInstants = 3;
+  std::erase_if(windows_, [&](PendingWindow &w) {
+    if (!w.deferred || followed == nullptr) {
+      return false;
+    }
+    w.followed_instants +=
+        followed->last_heard_frame_tick() == frame_tick ? 1u : 0u;
+    return w.followed_instants >= kFollowedInstants;
   });
 
   for (auto &w : windows_) {
@@ -500,6 +580,7 @@ OpeningResult OpeningRecognizer::process_frame(
       w.opening_note_count = opening_n;
       w.total_weight = total_w;
       w.note_matched.assign(opening_n, false);
+      w.note_covered.assign(opening_n, false);
       while (w.first_instant_notes < opening_n &&
              score->notes[w.first_instant_notes].start_tick ==
                  score->notes.front().start_tick) {
@@ -563,6 +644,34 @@ OpeningResult OpeningRecognizer::process_frame(
     }
   }
 
+  std::erase_if(windows_, [&](const PendingWindow &w) {
+    return is_inside_copy(w, playing);
+  });
+  for (auto &w : windows_) {
+    const CatalogScore *score =
+        catalog_.score_at(catalog_.pieces()[w.piece_index].score_index);
+    for (uint32_t i = 0; score != nullptr && i < w.opening_note_count; ++i) {
+      const auto &n = score->notes[i];
+      if (!w.note_matched[i] && !w.note_covered[i] &&
+          w.anchor_tick + (n.start_tick - score->notes.front().start_tick) <=
+              frame_tick) {
+        w.note_covered[i] = std::any_of(
+            occupied.begin(), occupied.end(), [&](const ChannelOccupation &o) {
+              return o.chip == n.chip && o.channel == n.channel &&
+                     o.since < w.anchor_tick;
+            });
+      }
+    }
+  }
+  const auto whole_first_chord = [](const PendingWindow &w) {
+    for (uint32_t i = 0; i < w.first_instant_notes; ++i) {
+      if (!w.note_matched[i] && !w.note_covered[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   for (auto &w : windows_) {
     if (w.anchor_tick == frame_tick) {
       w.buried = !is_alone(w, events);
@@ -577,7 +686,16 @@ OpeningResult OpeningRecognizer::process_frame(
   size_t best2_wi = SIZE_MAX;
   CandidateScore best2_cs{};
   for (size_t wi = 0; wi < windows_.size(); ++wi) {
-    if (is_held(windows_[wi], active_main_piece_id)) {
+    auto &w = windows_[wi];
+    if (is_held(w, active_main_piece_id)) {
+      continue;
+    }
+    if (is_inside_followed(w, active_main_piece_id, followed)) {
+      continue;
+    }
+    if (waits_for_followed(w, active_main_piece_id, followed)) {
+      w.deferred = w.deferred || w.fulfilled_notes == w.opening_note_count ||
+                   (w.unexplained_notes >= 2 && whole_first_chord(w));
       continue;
     }
     ++competing;
@@ -645,7 +763,7 @@ OpeningResult OpeningRecognizer::process_frame(
                        (clear || leader_piece.lane == LaneKind::main_music);
   const bool whole_chord =
       at_once && leader_w.unexplained_notes >= 2 &&
-      leader_w.fulfilled_notes >= leader_w.first_instant_notes &&
+      whole_first_chord(leader_w) &&
       (leader_piece.lane != LaneKind::main_music ||
        leader_w.fulfilled_notes >= leader_w.foreign_notes) &&
       (leader_w.first_instant_notes >= 4 ||
@@ -661,7 +779,11 @@ OpeningResult OpeningRecognizer::process_frame(
       (full_short_opening || unambiguous_single_instant ||
        has_required_margin(leader_score, leader_w.opening_note_count));
 
-  if (by_evidence || whole_chord || alone) {
+  const bool opens =
+      by_evidence || whole_chord || alone ||
+      (leader_w.deferred && is_complete_so_far(leader_w, frame_tick));
+
+  if (opens) {
     const auto &piece = catalog_.pieces()[leader_w.piece_index];
     result.decided = true;
     result.is_restart =

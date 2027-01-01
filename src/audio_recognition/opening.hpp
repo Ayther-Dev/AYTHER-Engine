@@ -2,8 +2,10 @@
 
 #include "audio_recognition/candidate_filter.hpp"
 #include "audio_recognition/completeness.hpp"
+#include "audio_recognition/lanes.hpp"
 #include "audio_recognition/order.hpp"
 #include "audio_recognition/trace.hpp"
+#include "audio_recognition/tracker.hpp"
 #include "audio_recognition/types.hpp"
 
 #include <cstdint>
@@ -57,7 +59,10 @@ public:
   [[nodiscard]] OpeningResult process_frame(
       uint32_t frame, GameTick frame_tick, const std::vector<NoteEvent> &events,
       const std::string &active_main_piece_id = {},
-      const std::vector<bool> &explained = {}, bool resume_pending = false);
+      const std::vector<bool> &explained = {}, bool resume_pending = false,
+      const ScoreTracker *followed = nullptr,
+      const std::vector<ChannelOccupation> &occupied = {},
+      const std::vector<PlayingCopy> &playing = {});
 
   void reset();
 
@@ -93,6 +98,9 @@ private:
     uint32_t lead_instants = 0;
     GameTick last_matched_tick = 0;
     std::vector<bool> note_matched;
+    /// Did not come, on a channel another sound had taken before it began: it
+    /// says nothing for or against it (RF-7.5).
+    std::vector<bool> note_covered;
     /// Some of its notes was not expected by the piece being followed.
     bool unexplained = false;
     uint32_t unexplained_notes = 0;
@@ -106,6 +114,11 @@ private:
     bool runner_up = false;
     /// Something else was sounding when it began.
     bool buried = false;
+    /// It would have opened, but the followed piece goes on as written
+    /// (RF-7.13): it opens if that piece stops, and not if it plays on for
+    /// `followed_instants`.
+    bool deferred = false;
+    uint32_t followed_instants = 0;
     bool stale_traced = false; ///< diagnosis only
   };
 
@@ -126,6 +139,24 @@ private:
   /// the music leaves that piece, but it is not a candidate (RF-5.2, D-32).
   [[nodiscard]] bool is_held(const PendingWindow &w,
                              const std::string &active_main_piece_id) const;
+  /// What the followed piece has written keeps coming since `w` began, maybe on
+  /// fewer channels because another sound took them: its window has priority,
+  /// and `w` opens only if that piece stops (RF-7.13).
+  /// It is a later section of the song being followed. It starts when the one
+  /// before ends; anywhere else, its first notes are a part of the song that
+  /// repeats, and late entry says where the music is.
+  [[nodiscard]] bool is_inside_followed(const PendingWindow &w,
+                                        const std::string &active_main_piece_id,
+                                        const ScoreTracker *followed) const;
+  [[nodiscard]] bool waits_for_followed(const PendingWindow &w,
+                                        const std::string &active_main_piece_id,
+                                        const ScoreTracker *followed) const;
+  /// Every note it heard is one that a copy of the same effect or voice already
+  /// sounding was to play right then: its own chord again, not a new start
+  /// (RF-7.13).
+  [[nodiscard]] bool
+  is_inside_copy(const PendingWindow &w,
+                 const std::vector<PlayingCopy> &playing) const;
   /// `ev` is one of its notes still to come, at its time.
   [[nodiscard]] bool expects(const PendingWindow &w, const NoteEvent &ev) const;
   [[nodiscard]] bool is_stale(const PendingWindow &w,

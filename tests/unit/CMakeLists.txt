@@ -224,6 +224,24 @@ set_tests_properties(ayther.unit.audio_recognition_order_test PROPERTIES
     TIMEOUT 30
     LABELS  "engine;native;unit")
 
+add_executable(ayther_audio_recognition_window_test
+    "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_window_test.cpp")
+target_link_libraries(ayther_audio_recognition_window_test PRIVATE
+    audio_recognition)
+target_compile_features(ayther_audio_recognition_window_test PRIVATE cxx_std_20)
+ayther_instrument_target(ayther_audio_recognition_window_test)
+if(MSVC)
+    target_compile_options(ayther_audio_recognition_window_test PRIVATE /W4)
+else()
+    target_compile_options(ayther_audio_recognition_window_test PRIVATE -Wall -Wextra)
+endif()
+add_test(
+    NAME ayther.unit.audio_recognition_window_test
+    COMMAND ayther_audio_recognition_window_test)
+set_tests_properties(ayther.unit.audio_recognition_window_test PROPERTIES
+    TIMEOUT 30
+    LABELS  "engine;native;unit")
+
 add_executable(ayther_audio_recognition_lanes_test
     "${PROJECT_SOURCE_DIR}/tests/unit/audio_recognition_lanes_test.cpp")
 target_link_libraries(ayther_audio_recognition_lanes_test PRIVATE

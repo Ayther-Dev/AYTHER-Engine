@@ -4980,7 +4980,7 @@ struct AytherSession::Impl {
     return chip_snapshot_bytes(snap);
   }
   /// The chip settings a take began with: its .arp v12 snapshot, or, in an
-  /// older take, its FM shadow (.arp v9) with the FM channels trusted.
+  /// older take, its FM shadow (.arp v9) with the FM channels it knows trusted.
   static bool take_chip_settings(const AytherRecording &rec,
                                  AytherChipSettingsSnapshot &out) {
     if (rec.audio_chip_snapshot.size() == sizeof(AytherChipSettingsSnapshot)) {
@@ -4991,7 +4991,17 @@ struct AytherSession::Impl {
       return false;
     out = {};
     std::memcpy(out.fm_regs, rec.audio_fm_regs.data(), sizeof(out.fm_regs));
-    out.fm_trusted_mask = 0x3f;
+    // A take that began from a save state has an empty instrument on every
+    // channel the game had loaded before: it is unknown, not that one (RF-3.1).
+    for (uint32_t ch = 0; ch < 6; ++ch) {
+      const uint8_t *regs = out.fm_regs + (ch < 3 ? 0x00 : 0x100) + ch % 3;
+      for (uint32_t r = 0x30; r < 0x90; r += 4) {
+        if (regs[r] != 0) {
+          out.fm_trusted_mask |= static_cast<uint8_t>(1u << ch);
+          break;
+        }
+      }
+    }
     return true;
   }
   /// Adjacent member pairs of `drawings_v2` (DT-13, IR-8.16).
