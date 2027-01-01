@@ -56,6 +56,7 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Fixed
 
+- **Digitized sounds have their own signature.** In the note stream v2 every sound of the sample channel (DAC) had the same signature, so two voices could not be told apart. It is now the fingerprint of the sound's first 16 samples, the same wherever the frame boundary falls. Scores with notes of that channel must be armed again.
 - The audio analysis of a take could look for the notes already sounding at its start in another take, if one had been played before in the same session.
 - **Original audio of a span (`start_export_audio_wav`, `export_audio_event_wav`).** The file lasts exactly its frames: it had one more frame of silence at the end, so exported Sequences drifted apart when placed one after another. It is now the take's own audio sample by sample, including the envelopes of the first notes, which started at their attack (`src/session/audio_span_render.*`). Isolation by event also respects the channels asked for, and keeps the release of a note until another one takes its channel. With `ring_out`, the tail is only what still sounds.
 - **Exporting a take that has not played.** `start_export_audio_wav` with channels or events wrote the whole mix when the take had not been sought yet; it now prepares the chip itself. A take loaded in the object of another one no longer starts from the other's sound: the cached writes are kept only for the same take, by content.

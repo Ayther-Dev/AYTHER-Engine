@@ -321,6 +321,11 @@ PCM: h = mix(mix(SEED, 3), channel)
      mix start, loop-start low/high, and frequency-delta low/high
 ```
 
+The note stream v2 (audio recognition) uses the same DAC seed but mixes only the
+first 16 samples of the sound, counted from the first one that leaves the rest
+level, so its signature does not depend on the frame boundary. See
+[Audio recognition](AUDIO_RECOGNITION.md).
+
 The channel mask returned by `ayther_chan_bit(chip, channel)` assigns FM to
 bits 0–5, PSG to 6–9, and PCM to 10–17. `kAytherAllChannels` is `0x3FFFF`;
 bits 18 and above are rejected.

@@ -24,6 +24,13 @@ const OP_REG_OFF: [usize; 4] = [0x00, 0x08, 0x04, 0x0C];
 
 const DAC_SILENCE_RANGE: u8 = 8;
 const DAC_GAP_FRAMES: u32 = 6;
+/// Level the DAC rests at: its samples are unsigned.
+const DAC_CENTER: u8 = 0x80;
+/// Samples from the start of a sound that identify it (spec 013, the
+/// fingerprint of the sample).
+const DAC_FINGERPRINT_SAMPLES: u8 = 16;
+/// Repeats of one sample that mean a level is being held, not a sound.
+const DAC_HELD_SAMPLES: u8 = 8;
 
 fn mix(h: u64, byte: u8) -> u64 {
     (h ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
@@ -137,6 +144,14 @@ pub struct NoteStreamDetectorV2 {
     dac_max: u8,
     dac_silent_frames: u32,
     dac_sig: u64,
+    /// Last sample written, to tell a level that is only being held.
+    dac_last: u8,
+    /// Times in a row `dac_last` was repeated.
+    dac_repeats: u8,
+    /// Samples of the sound already mixed into `dac_sig`; 0 until it starts.
+    dac_sampled: u8,
+    /// A frame since the sound started had signal: it is not a stray write.
+    dac_heard: bool,
     events: Vec<AudioNoteEventV2>,
 }
 
@@ -170,6 +185,10 @@ impl NoteStreamDetectorV2 {
             dac_max: 0,
             dac_silent_frames: 0,
             dac_sig: 0,
+            dac_last: DAC_CENTER,
+            dac_repeats: 0,
+            dac_sampled: 0,
+            dac_heard: false,
             events: Vec::new(),
         }
     }
@@ -255,48 +274,93 @@ impl NoteStreamDetectorV2 {
             }
         }
 
-        let dac_signal = self.dac_enabled
+        self.finish_dac_frame();
+    }
+
+    /// Opens or closes the DAC note of the frame. The signature comes from the
+    /// first samples of the sound, wherever the frame boundary falls in them:
+    /// a sound that starts at the very end of a frame opens on the next one.
+    fn finish_dac_frame(&mut self) {
+        let signal = self.dac_enabled
             && self.dac_wrote
             && self.dac_max.saturating_sub(self.dac_min) >= DAC_SILENCE_RANGE;
-        if dac_signal {
-            self.dac_silent_frames = 0;
-            if !self.dac_on {
-                self.dac_on = true;
-                self.dac_sig = mix(mix(mix(FNV_SEED, CHIP_FM), 5), 0xDA);
-                self.events.push(AudioNoteEventV2 {
-                    signature: self.dac_sig,
-                    instrument: self.dac_sig,
-                    frame: self.frame,
-                    cycle: 0,
-                    kind: NOTE_EVENT_V2_ON,
-                    chip: CHIP_FM,
-                    channel: 5,
-                    pitch: NO_PITCH,
-                    initial_pitch: NO_PITCH,
-                    trusted: u8::from(self.dac_trusted),
-                    intensity_eighth_db: 0,
-                    _pad: 0,
-                });
+        if self.dac_on {
+            if signal {
+                self.dac_silent_frames = 0;
+                return;
             }
-        } else if self.dac_on {
             self.dac_silent_frames += 1;
             if self.dac_silent_frames >= DAC_GAP_FRAMES {
                 self.dac_on = false;
-                self.events.push(AudioNoteEventV2 {
-                    signature: self.dac_sig,
-                    instrument: self.dac_sig,
-                    frame: self.frame,
-                    cycle: 0,
-                    kind: NOTE_EVENT_V2_OFF,
-                    chip: CHIP_FM,
-                    channel: 5,
-                    pitch: NO_PITCH,
-                    initial_pitch: NO_PITCH,
-                    trusted: u8::from(self.dac_trusted),
-                    intensity_eighth_db: 0,
-                    _pad: 0,
-                });
+                self.dac_sampled = 0;
+                self.dac_heard = false;
+                self.dac_silent_frames = 0;
+                self.push_dac_note(NOTE_EVENT_V2_OFF);
             }
+            return;
+        }
+        self.dac_heard = self.dac_sampled > 0 && (self.dac_heard || signal);
+        // A sound shorter than the fingerprint is known by all it had.
+        let complete = self.dac_sampled >= DAC_FINGERPRINT_SAMPLES || !signal;
+        if self.dac_heard && self.dac_sampled > 0 && complete {
+            self.dac_on = true;
+            self.dac_silent_frames = u32::from(!signal);
+            self.push_dac_note(NOTE_EVENT_V2_ON);
+        } else if self.dac_sampled > 0 && !signal {
+            // One odd sample at the end of a frame can be the start of a sound;
+            // with nothing after it, it was only a new rest level.
+            self.dac_silent_frames += 1;
+            if self.dac_silent_frames > 1 {
+                self.dac_sampled = 0;
+                self.dac_silent_frames = 0;
+            }
+        }
+    }
+
+    fn push_dac_note(&mut self, kind: u8) {
+        self.events.push(AudioNoteEventV2 {
+            signature: self.dac_sig,
+            instrument: self.dac_sig,
+            frame: self.frame,
+            cycle: 0,
+            kind,
+            chip: CHIP_FM,
+            channel: 5,
+            pitch: NO_PITCH,
+            initial_pitch: NO_PITCH,
+            trusted: u8::from(self.dac_trusted),
+            intensity_eighth_db: 0,
+            _pad: 0,
+        });
+    }
+
+    /// Mixes a DAC sample into the fingerprint of the sound that starts. What
+    /// comes before does not count: neither samples around the rest level nor
+    /// one that only repeats the previous one.
+    fn sample_dac(&mut self, data: u8) {
+        let held = data == self.dac_last;
+        self.dac_last = data;
+        self.dac_repeats = if held {
+            self.dac_repeats.saturating_add(1)
+        } else {
+            0
+        };
+        if self.dac_on || !self.dac_enabled {
+            return;
+        }
+        if self.dac_sampled == 0 {
+            if held || data.abs_diff(DAC_CENTER) < DAC_SILENCE_RANGE {
+                return;
+            }
+            self.dac_sig = mix(mix(mix(FNV_SEED, CHIP_FM), 5), 0xDA);
+        }
+        if self.dac_sampled < DAC_FINGERPRINT_SAMPLES {
+            if self.dac_repeats >= DAC_HELD_SAMPLES {
+                self.dac_sampled = 0;
+                return;
+            }
+            self.dac_sig = mix(self.dac_sig, data);
+            self.dac_sampled += 1;
         }
     }
 
@@ -341,6 +405,7 @@ impl NoteStreamDetectorV2 {
             self.dac_wrote = true;
             self.dac_min = self.dac_min.min(data);
             self.dac_max = self.dac_max.max(data);
+            self.sample_dac(data);
             return;
         }
         if reg == 0x2B {
@@ -817,6 +882,9 @@ mod tests {
                 .iter()
                 .any(|e| e.kind == NOTE_EVENT_V2_TRUST_CHANGE && e.channel == 5 && e.trusted == 1)
         );
+        // Two samples do not identify a sound yet: it opens once it is over.
+        assert!(d.events().iter().all(|e| e.kind != NOTE_EVENT_V2_ON));
+        d.process_frame(1, &[]);
         assert!(
             d.events()
                 .iter()
@@ -827,7 +895,7 @@ mod tests {
         assert!(d.events().is_empty());
 
         // 6 silent frames trigger DAC NOTE_EVENT_V2_OFF.
-        for f in 1..=DAC_GAP_FRAMES {
+        for f in 2..=DAC_GAP_FRAMES {
             d.process_frame(f, &[]);
         }
         assert!(
@@ -839,5 +907,90 @@ mod tests {
         d.reset();
         assert!(d.events().is_empty());
         assert!(d.pal);
+    }
+
+    /// Plays `samples` after `rest` idle ones, `per_frame` to a frame, and then
+    /// silence. Returns the note-ons and note-offs.
+    fn dac_notes(
+        d: &mut NoteStreamDetectorV2,
+        idle: u8,
+        rest: usize,
+        samples: &[u8],
+        per_frame: usize,
+    ) -> Vec<AudioNoteEventV2> {
+        let mut stream = vec![idle; rest];
+        stream.extend_from_slice(samples);
+        d.clear_events();
+        d.process_frame(0, &[fm_w(0, 0x2B, 0x80)]);
+        let mut frame = 1;
+        for chunk in stream.chunks(per_frame) {
+            let writes: Vec<_> = (1..).zip(chunk).map(|(c, &b)| fm_w(c, 0x2A, b)).collect();
+            d.process_frame(frame, &writes);
+            frame += 1;
+        }
+        for _ in 0..DAC_GAP_FRAMES + 1 {
+            d.process_frame(frame, &[]);
+            frame += 1;
+        }
+        d.events()
+            .iter()
+            .filter(|e| e.kind == NOTE_EVENT_V2_ON || e.kind == NOTE_EVENT_V2_OFF)
+            .copied()
+            .collect()
+    }
+
+    fn sample(seed: u8) -> Vec<u8> {
+        (0..400u32)
+            .map(|i| (0x80 + ((i * 37 + u32::from(seed) * 11) % 97) as i32 - 48) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn dac_signature_is_the_sample_wherever_the_frame_falls() {
+        let (one, two) = (sample(1), sample(2));
+        let mut d = NoteStreamDetectorV2::new();
+        let signature = |d: &mut NoteStreamDetectorV2, s: &[u8], idle, rest| {
+            let n = dac_notes(d, idle, rest, s, 130);
+            assert_eq!(n.len(), 2, "one note, rest {rest} idle {idle:#x}");
+            assert_eq!(
+                (n[0].kind, n[1].kind),
+                (NOTE_EVENT_V2_ON, NOTE_EVENT_V2_OFF)
+            );
+            assert_eq!(n[0].signature, n[1].signature);
+            assert_eq!(n[0].instrument, n[0].signature);
+            n[0].signature
+        };
+        let first = signature(&mut d, &one, 0x80, 0);
+        let second = signature(&mut d, &two, 0x80, 0);
+        assert_ne!(first, second, "two samples, two signatures");
+        // The same detector goes on: what sounded before does not count, nor
+        // where in the frame it starts, nor the level held meanwhile.
+        for rest in 0..=260 {
+            assert_eq!(signature(&mut d, &one, 0x80, rest), first);
+            assert_eq!(signature(&mut d, &two, 0x80, rest), second);
+        }
+        for idle in [0x00, 0x7F, 0x81, 0xFF] {
+            for rest in [200, 255, 259, 260] {
+                assert_eq!(signature(&mut d, &one, idle, rest), first, "idle {idle:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn dac_short_sounds_and_rest_levels() {
+        let mut d = NoteStreamDetectorV2::new();
+        // Shorter than the fingerprint: known by all it had.
+        let short = dac_notes(&mut d, 0x80, 0, &[0x40, 0xC0, 0x50], 130);
+        let other = dac_notes(&mut d, 0x80, 0, &[0x40, 0xC0, 0x51], 130);
+        assert_eq!((short.len(), other.len()), (2, 2));
+        assert_ne!(short[0].signature, other[0].signature);
+        // A new level that is only held is not a sound, and leaves no mark.
+        d.clear_events();
+        for f in 0..4 {
+            d.process_frame(f, &[fm_w(1, 0x2A, 0x20)]);
+        }
+        assert!(d.events().is_empty());
+        let again = dac_notes(&mut d, 0x20, 130, &[0x40, 0xC0, 0x50], 130);
+        assert_eq!(again[0].signature, short[0].signature);
     }
 }
