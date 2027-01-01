@@ -3416,7 +3416,7 @@ const FrameView &AytherSession::produce_frame() {
             const int32_t lx = (im.bg_camx[pc.plane] + pc.screen_x) >> 3;
             const int32_t ly = (im.bg_camy[pc.plane] + pc.screen_y) >> 3;
             const uint64_t bk = Impl::pano_key(lx, ly);
-            im.bg_hash[pc.plane].insert({bk, pc.hash});
+            im.bg_hash[pc.plane][{bk, pc.hash}] = pc.flags & 3;
             // : y cuál DIBUJA. Último gana, igual que
             // `Cell::last` del stitcher, que es de donde el
             // exportador saca el código del PNG.
@@ -3724,7 +3724,9 @@ const FrameView &AytherSession::produce_frame() {
             // el loop da UNA vuelta con la cámara de siempre y el
             // quad sale idéntico byte a byte.
             const int32_t rw = (int32_t)pd.w_cells * 8;
-            const int32_t rh = (int32_t)pd.h_cells * 8;
+            // El margen es imagen bajo la tira: entra en el rect, y el UV se
+            // reparte sobre los dos (sin margen, el rect de siempre).
+            const int32_t rh = (int32_t)pd.h_cells * 8 + pd.margin_px;
             //  fase 0: con ensanchado, la tira se recorta al
             // ancho LÓGICO y no al de pantalla — y eso es lo que
             // llena el área extendida. El arte de los lados sale de
@@ -3828,12 +3830,8 @@ const FrameView &AytherSession::produce_frame() {
               const PlaneCellHit &pc = im.plane_cells[i];
               if (pc.plane != pd.plane || consumed[i])
                 continue;
-              const int32_t lx = (im.pano_cam_x + pc.screen_x) >> 3;
-              const int32_t ly = (im.pano_cam_y + pc.screen_y) >> 3;
-              auto hit = pd.by_pos.find(Impl::pano_key(lx, ly));
-              if (hit == pd.by_pos.end())
-                continue;
-              if (Impl::pano_pos_matches(hit->second, pc.hash, pc.palette))
+              if (Impl::pano_claims(pd, im.pano_cam_x, im.pano_cam_y, pc,
+                                    (int32_t)im.snap.h))
                 consumed[i] = 1;
             }
           }
@@ -4313,12 +4311,8 @@ const FrameView &AytherSession::produce_frame() {
               const PlaneCellHit &pc = im.plane_cells[i];
               if (pc.plane != pd.plane)
                 continue;
-              const int32_t lx = (im.pano_cam_x + pc.screen_x) >> 3;
-              const int32_t ly = (im.pano_cam_y + pc.screen_y) >> 3;
-              auto hit = pd.by_pos.find(Impl::pano_key(lx, ly));
-              if (hit == pd.by_pos.end())
-                continue;
-              if (Impl::pano_pos_matches(hit->second, pc.hash, pc.palette))
+              if (Impl::pano_claims(pd, im.pano_cam_x, im.pano_cam_y, pc,
+                                    (int32_t)im.snap.h))
                 im.plane_cell_claimed[i] = 1;
             }
           }
@@ -4557,6 +4551,13 @@ const FrameView &AytherSession::produce_frame() {
     auto pit = im.panoramas.find(im.pano_id);
     if (pit != im.panoramas.end()) {
       auto &d = pit->second;
+      // Con la luz normal declarada no hay nada que aprender: el fundido y el
+      // destello se miden contra ella desde el primer frame. Los picos de
+      // abajo son el camino de las tiras que no la traen.
+      const bool authored_light = d.light.valid();
+      if (authored_light)
+        im.pano_tint[0] = im.pano_tint[1] = im.pano_tint[2] =
+            panorama_light_tint(d.light, pal_rgb);
       // Factor ESCALAR (comportamiento ): sigue siendo el fallback y
       // el valor que usan los canales sin señal cromática de referencia.
       double luma = 0.0;
@@ -4571,7 +4572,7 @@ const FrameView &AytherSession::produce_frame() {
       // luminoso la re-fija, así el fade-in de la transición sube la
       // referencia con la escena hasta su nivel normal y los fundidos
       // posteriores dividen contra ese nivel.
-      if (luma > d.ref_peak) {
+      if (!authored_light && luma > d.ref_peak) {
         d.ref_peak = luma;
         if (luma >= 0.05)
           d.ref_luma = luma;
@@ -4598,7 +4599,9 @@ const FrameView &AytherSession::produce_frame() {
       else if (fl > kPanoTintMax)
         fl = kPanoTintMax;
 
-      if (d.ref_chroma) {
+      if (authored_light) {
+        // ya está
+      } else if (d.ref_chroma) {
         // CROMÁTICO: cociente POR CANAL contra la referencia, con los
         // pesos por línea del momento de definir en los dos lados — así
         // el cociente mide cómo cambió el color de lo que de verdad
@@ -7031,17 +7034,17 @@ void AytherSession::clear_screens() {
   impl_->screen_presence_n = 0;
 }
 
-void AytherSession::define_panorama(uint64_t id, uint8_t plane,
-                                    int32_t origin_x, int32_t origin_y,
-                                    uint16_t w_cells, uint16_t h_cells,
-                                    const PanoramaCell *cells,
-                                    uint32_t cell_count,
-                                    const std::string &asset_path) {
+void AytherSession::define_panorama(
+    uint64_t id, uint8_t plane, int32_t origin_x, int32_t origin_y,
+    uint16_t w_cells, uint16_t h_cells, const PanoramaCell *cells,
+    uint32_t cell_count, const std::string &asset_path, uint16_t margin_px,
+    const PanoramaLight &light) {
   if (!id || !cells || cell_count == 0)
     return;
   Impl::PanoramaDef d =
       Impl::build_panorama(plane, origin_x, origin_y, w_cells, h_cells, cells,
-                           cell_count, asset_path);
+                           cell_count, asset_path, margin_px);
+  d.light = light;
   // Referencia de luma para el FUNDIDO del quad: la CRAM del momento de
   // definir (recién barrida la tira, escena a niveles normales). Si está
   // apagada (proyecto recién abierto, sin frame), queda el fallback.
@@ -7075,17 +7078,17 @@ void AytherSession::define_panorama(uint64_t id, uint8_t plane,
   impl_->panoramas[id] = std::move(d);
 }
 
-AytherSession::Impl::PanoramaDef
-AytherSession::Impl::build_panorama(uint8_t plane, int32_t ox, int32_t oy,
-                                    uint16_t w, uint16_t h,
-                                    const AytherSession::PanoramaCell *cells,
-                                    uint32_t n, const std::string &asset) {
+AytherSession::Impl::PanoramaDef AytherSession::Impl::build_panorama(
+    uint8_t plane, int32_t ox, int32_t oy, uint16_t w, uint16_t h,
+    const AytherSession::PanoramaCell *cells, uint32_t n,
+    const std::string &asset, uint16_t margin_px) {
   PanoramaDef d;
   d.plane = plane > 2 ? 0 : plane;
   d.origin_x = ox;
   d.origin_y = oy;
   d.w_cells = w;
   d.h_cells = h;
+  d.margin_px = margin_px;
   d.asset = asset;
   // Sólo las celdas DENTRO del rectángulo (2026-10-19). El índice de
   // contenido incluye la columna parcial del borde aunque el stitcher no la
@@ -11051,9 +11054,9 @@ AytherSession::bg_cells(uint8_t plane) const {
     return out;
   const auto &m = impl_->bg_hash[plane];
   out.reserve(m.size());
-  for (const auto &[k, h] : m)
-    out.push_back({h, (int32_t)(uint32_t)(k >> 32),
-                   (int32_t)(uint32_t)(k & 0xFFFFFFFFull)});
+  for (const auto &[kh, flips] : m)
+    out.push_back({kh.second, (int32_t)(uint32_t)(kh.first >> 32),
+                   (int32_t)(uint32_t)(kh.first & 0xFFFFFFFFull), flips});
   // Puede haber VARIAS entradas por posición (una por estado de una celda
   // animada). Es a propósito: cada estado tiene que poder anclar.
   //

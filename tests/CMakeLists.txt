@@ -263,6 +263,7 @@ set_tests_properties(ayther.package.public_headers PROPERTIES
 # docs/CPP_ENGINE_REVIEW.md and are not silently grandfathered into this list.
 set(_ayther_english_documented_headers
     audio_asset_level.h
+    panorama_cover.h
     audio_match_rule.h
     ayther_animation.h
     ayther_layers.h

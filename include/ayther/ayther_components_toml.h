@@ -64,6 +64,7 @@
 
 #include "audio_playback_policy.h"
 #include "ayther_animation.h" // AnimationDef / AnimationPlayer
+#include "panorama_cover.h"   // PanoramaLight
 
 namespace ayther {
 
@@ -236,6 +237,10 @@ size_t parse_screens_toml(const std::string &text,
 struct PackPanoramaCell {
   uint64_t hash;
   int32_t lx, ly;
+  /// bit0 hflip, bit1 vflip; 0xFF = unknown. The hash ignores the flips, so
+  /// this is what redraws the strip from an element index. For authoring: a
+  /// pack does not need it.
+  uint8_t flips = 0xFF;
 };
 struct PackPanorama {
   uint64_t id = 0;
@@ -245,6 +250,11 @@ struct PackPanorama {
   uint16_t w_cells = 0, h_cells = 0;
   std::string asset;
   std::vector<PackPanoramaCell> cells;
+  /// Native pixels the image has under the rectangle (`margin`, omitted when
+  /// 0): what a screen shake uncovers.
+  uint16_t margin_px = 0;
+  /// The light the art was drawn for (`light`, omitted when not valid()).
+  PanoramaLight light;
 };
 
 /// `panoramas.toml` — one [[panorama]] per strip. The cells go in an ARRAY with

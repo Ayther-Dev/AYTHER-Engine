@@ -81,12 +81,18 @@ std::vector<PackPanorama> make_panoramas() {
   p.w_cells = 40;
   p.h_cells = 28;
   p.asset = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+  p.margin_px = 8;
   // Dos filas, con hueco en la segunda: el `lx` explícito existe por esto.
   p.cells = {{0xAA01, -2, 0},
              {0xAA02, -1, 0},
              {0xAA03, 0, 0},
              {0xBB01, -2, 1},
              {0xBB02, 5, 1}};
+  p.cells[0].flips = 3;
+  p.cells[4].flips = 0;
+  p.light.cells[2] = 7;
+  p.light.cells[3] = 4982;
+  p.light.scenes = {{2, {1, 2, 3}}, {3, {39, 46, 34}}, {3, {46, 30, 105}}};
   return {p};
 }
 
@@ -188,6 +194,7 @@ bool same(const std::vector<PackPanorama> &a,
         a[i].plane != b[i].plane || a[i].origin_x != b[i].origin_x ||
         a[i].origin_y != b[i].origin_y || a[i].w_cells != b[i].w_cells ||
         a[i].h_cells != b[i].h_cells || a[i].asset != b[i].asset ||
+        a[i].margin_px != b[i].margin_px || !(a[i].light == b[i].light) ||
         a[i].cells.size() != b[i].cells.size())
       return false;
     for (size_t j = 0; j < a[i].cells.size(); ++j)
@@ -296,6 +303,39 @@ int main() {
   check(same(scr0, u.scr), "Cuadro: ida y vuelta campo a campo");
   check(same(pans0, u.pans),
         "Panoramica: ida y vuelta, con origen negativo y hueco de fila");
+  {
+    // Sin margen, luz ni espejado, el documento no menciona las claves: un
+    // pack que no las usa sale como siempre.
+    std::vector<PackPanorama> plain = pans0;
+    plain[0].margin_px = 0;
+    plain[0].light = {};
+    for (auto &c : plain[0].cells)
+      c.flips = 0xFF;
+    const std::string t = bake_panoramas_toml(plain);
+    check(t.find("margin") == std::string::npos &&
+              t.find("light") == std::string::npos &&
+              t.find("flips") == std::string::npos,
+          "Panoramica: lo que no se declara no se escribe");
+    for (const char *junk : {"3", "3:5:1,2", "9:5:1,2,3", "3:5:1,2,300",
+                             "3:5:1,2,3x", "3:5:1,2,3/"}) {
+      std::vector<PackPanorama> r;
+      parse_panoramas_toml("[[panorama]]\nid = \"0x1\"\nlight = \"" +
+                               std::string(junk) +
+                               "\"\ncells = [\"0:0,0x1\"]\n",
+                           r);
+      check(r.size() == 1 && !r[0].light.valid(),
+            "Panoramica: una luz ilegible no se declara");
+    }
+    // Un `flips` que no cuadra con las celdas se ignora entero.
+    std::string bad = bake_panoramas_toml(pans0);
+    const size_t at = bad.find("flips = \"");
+    bad.erase(at + 9, 1);
+    std::vector<PackPanorama> r;
+    parse_panoramas_toml(bad, r);
+    check(r.size() == 1 && r[0].cells.size() == 5 &&
+              r[0].cells[0].flips == 0xFF,
+          "Panoramica: un espejado que no cuadra se ignora");
+  }
   check(same(kins0, u.kins),
         "Cinematica: ida y vuelta, con paso sin asset y offset de video");
   check(same(seqs0, u.seqs),

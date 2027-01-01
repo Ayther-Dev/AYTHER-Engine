@@ -6,6 +6,7 @@ ayther_core_ffi.h
 ayther_sound_track.h
 ayther_version.h
 audio_asset_level.h
+panorama_cover.h
 audio_match_rule.h
 audio_playback_policy.h
 ayther_components_toml.h

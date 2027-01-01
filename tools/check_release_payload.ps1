@@ -86,7 +86,7 @@ Test-Payload 'share/licenses/Ayther/LICENSE'              'project licence'
 Test-Payload 'share/licenses/Ayther/NOTICE.md'            'dependency notice'
 
 $engineHeaders = @(
-    'audio_asset_level.h', 'audio_match_rule.h', 'ayther_animation.h',
+    'audio_asset_level.h', 'panorama_cover.h', 'audio_match_rule.h', 'ayther_animation.h',
     'ayther_audio_events.h', 'ayther_layers.h', 'ayther_mode3.h',
     'ayther_renderer.h', 'ayther_result.h', 'ayther_sdk.h',
     'ayther_sdk_version.h', 'ayther_session.h', 'log.h',

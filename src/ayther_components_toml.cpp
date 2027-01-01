@@ -14,6 +14,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace ayther {
 
@@ -775,6 +776,33 @@ std::string bake_panoramas_toml(const std::vector<PackPanorama> &pans) {
                   unsigned(p.w_cells), unsigned(p.h_cells));
     out += buf;
     out += "asset = \"" + asset + "\"\n";
+    // Sólo si hay: un pack sin margen sale byte a byte como siempre.
+    if (p.margin_px)
+      out += "margin = " + std::to_string(p.margin_px) + "\n";
+    // "línea:celdas:r,g,b/r,g,b|…": las escenas de cada línea de paleta.
+    if (p.light.valid()) {
+      out += "light = \"";
+      bool sep = false;
+      for (unsigned l = 0; l < 4; ++l) {
+        bool first = true;
+        for (const PanoramaLight::Scene &sc : p.light.scenes) {
+          if (sc.line != l || !p.light.cells[l])
+            continue;
+          if (first)
+            std::snprintf(buf, sizeof(buf), "%s%u:%u:", sep ? "|" : "", l,
+                          unsigned(p.light.cells[l]));
+          else
+            std::snprintf(buf, sizeof(buf), "/");
+          out += buf;
+          std::snprintf(buf, sizeof(buf), "%u,%u,%u", unsigned(sc.rgb[0]),
+                        unsigned(sc.rgb[1]), unsigned(sc.rgb[2]));
+          out += buf;
+          first = false;
+          sep = true;
+        }
+      }
+      out += "\"\n";
+    }
 
     // Agrupar por fila conservando el orden de llegada de las filas. Las
     // celdas ya vienen ordenadas (bg_cells garantiza fila, luego columna),
@@ -796,6 +824,16 @@ std::string bake_panoramas_toml(const std::vector<PackPanorama> &pans) {
       out += "\",\n";
     }
     out += "]\n";
+    // Espejado, un carácter por celda en el orden de `cells` ('.' = no se
+    // sabe). Clave aparte: un lector anterior corta la fila si la celda trae
+    // un campo más.
+    if (std::any_of(p.cells.begin(), p.cells.end(),
+                    [](const PackPanoramaCell &c) { return c.flips < 4; })) {
+      out += "flips = \"";
+      for (const PackPanoramaCell &c : p.cells)
+        out += c.flips < 4 ? char('0' + c.flips) : '.';
+      out += "\"\n";
+    }
   }
   return out;
 }
@@ -851,6 +889,40 @@ size_t parse_panoramas_from(const toml::table &tbl,
         d.h_cells = uint16_t(std::strtoul(s.c_str() + x + 1, nullptr, 10));
       }
     }
+    d.margin_px = uint16_t(
+        std::clamp<int64_t>((*t)["margin"].value_or(int64_t{0}), 0, 0xFFFF));
+    {
+      const std::string l = (*t)["light"].value_or(std::string{});
+      const char *p = l.c_str();
+      bool ok = true;
+      // Un número seguido de uno de `ends`, que queda en `hit`.
+      char hit = 0;
+      const auto number = [&](const char *ends, unsigned long max) {
+        char *end = nullptr;
+        const unsigned long v = std::strtoul(p, &end, 10);
+        hit = *end;
+        ok = ok && end != p && v <= max &&
+             (hit ? std::strchr(ends, hit) != nullptr : ends[0] == '/');
+        p = hit ? end + 1 : end;
+        return v;
+      };
+      while (ok && *p) {
+        const auto line = uint8_t(number(":", 3));
+        const auto cells = uint32_t(ok ? number(":", 0xFFFFFFFFul) : 0);
+        do {
+          PanoramaLight::Scene sc;
+          sc.line = line;
+          for (int c = 0; ok && c < 3; ++c)
+            sc.rgb[c] = uint8_t(number(c < 2 ? "," : "/|", 105));
+          if (ok && d.light.scenes.size() < kPanoramaMaxScenes)
+            d.light.scenes.push_back(sc);
+        } while (ok && hit == '/');
+        if (ok)
+          d.light.cells[line] = cells;
+      }
+      if (!ok)
+        d.light = {}; // ilegible = sin luz declarada
+    }
     const auto *rows = (*t)["cells"].as_array();
     if (!rows)
       continue;
@@ -887,6 +959,12 @@ size_t parse_panoramas_from(const toml::table &tbl,
     }
     if (d.cells.empty())
       continue;
+    // Sólo si cuadra con las celdas: corrido, espejaría cualquier cosa.
+    if (const std::string f = (*t)["flips"].value_or(std::string{});
+        f.size() == d.cells.size())
+      for (size_t i = 0; i < f.size(); ++i)
+        if (f[i] >= '0' && f[i] <= '3')
+          d.cells[i].flips = uint8_t(f[i] - '0');
     out.push_back(std::move(d));
     ++loaded;
   }

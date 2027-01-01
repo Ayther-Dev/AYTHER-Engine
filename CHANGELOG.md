@@ -17,6 +17,12 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Added
 
+- **Normal light of a panorama.** `PanoramaLight` (`PackPanorama::light`, `light` in `panoramas.toml`, last argument of `AytherSession::define_panorama`) declares the palettes the game holds the strip under (day, sunset). In each of them the art is shown as drawn, and fades and flashes are measured against it from the first frame. Without it the Engine still learns the brightest anchored frame as normal, so the first fade-in of a scene shows the HD strip at full brightness, a flash raises the bar for good, and defining the panorama again forgets what was learned. Packs without the key behave as before.
+
+- **Flips of the panorama cells.** `AytherSession::bg_cells` and `PackPanoramaCell::flips` carry the mirroring of each cell, which the hash ignores, so an editor can redraw a strip from its element index. Saved under a separate `flips` key, only when known; older readers skip it.
+
+- **Bottom margin of a panorama.** `PackPanorama::margin_px` (`margin` in `panoramas.toml`) and the new last argument of `AytherSession::define_panorama` say how many native pixels of art the image has below the captured rectangle. The image is laid over the rectangle plus the margin, and the cells of the margin are claimed while the image covers their on-screen part, so a screen shake shows the HD art instead of the original background. Without a margin nothing changes: the key is not written and packs give the same result.
+
 - **Sound tracks.** `ayther_sound_track.h` keeps what a game wrote to its sound chips over consecutive frames, with the chip settings it began with: `SoundTrack`, `write_sound_track` / `read_sound_track` (versioned, compressed, checked), `sound_track_events` and `render_sound_span` / `write_sound_wav`. A track gives the same events and the same WAV as the take it comes from, with no session, core or take, on any thread. `AytherSession::channels_sounding_at_start` and `audio_chip_settings` give what a track needs from a take or from the live game.
 
 - `AytherSession::decode_audio_asset` decodes an HD audio file to the PCM format of `play_pcm`, so an editor can mix several files into one preview.

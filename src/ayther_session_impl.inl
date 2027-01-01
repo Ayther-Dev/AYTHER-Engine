@@ -693,7 +693,8 @@ struct AytherSession::Impl {
   /// cualquier otro lugar donde ese hash aparezca. Medido en Aladdin: con la
   /// primera sola, la moda del voto llegaba al 27% y no anclaba ni un frame de
   /// los que fallaban; con todas, al 100%.
-  std::set<std::pair<uint64_t, uint64_t>> bg_hash[3]; // (poskey, hash)
+  /// (poskey, hash) → espejado de la última lectura (bit0 h, bit1 v).
+  std::map<std::pair<uint64_t, uint64_t>, uint8_t> bg_hash[3];
   /// : el hash que la LÁMINA DIBUJA en cada posición — el que
   /// corresponde al código que el PNG conserva (`Cell::last` del stitcher,
   /// `background.rs`), no cualquiera de los que pasaron por ahí.
@@ -1158,6 +1159,9 @@ struct AytherSession::Impl {
     uint8_t plane = 0;
     int32_t origin_x = 0, origin_y = 0;
     uint16_t w_cells = 0, h_cells = 0;
+    uint16_t margin_px = 0; ///< px nativos de la imagen bajo el rectángulo
+    /// Luz normal declarada: con ella el tinte no mira los picos de abajo.
+    PanoramaLight light;
     std::string asset;
     /// Luma CRAM de REFERENCIA (promedio de las 4 líneas al DEFINIR la
     /// tira, con la escena a niveles normales): el tinte del quad en vivo
@@ -1274,6 +1278,20 @@ struct AytherSession::Impl {
                                         &ayther_plane_tile_hash_variants);
   }
 
+  /// ¿La Panorámica anclada tapa esta celda? Su hash es el de la tira en esa
+  /// posición, o cae en el margen que declaró el autor.
+  static bool pano_claims(const PanoramaDef &pd, int32_t cam_x, int32_t cam_y,
+                          const PlaneCellHit &pc, int32_t screen_h) {
+    const int32_t lx = (cam_x + pc.screen_x) >> 3;
+    const int32_t ly = (cam_y + pc.screen_y) >> 3;
+    const auto hit = pd.by_pos.find(pano_key(lx, ly));
+    if (hit != pd.by_pos.end())
+      return pano_pos_matches(hit->second, pc.hash, pc.palette);
+    return ayther::panorama_margin_covers(lx, ly, pd.origin_x, pd.origin_y,
+                                          pd.w_cells, pd.h_cells, pd.margin_px,
+                                          cam_y, screen_h);
+  }
+
   /// Construye la def desde las celdas crudas. Vive en Impl y no dentro de
   /// `AytherSession::define_panorama` porque `load_pack_into` TAMBIÉN la
   /// necesita y es método de Impl — no tiene el objeto público. Sin esto, la
@@ -1282,7 +1300,8 @@ struct AytherSession::Impl {
   static PanoramaDef build_panorama(uint8_t plane, int32_t ox, int32_t oy,
                                     uint16_t w, uint16_t h,
                                     const AytherSession::PanoramaCell *cells,
-                                    uint32_t n, const std::string &asset);
+                                    uint32_t n, const std::string &asset,
+                                    uint16_t margin_px);
   std::unordered_map<uint64_t, PanoramaDef> panoramas;
   ///  fase 0: ancho lógico del ensanchado (0 = apagado). Es lo que PIDE
   /// el caller (el Lab, o el runtime); el gate de EM-8.2 puede pisarlo por
@@ -4584,9 +4603,10 @@ struct AytherSession::Impl {
           cs.push_back({c.hash, c.lx, c.ly});
         if (cs.empty())
           continue;
-        panoramas[p.id] =
-            build_panorama(p.plane, p.origin_x, p.origin_y, p.w_cells,
-                           p.h_cells, cs.data(), (uint32_t)cs.size(), p.asset);
+        panoramas[p.id] = build_panorama(
+            p.plane, p.origin_x, p.origin_y, p.w_cells, p.h_cells, cs.data(),
+            (uint32_t)cs.size(), p.asset, p.margin_px);
+        panoramas[p.id].light = p.light;
         pack_pano_ids.push_back(p.id);
       }
     }

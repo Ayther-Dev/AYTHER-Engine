@@ -10,7 +10,7 @@ The installed surface and its stability are described in
 [`API_COMPATIBILITY.md`](API_COMPATIBILITY.md).
 Appearing in this index does not by itself imply a stability guarantee.
 
-## The 45 headers
+## The 46 headers
 
 | header | what it provides |
 |---|---|
@@ -59,6 +59,7 @@ Appearing in this index does not by itself imply a stability guarantee.
 | [`engine/visual_state.hpp`](#enginevisual_statehpp) | Installed public header. |
 | [`engine/vulkan_interop.hpp`](#enginevulkan_interophpp) | Installed public header. |
 | [`log.h`](#logh) | Installed public header. |
+| [`panorama_cover.h`](#panorama_coverh) | Installed public header. |
 
 ---
 
@@ -871,3 +872,51 @@ sink, but no other public header includes it: consumers opt in explicitly.
 **Declares:** `emit`, `Field`, `Record`, `set_min_severity`, `set_sink`, `uint8_t`, `Value`, `write`
 
 _The installed header (`include/ayther/log.h`) carries the full documentation of every symbol._
+
+---
+
+<a id="panorama_coverh"></a>
+
+## panorama_cover.h
+
+panorama_cover.h — the COVERAGE rule of a Panorama.
+
+"Is what is seen at this position the strip, or is it something else drawn on
+top of the same plane?" Once the camera has anchored, that has to be answered
+cell by cell, and `FrameView.panorama_cover` comes out of that count.
+
+IT LIVES IN A HEADER AND NOT INSIDE THE SESSION because it is a rule of the
+strip FORMAT —like `ayther_plane_tile_hash_variants`, which it leans on— and
+because the defect it fixes could not be tested without a ROM and a
+twenty-minute capture. Here it is tested with three made-up hashes.
+
+THE DEFECT (measured on Sonic 3 & Knuckles f2092). One position of the strip
+can have SEVERAL hashes: an animated cell has one per state, and a scroll
+that crossed into another zone stacks two sections of the level at the same
+position. The index keeps them all —every state has to be able to ANCHOR—
+but the PNG keeps ONE (`Cell::last` in the stitcher).
+
+Accepting any of them to verify coverage declares "anchored, 100 % coverage"
+over a strip that shows a different section of the level: the exported crop
+was Angel Island —sky, water, grass— while the frame was a cave.
+
+WHY IT IS ALMOST NEVER SEEN: the native area corrects itself, because the
+live cells the strip did not claim are drawn on top and hide the weak anchor.
+What exposes it is widescreen (EM-8.1), where the extended area has nothing
+to correct itself with — there you see exactly what the strip holds.
+
+WHAT THE FIX IS NOT: a coverage floor. Both available numbers were tried and
+neither separates the cases (Golden Axe extends WELL at 69 %; Sonic 3 & K
+extends BADLY at 100 %). A threshold tuned against two data points is a
+fragile patch dressed up as a fix.
+
+THE FIX is to align the index with the drawing: coverage is verified against
+the hash the strip KEEPS and not against any of the ones that passed through
+there. The others are not discarded — they stay in the anchoring index, where
+multiplicity helps vote on where the camera is and one extra vote is offset
+by the other thirty. What they may not do is decide WHAT IS DRAWN where
+nobody is going to correct it.
+
+**Declares:** `ayther`, `panorama_light_tint`, `panorama_luma`, `panorama_margin_covers`, `panorama_pos_matches`, `PanoramaLight`
+
+_The installed header (`include/ayther/panorama_cover.h`) carries the full documentation of every symbol._

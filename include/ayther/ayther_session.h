@@ -56,6 +56,7 @@
 #include "engine/input.hpp"       // typed public joypad input contract
 #include "engine/pack.hpp" // typed, non-owning pack boundary for frontends
 #include "engine/recognition_diag.hpp" // RecognitionFrameDiag (spec 014, RF-1)
+#include "panorama_cover.h"            // PanoramaLight
 #include <ayther/engine/audio_hd_state.hpp>
 #include <ayther/engine/audio_initial_snapshot.hpp>
 #include <ayther/engine/audio_observation_v2.hpp>
@@ -2478,6 +2479,7 @@ public:
   struct PanoramaCell {
     uint64_t hash;
     int32_t lx, ly;
+    uint8_t flips = 0xFF; ///< bit0 hflip, bit1 vflip; 0xFF = unknown
   };
 
   /// Declares a Panorama: the reconstructed strip of ONE layer.
@@ -2499,10 +2501,20 @@ public:
   /// kept: the HD quad covers exactly that rectangle, and a cell outside it
   /// would be claimed (its original tile hidden) with nothing drawn over it.
   /// `w_cells` or `h_cells` 0 means no rectangle: every cell is kept.
+  ///
+  /// `margin_px` is how many native pixels the image has UNDER the rectangle:
+  /// art for what a screen shake uncovers, which the strip never saw. The image
+  /// is laid over rectangle + margin, and the cells of the margin lose their
+  /// original (`panorama_margin_covers`).
+  ///
+  /// `light` is the normal light of the strip: fades and flashes are measured
+  /// against it. Without it the brightest anchored frame so far is taken as
+  /// normal, and a first fade-in is not followed.
   void define_panorama(uint64_t id, uint8_t plane, int32_t origin_x,
                        int32_t origin_y, uint16_t w_cells, uint16_t h_cells,
                        const PanoramaCell *cells, uint32_t cell_count,
-                       const std::string &asset_path);
+                       const std::string &asset_path, uint16_t margin_px = 0,
+                       const PanoramaLight &light = {});
   void undefine_panorama(uint64_t id);
   void clear_panoramas();
   /// Maximum appearances in the strip for a hash to serve as an anchor.

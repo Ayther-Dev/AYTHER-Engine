@@ -136,6 +136,20 @@ int claimed_in_column(const Session &s, int lx) {
     return -1;
   return claimed == 0 ? 0 : (claimed == seen ? 2 : 1);
 }
+/// The same for level row `ly`.
+int claimed_in_row(const Session &s, int ly) {
+  std::vector<Session::SceneElement> scene;
+  s.scene_inventory(scene);
+  int seen = 0, claimed = 0;
+  for (const Session::SceneElement &e : scene) {
+    if (e.layer != 1 || e.pattern == 0 || (e.pattern - 1) / kCols != ly)
+      continue;
+    ++seen;
+    claimed += e.claimed ? 1 : 0;
+  }
+  return seen == 0 ? -1 : claimed == 0 ? 0 : claimed == seen ? 2 : 1;
+}
+
 } // namespace
 
 int main() try {
@@ -170,6 +184,28 @@ int main() try {
     s->step();
     check(claimed_in_column(*s, 56) == 2,
           "w = h = 0 is no rectangle: every cell is kept");
+
+    // The margin under the strip: rows the capture did not declare, for which
+    // the image has art. 22 rows of the 24 on screen.
+    const auto with_margin = [&](std::uint16_t margin_px) -> decltype(auto) {
+      s->define_panorama(0xA1, 0, 0, 0, 57, 22, c.cells.data(),
+                         static_cast<std::uint32_t>(c.cells.size()),
+                         "graphics/pan.png", margin_px);
+      return s->step();
+    };
+    {
+      const auto &fv = with_margin(0);
+      check(fv.panorama_sub_count == 1 && fv.panorama_subs[0].h_px == 176 &&
+                claimed_in_row(*s, 21) == 2 && claimed_in_row(*s, 22) == 0,
+            "without a margin the strip ends at its rectangle");
+    }
+    {
+      const auto &fv = with_margin(8);
+      check(fv.panorama_sub_count == 1 && fv.panorama_subs[0].h_px == 184 &&
+                fv.panorama_subs[0].vh == 1.0f && claimed_in_row(*s, 22) == 2 &&
+                claimed_in_row(*s, 23) == 0,
+            "the margin is covered by the image and loses its original");
+    }
   }
   // 3. Resting on a cell boundary: columns 25..56, and the column streamed
   // ahead (57) is not on screen.

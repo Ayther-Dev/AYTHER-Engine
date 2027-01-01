@@ -138,6 +138,19 @@ The session exposes this pipeline through `bg_capture`, `bg_bounds`,
 `bg_cells`, `export_background_plane`, and `define_panorama`; both providers
 produce the same strips and panorama anchors.
 
+The strip holds only what the camera showed while it was captured. A screen
+shake can move the camera a few pixels below it. `PackPanorama::margin_px`
+declares how many native pixels of art the authored image has below the
+captured rectangle: the image is laid over the rectangle plus the margin, and a
+margin cell is claimed while the image covers all of its on-screen part. The
+margin has no captured cells, so it takes no part in the anchor.
+
+The strip follows the fades and flashes of the scene: its tint is the live
+brightness over a reference. `PackPanorama::light` declares that reference: the
+palettes the game holds the strip under, one or more per CRAM line, weighted by
+the cells that use the line. The live palette is compared with the one of its
+own hue, so the art is shown as drawn in all of them. When it is missing the reference is the brightest anchored frame seen so far.
+
 Repeated sky or other low-information regions may not contain enough unusual
 cells to recover a unique camera position. That is an observation limit, not a
 reason to fabricate an anchor.
