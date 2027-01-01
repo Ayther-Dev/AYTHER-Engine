@@ -144,6 +144,14 @@ add_library(Ayther::ymfm ALIAS ayther_ymfm)
 # VENDORED. Yamaha FM cores maintained outside this project; its warnings are
 # not ours to fix and mixing them with ours would bury the ones that are.
 ayther_instrument_target(ayther_ymfm NO_STRICT_WARNINGS)
+# The chip is clocked 53 000 times per second through small template functions.
+# CMake builds RelWithDebInfo with /Ob1, which leaves most of them as calls.
+if(MSVC)
+    target_compile_options(ayther_ymfm PRIVATE
+        $<$<CONFIG:RelWithDebInfo>:/Ob2>)
+    set_source_files_properties(src/voice_router.cpp src/psg_synth.cpp
+        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:RelWithDebInfo>:/Ob2>")
+endif()
 
 # tools/build_libvpx.ps1 installs the optional VP9 decoder here. Keep the
 # imported target conditional so a checkout without local third-party binaries

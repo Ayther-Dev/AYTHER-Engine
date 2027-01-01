@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace ayther::session {
@@ -34,9 +35,11 @@ public:
 
   /// `solo_mask` (0 = all) are the channels that may sound, and
   /// `gate_per_frame`, when it is not empty, which ones do on each frame of
-  /// the stretch.
+  /// the stretch. `threads` is how many `run` may use; the sound is the same
+  /// with any number of them.
   AudioSpanRender(const Span &span, bool pal, std::uint32_t solo_mask,
-                  std::vector<std::uint32_t> gate_per_frame);
+                  std::vector<std::uint32_t> gate_per_frame,
+                  unsigned threads = 1);
 
   /// The first sample of `frame` in the take, at 44.1 kHz.
   [[nodiscard]] static std::uint64_t frame_sample(std::uint32_t frame,
@@ -53,6 +56,11 @@ public:
   /// frame f are [offsets[f], offsets[f + 1]). They may grow between calls.
   void step(const AytherAudioWrite *writes, const std::uint32_t *offsets,
             std::uint32_t cached);
+  /// Advances a block of frames of a take that is whole: `frames` of them, all
+  /// in `offsets`. The chips of the channels are independent, so each thread
+  /// synthesizes some of them and the mix is done in the order of `step`.
+  void run(const AytherAudioWrite *writes, const std::uint32_t *offsets,
+           std::uint32_t frames);
 
   /// Interleaved stereo. Complete once `done()`.
   [[nodiscard]] std::vector<std::int16_t> &pcm() noexcept { return pcm_; }
@@ -60,7 +68,22 @@ public:
   [[nodiscard]] bool audible() const noexcept;
 
 private:
-  void push_mix(std::uint32_t gate);
+  /// Some of the channels, on a chip of their own.
+  struct Lane {
+    ChipMirror mirror;
+    std::uint32_t channels = 0;
+    /// What `run` keeps of a block: each channel, one frame after another.
+    std::vector<float> kept[ChipMirror::kChannels];
+    std::vector<std::size_t> samples; ///< of each frame
+  };
+
+  [[nodiscard]] std::uint32_t gate_of(std::uint32_t frame) const;
+  void run_lane(Lane &lane, const AytherAudioWrite *writes,
+                const std::uint32_t *offsets, std::uint32_t from,
+                std::uint32_t to) const;
+  /// Adds the channels of `gate`; `channel(c)` is the sound of one of them.
+  template <typename Channel>
+  void push_mix(std::uint32_t gate, std::size_t n, const Channel &channel);
   void drain();
 
   Span span_;
@@ -69,7 +92,7 @@ private:
   std::size_t target_ = 0; ///< samples to deliver
   std::uint32_t next_ = 0;
   bool done_ = false;
-  ChipMirror mirror_;
+  std::vector<std::unique_ptr<Lane>> lanes_;
   StreamResampler rs_;
   std::vector<float> blk_;
   std::vector<std::int16_t> pcm_;

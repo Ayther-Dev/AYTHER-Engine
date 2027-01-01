@@ -110,6 +110,9 @@ struct SoundSpan {
 struct SoundRenderControl {
   std::atomic<bool> cancel{false};
   std::atomic<float> progress{0.0F}; ///< 0..1
+  /// How many threads it may use: the channels are shared out among them. The
+  /// samples are the same with any number. To be set before the render.
+  unsigned threads = 1;
 };
 
 /// Renders `span` as interleaved 16-bit stereo at kSoundTrackRate. `events`

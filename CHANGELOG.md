@@ -17,6 +17,8 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Added
 
+- **Faster renders of a sound track.** `render_sound_span` synthesizes only the channels that sound in the stretch, and `SoundRenderControl::threads` shares them out among several threads. `ChipMirror::set_wanted` is the same choice for the chip mirror, and the resampler computes its kernel with 4 trigonometric calls per sample instead of 48. RelWithDebInfo builds inline the chip core (`/Ob2`). The samples are the same as before with any number of threads.
+
 - **Normal light of a panorama.** `PanoramaLight` (`PackPanorama::light`, `light` in `panoramas.toml`, last argument of `AytherSession::define_panorama`) declares the palettes the game holds the strip under (day, sunset). In each of them the art is shown as drawn, and fades and flashes are measured against it from the first frame. Without it the Engine still learns the brightest anchored frame as normal, so the first fade-in of a scene shows the HD strip at full brightness, a flash raises the bar for good, and defining the panorama again forgets what was learned. Packs without the key behave as before.
 
 - **Flips of the panorama cells.** `AytherSession::bg_cells` and `PackPanoramaCell::flips` carry the mirroring of each cell, which the hash ignores, so an editor can redraw a strip from its element index. Saved under a separate `flips` key, only when known; older readers skip it.

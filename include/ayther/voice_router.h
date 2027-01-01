@@ -67,6 +67,13 @@ public:
   void set_pal(bool pal);
   bool pal() const { return pal_; }
 
+  /// The channels that are going to be read (bit = channel index). The others
+  /// are not synthesized and `channel()` gives nullptr for them; the wanted
+  /// ones sound exactly the same, because no channel hears another. To be set
+  /// before the first frame: a channel left out does not keep its state. It
+  /// survives reset().
+  void set_wanted(uint32_t channels) { wanted_ = channels; }
+
   /// Consumes one frame of writes and generates its per-channel PCM.
   /// Writes are placed by their `cycle`, so a note that starts mid-frame
   /// starts mid-frame — not at the boundary.
@@ -105,6 +112,7 @@ private:
   uint64_t frame_base_ = 0; // M-cycles at the start of the frame
   size_t frame_samples_ = 0;
   bool pal_ = false;
+  uint32_t wanted_ = ~0U;
 };
 
 // ---------------------------------------------------------------------------

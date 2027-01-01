@@ -419,9 +419,10 @@ std::vector<int16_t> render_sound_span(const SoundTrack &track,
   s.start = span.first;
   s.last = last;
   s.max_samples = size_t(kSoundTrackRate) * 300;
-  AudioSpanRender render(s, track.pal, span.solo_mask, std::move(gate));
+  AudioSpanRender render(s, track.pal, span.solo_mask, std::move(gate),
+                         control != nullptr ? control->threads : 1);
   while (!render.done()) {
-    render.step(track.writes.data(), track.offsets.data(), n);
+    render.run(track.writes.data(), track.offsets.data(), n);
     if (control == nullptr)
       continue;
     if (control->cancel)

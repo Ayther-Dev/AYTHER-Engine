@@ -195,6 +195,40 @@ int main() {
   check(ring.size() / 2 >=
             sound_track_sample(t, 96) - sound_track_sample(t, 40),
         "a tail never cuts the stretch");
+  {
+    // More threads give the same samples: with and without signatures, from
+    // the first frame, in one block or several, and past the end.
+    bool same = true;
+    for (const uint32_t first : {0U, 1U, 20U, 60U})
+      for (const bool named : {false, true})
+        for (const unsigned threads : {2U, 3U, 16U}) {
+          SoundSpan p;
+          p.first = first;
+          p.last = first + 60;
+          if (named)
+            p.signatures = {fm->signature, high->signature};
+          SoundRenderControl c;
+          c.threads = threads;
+          const auto lone = render_sound_span(t, events, p);
+          same &= !lone.empty() && render_sound_span(t, events, p, &c) == lone;
+        }
+    SoundTrack longer = t;
+    for (uint32_t f = 0; f < 700; ++f)
+      longer.push_frame(t.writes.data() + t.offsets[f % t.frames()],
+                        t.offsets[f % t.frames() + 1] -
+                            t.offsets[f % t.frames()]);
+    SoundSpan p;
+    p.first = 300;
+    p.last = longer.frames() - 1;
+    SoundRenderControl c;
+    c.threads = 7;
+    same &= render_sound_span(longer, events, p, &c) ==
+            render_sound_span(longer, events, p);
+    check(same, "the threads do not change the sound");
+    c.cancel = true;
+    check(render_sound_span(longer, events, p, &c).empty(),
+          "and it can be stopped");
+  }
   s.first = 500;
   s.last = 510;
   check(render_sound_span(t, events, s).empty(),
