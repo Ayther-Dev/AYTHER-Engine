@@ -604,6 +604,86 @@ void test_both_contracts_draw_a_pose_alike(const std::vector<std::uint8_t> &rom,
 
 } // namespace
 
+/// Spec 018, RF-20: a live pose with v2 members is recognized as the pack does.
+void test_live_poses_use_v2_members(const std::vector<std::uint8_t> &rom,
+                                    const SceneIds &ids) {
+  const std::string v1 = ayther::test::hash_hex(ids.sprite_hash);
+  Pack pack("recognition_v2_live", crc32(rom));
+  std::string error;
+  check(pack.bake(true, v2_plane_sets(),
+                  "[[pose]]\nhashes = [\"" + v1 +
+                      "\"]\nrel = \"0,0\"\ndims = \"8,8\"\nmembers = \"" +
+                      ayther::test::hash_hex(green_sprite_v2()) +
+                      ":1,1:0,0:0\"\nasset = \"graphics/green.png\"\n",
+                  error),
+        "the pack of the live poses bakes " + error);
+  // What each frame draws, and the pose it names.
+  const auto drawn = [](Session &s) {
+    std::vector<std::string> out;
+    for (int f = 0; f < kFrames; ++f) {
+      const ayther::FrameView &fv = s.step();
+      std::string &line = out.emplace_back();
+      for (std::uint32_t i = 0; i < fv.sprite_sub_count; ++i) {
+        const AytherSpriteSub &q = fv.sprite_subs[i];
+        line += std::string(q.asset_path) + " " + std::to_string(q.screen_x) +
+                "," + std::to_string(q.screen_y) + " " +
+                std::to_string(q.w_px) + "x" + std::to_string(q.h_px) + " " +
+                std::to_string(q.mirror) + " " + std::to_string(q.palette) +
+                " " + std::to_string(q.pose_key) + " " +
+                std::to_string(fv.sprite_sub_slot[i]) + ";";
+      }
+    }
+    return out;
+  };
+  const auto frames = [](const std::vector<std::string> &lines) {
+    return std::count_if(lines.begin(), lines.end(),
+                         [](const std::string &l) { return !l.empty(); });
+  };
+  Session::PosePreview pose;
+  pose.hashes = {ids.sprite_hash};
+  pose.rel_x = pose.rel_y = {0};
+  pose.dim_w = pose.dim_h = {8};
+  pose.bbox_w = pose.bbox_h = 8;
+  pose.asset = "graphics/green.png";
+  pose.hd = true;
+  AytherPoseMemberV2 member{};
+  member.hash = green_sprite_v2();
+  member.w_tiles = member.h_tiles = 1;
+  Session::PosePreview with = pose;
+  with.members_v2 = {member};
+
+  const auto live = [&](const std::vector<Session::PosePreview> &poses) {
+    auto s = open(rom);
+    if (!s)
+      return std::vector<std::string>{};
+    s->set_pose_preview(poses);
+    return drawn(*s);
+  };
+  auto packed = open(rom, pack.path(), pack.registry());
+  if (!packed)
+    return;
+  const auto expected = drawn(*packed);
+  check(frames(expected) > 0 && live({with}) == expected,
+        "RF-20: a live pose with v2 members draws every frame as the pack");
+
+  Session::PosePreview other = with;
+  other.members_v2[0].hash ^= 1;
+  check(frames(live({other})) == 0,
+        "RF-20: only its v2 members decide, not its v1 hashes");
+  const auto both = live({other, pose});
+  check(frames(both) > 0 && both == live({pose}),
+        "RF-20: a pose without them keeps the v1 rules beside it");
+
+  auto s = open(rom);
+  if (!s)
+    return;
+  s->set_pose_preview({with});
+  const auto before = frames(drawn(*s));
+  s->set_pose_preview({});
+  check(before > 0 && frames(drawn(*s)) == 0,
+        "RF-20: removing the preview removes its v2 poses");
+}
+
 int main() try {
   const std::vector<std::uint8_t> rom = build_rom();
   check(!rom.empty(), "the synthetic ROM builds");
@@ -620,6 +700,7 @@ int main() try {
   test_v2_pack_uses_v2_poses(rom, ids);
   test_v2_rules_coexist_with_v1(rom, ids);
   test_recognized_element_ids(rom, ids);
+  test_live_poses_use_v2_members(rom, ids);
   // Its palette holds still, as a variant by content needs.
   test_both_contracts_draw_a_pose_alike(build_rom(true), ids);
   return failures == 0 ? 0 : 1;

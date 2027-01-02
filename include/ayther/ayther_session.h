@@ -2119,6 +2119,14 @@ public:
     /// group falls back to `ref_rgb`; the others to the peak-hold of their
     /// line).
     uint8_t ref_line[4][3] = {};
+    /// Members for the recognition of the identity contract 2, what
+    /// `members` of a `[[pose]]` carries in a pack that declares it. With them
+    /// the preview recognizes the pose as that pack does; empty = the rules of
+    /// contract 1. Poses with members go first, and while there is any the v2
+    /// poses of a loaded pack are not recognized.
+    std::vector<AytherPoseMemberV2> members_v2;
+    bool quorum = false;     ///< partial match, only with `members_v2`
+    uint8_t quorum_pct = 90; ///< 50..100
   };
   void set_pose_preview(const std::vector<PosePreview> &poses);
 

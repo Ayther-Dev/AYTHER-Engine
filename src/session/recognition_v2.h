@@ -72,6 +72,10 @@ struct PackPoseV2 {
   static constexpr std::uint8_t kRankPoseDefault = 3;
 };
 
+/// A Pose with these members and their box, without identity or asset.
+[[nodiscard]] PackPoseV2
+pose_with_members_v2(std::vector<AytherPoseMemberV2> members);
+
 /// The `[[pose]]` entries with `members` (others are v1 only). An entry
 /// without `id` takes its v1 identity (`v1_key`), or its 1-based position in
 /// the file when it has no `hashes` or an earlier entry has that identity.

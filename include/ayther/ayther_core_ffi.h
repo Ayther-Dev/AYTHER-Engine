@@ -1062,6 +1062,15 @@ void ayther_pose_sub_set_last_override_looks(PoseSetSubstitutor *p,
 bool ayther_pose_sub_pack_look(const PoseSetSubstitutor *p, uint32_t position,
                                uint8_t palette, uint8_t hflip, uint8_t vflip,
                                uint8_t face, AytherSpriteSub *out);
+/// The same for the live override at `index` (0-based, in the order added).
+bool ayther_pose_sub_override_look(const PoseSetSubstitutor *p, uint32_t index,
+                                   uint8_t palette, uint8_t hflip,
+                                   uint8_t vflip, uint8_t face,
+                                   AytherSpriteSub *out);
+/// Leaves the recognition of the LAST override added to another matcher:
+/// ayther_pose_sub_resolve skips it and ayther_pose_sub_override_look still
+/// says what it is drawn with.
+void ayther_pose_sub_set_last_override_recognized_apart(PoseSetSubstitutor *p);
 /// What the loaded pack asks of its poses and this engine cannot give (an
 /// unknown technique, a missing file of a variant), one line each. The pose is
 /// drawn with the previous level. Same copy contract as

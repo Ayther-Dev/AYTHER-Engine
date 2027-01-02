@@ -4416,6 +4416,8 @@ const FrameView &AytherSession::produce_frame() {
   if (im.pose_sub && im.pose_sub_synced_gen != im.preview_pose_gen) {
     im.pose_sub_synced_gen = im.preview_pose_gen;
     ayther_pose_sub_clear_overrides(im.pose_sub.get());
+    im.live_poses_v2 = {};
+    uint32_t override_index = 0;
     for (const auto &p : im.preview_pose_overrides) {
       const bool has_rel = p.rel_x.size() == p.hashes.size() &&
                            p.rel_y.size() == p.hashes.size();
@@ -4481,6 +4483,24 @@ const FrameView &AytherSession::produce_frame() {
                                      &p.ref_line[0][0], p.asset.c_str(),
                                      p.mask.empty() ? nullptr : p.mask.c_str());
       }
+      if (!p.members_v2.empty()) {
+        // Spec 018 (RF-20): recognized with the rules of contract 2, with the
+        // identity and the order its `[[pose]]` has in the pack.
+        session::PackPoseV2 v2 = session::pose_with_members_v2(p.members_v2);
+        v2.asset = p.asset;
+        v2.position = override_index;
+        v2.quorum = p.quorum;
+        v2.quorum_pct = std::clamp<uint8_t>(p.quorum_pct, 50, 100);
+        v2.v1_key = ayther_pose_key(p.hashes.data(),
+                                    has_flip ? p.mem_flips.data() : nullptr,
+                                    static_cast<uint32_t>(p.hashes.size()));
+        v2.id = v2.v1_key != 0 && !im.live_poses_v2.assets.contains(v2.v1_key)
+                    ? v2.v1_key
+                    : uint64_t{override_index} + 1;
+        im.live_poses_v2.add(v2);
+        ayther_pose_sub_set_last_override_recognized_apart(im.pose_sub.get());
+      }
+      ++override_index;
     }
   }
 
@@ -4697,11 +4717,12 @@ const FrameView &AytherSession::produce_frame() {
         ayther_pose_sub_set_cram(im.pose_sub.get(), words, 64);
       }
     }
-    if (im.identity_contract >= 2) {
-      if (im.poses_v2 && im.sub_on(Subsystem::Metasprites) &&
-          ayther_pose_catalog_v2_len(im.poses_v2.get()) > 0)
-        n_pose = im.resolve_poses_v2(n_sprite_occs);
-    } else if (im.pose_sub && im.sub_on(Subsystem::Metasprites)) {
+    // The live preview does the same with the Poses that carry v2 members, and
+    // the others go through the v1 matcher with what is left.
+    if (im.sub_on(Subsystem::Metasprites) && !im.poses_v2().empty())
+      n_pose = im.resolve_poses_v2(n_sprite_occs);
+    if (im.identity_contract < 2 && im.pose_sub &&
+        im.sub_on(Subsystem::Metasprites)) {
       // Límite de la tolerancia off-screen = área visible del MODO vivo
       // (256/320 × 224/240): las occurrences desaparecen en el borde
       // visible, no en la holgura 336/240 del hasher.
@@ -4710,9 +4731,13 @@ const FrameView &AytherSession::produce_frame() {
                                  static_cast<uint16_t>(im.snap.h));
       // Spec 002 (C3): the owner of each claimed occurrence names the
       // members of every pose substitution; claims are unchanged.
-      n_pose = ayther_pose_sub_resolve_owned(
+      const uint32_t first = n_pose;
+      n_pose += ayther_pose_sub_resolve_owned(
           im.pose_sub.get(), im.sprite_occs, n_sprite_occs, im.sprite_claimed,
-          im.sprite_subs, kMaxSpriteOccs, im.pose_owner);
+          im.sprite_subs + first, kMaxSpriteOccs - first, im.pose_owner_v1);
+      for (uint32_t o = 0; o < n_sprite_occs; ++o)
+        if (im.pose_owner_v1[o] < n_pose - first)
+          im.pose_owner[o] = first + im.pose_owner_v1[o];
     }
 
     const uint32_t n_claimed_subs = n_pose;
@@ -11847,8 +11872,9 @@ std::vector<uint64_t> AytherSession::recognized_element_ids() const {
   for (uint32_t i = 0; i < im.view.sprite_sub_count; ++i)
     if (const uint64_t key = im.view.sprite_subs[i].pose_key; key != 0) {
       // IR-11.11: a v2 Pose reports its v1 identity, so v1 and v2 agree.
-      const auto v1 = im.pose_v1_keys_v2.find(key);
-      ids.push_back(v1 != im.pose_v1_keys_v2.end() ? v1->second : key);
+      const auto &v1_keys = im.poses_v2().v1_keys;
+      const auto v1 = v1_keys.find(key);
+      ids.push_back(v1 != v1_keys.end() ? v1->second : key);
     }
   std::sort(ids.begin(), ids.end());
   ids.erase(std::unique(ids.begin(), ids.end()), ids.end());

@@ -4463,7 +4463,56 @@ pub unsafe extern "C" fn ayther_pose_sub_pack_look(
         vflip,
         face,
     };
-    let Some(look) = p.pack_look(position, state) else {
+    write_look(p.pack_look(position, state), out)
+}
+
+/// The same as [`ayther_pose_sub_pack_look`] for the live override at `index`
+/// (0-based, in the order added).
+///
+/// # Safety
+/// `ptr` is null or a live substitutor; `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_pose_sub_override_look(
+    ptr: *const PoseSetSubstitutor,
+    index: u32,
+    palette: u8,
+    hflip: u8,
+    vflip: u8,
+    face: u8,
+    out: *mut AytherSpriteSub,
+) -> bool {
+    // SAFETY: Forwarded from the caller's contract.
+    let (Some(p), Some(out)) = (unsafe { (ptr.as_ref(), out.as_mut()) }) else {
+        return false;
+    };
+    let state = vram_sprite::PoseState {
+        palette,
+        hflip,
+        vflip,
+        face,
+    };
+    write_look(p.override_look(index as usize, state), out)
+}
+
+/// Leaves the recognition of the last override added to another matcher:
+/// [`ayther_pose_sub_resolve`] skips it and [`ayther_pose_sub_override_look`]
+/// still says what it is drawn with.
+///
+/// # Safety
+/// `ptr` is null or a live substitutor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_pose_sub_set_last_override_recognized_apart(
+    ptr: *mut PoseSetSubstitutor,
+) {
+    // SAFETY: Forwarded from the caller's contract.
+    if let Some(p) = unsafe { ptr.as_mut() } {
+        p.set_last_override_recognized_apart();
+    }
+}
+
+/// Writes what a pose is drawn with and leaves the other fields alone.
+fn write_look(look: Option<vram_sprite::VariantChoice>, out: &mut AytherSpriteSub) -> bool {
+    let Some(look) = look else {
         return false;
     };
     write_path(&mut out.asset_path, &look.asset);

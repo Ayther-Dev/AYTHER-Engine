@@ -240,6 +240,34 @@ DrawingCatalogV2 build_drawing_catalog_v2(std::span<const PackPlaneSet> sets) {
   return catalog;
 }
 
+namespace {
+
+/// The box of its members.
+void set_pose_size_v2(PackPoseV2 &pose) {
+  int x0 = pose.members[0].dx;
+  int y0 = pose.members[0].dy;
+  int x1 = x0;
+  int y1 = y0;
+  for (const auto &m : pose.members) {
+    x0 = (std::min)(x0, int(m.dx));
+    y0 = (std::min)(y0, int(m.dy));
+    x1 = (std::max)(x1, m.dx + m.w_tiles * 8);
+    y1 = (std::max)(y1, m.dy + m.h_tiles * 8);
+  }
+  pose.width_px = x1 - x0;
+  pose.height_px = y1 - y0;
+}
+
+} // namespace
+
+PackPoseV2 pose_with_members_v2(std::vector<AytherPoseMemberV2> members) {
+  PackPoseV2 pose;
+  pose.members = std::move(members);
+  if (!pose.members.empty())
+    set_pose_size_v2(pose);
+  return pose;
+}
+
 std::vector<PackPoseV2> parse_poses_v2_toml(std::string_view text) {
   std::vector<PackPoseV2> out;
   toml::table tbl;
@@ -322,18 +350,7 @@ std::vector<PackPoseV2> parse_poses_v2_toml(std::string_view text) {
     if (!ok || pose.members.empty()) {
       continue;
     }
-    int x0 = pose.members[0].dx;
-    int y0 = pose.members[0].dy;
-    int x1 = x0;
-    int y1 = y0;
-    for (const auto &m : pose.members) {
-      x0 = (std::min)(x0, int(m.dx));
-      y0 = (std::min)(y0, int(m.dy));
-      x1 = (std::max)(x1, m.dx + m.w_tiles * 8);
-      y1 = (std::max)(y1, m.dy + m.h_tiles * 8);
-    }
-    pose.width_px = x1 - x0;
-    pose.height_px = y1 - y0;
+    set_pose_size_v2(pose);
     out.push_back(std::move(pose));
   }
   return out;

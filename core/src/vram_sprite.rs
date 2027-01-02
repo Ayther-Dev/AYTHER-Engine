@@ -1485,6 +1485,9 @@ struct PoseEntry {
     /// Posición del `[[pose]]` en el pack, desde 1 (0 = override en vivo). Con
     /// ella el matcher v2 pide el aspecto de SU pose (`pack_look`).
     pack_pos: u32,
+    /// Override en vivo que reconoce otro matcher (el v2): acá no compite, sólo
+    /// dice su aspecto (`override_look`).
+    recognized_apart: bool,
     /// Candidatos por variante: (clave, asset). Vacío = sólo el
     /// default (comportamiento previo). Al matchear, se elige el más próximo a la
     /// variante OBSERVADA del ancla (paleta se matchea, flip se sintetiza).
@@ -1965,12 +1968,20 @@ impl PoseSetSubstitutor {
             .catalog
             .binary_search_by_key(&position, |p| p.pack_pos)
             .ok()?;
-        let pose = &self.catalog[i];
+        Some(self.look_of(&self.catalog[i], state))
+    }
+
+    /// The same for the live override at `index` (0-based, in the order added).
+    pub fn override_look(&self, index: usize, state: PoseState) -> Option<VariantChoice> {
+        Some(self.look_of(self.overrides.get(index)?, state))
+    }
+
+    fn look_of(&self, pose: &PoseEntry, state: PoseState) -> VariantChoice {
         let mut look = choose_variant_asset(pose, state, &self.sig_latch);
         if look.ref_rgb == [0; 3] {
             look.ref_rgb = pose.ref_rgb;
         }
-        Some(look)
+        look
     }
 
     /// Returns the number of authored pose entries.
@@ -2062,6 +2073,7 @@ impl PoseSetSubstitutor {
             mask,
             zones: String::new(),
             pack_pos: 0,
+            recognized_apart: false,
             candidates,
             dims,
             base_mirror,
@@ -2087,6 +2099,14 @@ impl PoseSetSubstitutor {
                 c.zones = zones;
                 c.zone = zone;
             }
+        }
+    }
+
+    /// Leaves the recognition of the last override added to another matcher:
+    /// [`Self::resolve`] skips it and [`Self::override_look`] still answers.
+    pub fn set_last_override_recognized_apart(&mut self) {
+        if let Some(pose) = self.overrides.last_mut() {
+            pose.recognized_apart = true;
         }
     }
 
@@ -2147,7 +2167,7 @@ impl PoseSetSubstitutor {
             .overrides
             .iter()
             .chain(self.catalog.iter())
-            .filter(|p| !p.hashes.is_empty() && p.hashes.iter().any(|h| dims.contains_key(h)))
+            .filter(|p| !p.recognized_apart && p.hashes.iter().any(|h| dims.contains_key(h)))
             .collect();
         order.sort_by_key(|p| std::cmp::Reverse(p.hashes.len()));
         // ---- Fase 1: enumerar instancias candidatas (sin reclamar) ----
@@ -2856,6 +2876,7 @@ impl PoseSetSubstitutor {
                     mask: e.mask.unwrap_or_default(),
                     zones: text(e.zones),
                     pack_pos,
+                    recognized_apart: false,
                     candidates,
                     base_mirror,
                     ref_rgb,
@@ -6174,6 +6195,21 @@ mod tests {
             assert_eq!((base.zone[3].hue, back.zone[3].hue), (0, 40));
             assert_eq!(back.synth_mirror, base.synth_mirror ^ 1, "{flip}");
         }
+    }
+
+    /// Un override que reconoce otro matcher no compite acá, pero dice con qué
+    /// se dibuja.
+    #[test]
+    fn an_override_recognized_apart_only_gives_its_look() {
+        let mut ps = PoseSetSubstitutor::new();
+        let occs = [occ_pal(0xA1, 10, 10, 0)];
+        ps.add_override(vec![0xA1], Some(vec![(0, 0)]), 8, 8, "hd".into());
+        assert_eq!(ps.resolve(&occs, &mut [false]).len(), 1);
+        ps.set_last_override_recognized_apart();
+        let mut claimed = [false];
+        assert!(ps.resolve(&occs, &mut claimed).is_empty() && !claimed[0]);
+        assert_eq!(ps.override_look(0, state(0, 0)).unwrap().asset, "hd");
+        assert!(ps.override_look(1, state(0, 0)).is_none());
     }
 
     // ---- Spec 002, BR-019: miembros de cada reemplazo (RF-7.3) ----

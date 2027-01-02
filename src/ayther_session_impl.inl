@@ -4063,6 +4063,7 @@ struct AytherSession::Impl {
   // (session::kNoPoseOwner = none) and how many pose substitutions lead
   // sprite_subs this frame — the members of each replacement.
   uint32_t pose_owner[kMaxSpriteOccs];
+  uint32_t pose_owner_v1[kMaxSpriteOccs]; ///< of the v1 pass after the v2 one
   uint32_t n_pose_subs = 0;
   // Spec 002 (R1): per pose substitution, the occurrence of its frontmost
   // member (session::kNoPoseAnchor = none on screen): its HD depth.
@@ -4108,9 +4109,7 @@ struct AytherSession::Impl {
     drawings_v2.clear(); // spec 014: the v2 catalogs leave with their pack
     drawing_pairs_v2 = session::DrawingPairIndexV2{};
     drawing_match_state_v2.invalidate();
-    poses_v2.reset();
-    pose_assets_v2.clear();
-    pose_v1_keys_v2.clear();
+    pack_poses_v2 = {};
     identity_contract = 1;
     pack_seq_ids.clear();
     pack_screen_ids.clear();
@@ -4138,6 +4137,7 @@ struct AytherSession::Impl {
     plane_sub.reset(ayther_tile_sub_new()); // Fase 2c
     sprite_sub.reset(ayther_sprite_sub_new());
     pose_sub.reset(ayther_pose_sub_new()); // CU-AN multi-sprite
+    pose_sub_synced_gen = 0; // the live preview goes back into the new one
     pose_sub_synced_gen = 0;
     tween.reset(ayther_tween_new()); // CU-AN in-betweens
     audio_sub.reset(ayther_audio_sub_new());
@@ -4544,27 +4544,11 @@ struct AytherSession::Impl {
       drawing_match_state_v2.invalidate();
     }
     // Spec 014, IR-5.05d: the v2 Poses (`members` of pose_substitutions).
-    poses_v2.reset();
-    pose_assets_v2.clear();
-    pose_v1_keys_v2.clear();
+    pack_poses_v2 = {};
     if (identity_contract >= 2) {
       const std::string t = read_text("pose_substitutions.toml");
-      const auto poses = session::parse_poses_v2_toml(t);
-      if (!poses.empty()) {
-        poses_v2.reset(ayther_pose_catalog_v2_new());
-        for (const session::PackPoseV2 &pose : poses) {
-          if (ayther_pose_catalog_v2_add(
-                  poses_v2.get(), pose.id, static_cast<uint16_t>(pose.width_px),
-                  static_cast<uint16_t>(pose.height_px), pose.rank,
-                  pose.quorum ? 1 : 0, pose.quorum_pct, pose.members.data(),
-                  static_cast<uint32_t>(pose.members.size())))
-            pose_assets_v2[pose.id] = {pose.asset, pose.position};
-          // IR-11.11: a Pose that repeats another's v1 identity keeps a
-          // unique id; the recognized ids report the shared one, as v1.
-          if (pose.v1_key != 0 && pose.v1_key != pose.id)
-            pose_v1_keys_v2[pose.id] = pose.v1_key;
-        }
-      }
+      for (const session::PackPoseV2 &pose : session::parse_poses_v2_toml(t))
+        pack_poses_v2.add(pose);
     }
     // CUADROS (CU001): pantallas estáticas completas.
     {
@@ -5046,14 +5030,43 @@ struct AytherSession::Impl {
   /// for the acceptance runner (spec 014, IR-7.07). Cleared per produce.
   std::vector<uint64_t> recognized_drawings;
   /// The pack's v2 Pose catalog and the asset of each Pose (IR-5.05d).
-  PoseCatalogV2Ptr poses_v2;
   struct PoseDrawV2 {
     std::string asset;
-    uint32_t position = 0; ///< in the file, for ayther_pose_sub_pack_look
+    /// In the file, for ayther_pose_sub_pack_look; in the preview, the index
+    /// of the override, for ayther_pose_sub_override_look.
+    uint32_t position = 0;
   };
-  std::unordered_map<uint64_t, PoseDrawV2> pose_assets_v2;
-  /// The v1 identity of the v2 Poses whose id is not it (IR-11.11).
-  std::unordered_map<uint64_t, uint64_t> pose_v1_keys_v2;
+  struct PoseSetV2 {
+    PoseCatalogV2Ptr catalog;
+    std::unordered_map<uint64_t, PoseDrawV2> assets;
+    /// The v1 identity of the v2 Poses whose id is not it (IR-11.11).
+    std::unordered_map<uint64_t, uint64_t> v1_keys;
+
+    void add(const session::PackPoseV2 &pose) {
+      if (!catalog)
+        catalog.reset(ayther_pose_catalog_v2_new());
+      if (ayther_pose_catalog_v2_add(
+              catalog.get(), pose.id, static_cast<uint16_t>(pose.width_px),
+              static_cast<uint16_t>(pose.height_px), pose.rank,
+              pose.quorum ? 1 : 0, pose.quorum_pct, pose.members.data(),
+              static_cast<uint32_t>(pose.members.size())))
+        assets[pose.id] = {pose.asset, pose.position};
+      // IR-11.11: a Pose that repeats another's v1 identity keeps a
+      // unique id; the recognized ids report the shared one, as v1.
+      if (pose.v1_key != 0 && pose.v1_key != pose.id)
+        v1_keys[pose.id] = pose.v1_key;
+    }
+    [[nodiscard]] bool empty() const {
+      return !catalog || ayther_pose_catalog_v2_len(catalog.get()) == 0;
+    }
+  };
+  PoseSetV2 pack_poses_v2;
+  /// The Poses of the live preview with v2 members. While there is any, they
+  /// stand in for the pack's.
+  PoseSetV2 live_poses_v2;
+  [[nodiscard]] const PoseSetV2 &poses_v2() const {
+    return live_poses_v2.empty() ? pack_poses_v2 : live_poses_v2;
+  }
 
   /// Spec 014, IR-5.05d: the v2 Poses of this frame. Observation of the
   /// parsed sprites (drawn lines and SPRITE_OUTCOME), the Rust matcher, the
@@ -5062,6 +5075,10 @@ struct AytherSession::Impl {
   /// cut out (RF-8.3), and the claimed sprites marked (R-7). Writes the
   /// subs at sprite_subs[0, n) and returns n.
   uint32_t resolve_poses_v2(uint32_t n_occs) {
+    const PoseSetV2 &poses = poses_v2();
+    const auto look_of = &poses == &live_poses_v2
+                             ? ayther_pose_sub_override_look
+                             : ayther_pose_sub_pack_look;
     const std::span<const uint8_t> regs(regs_ptr(),
                                         regs_ptr() ? regs_size() : 0U);
     const std::span<const uint8_t> vram(vram_ptr(),
@@ -5086,7 +5103,7 @@ struct AytherSession::Impl {
       return 0;
 
     std::vector<session::RecognitionCandidateV2> candidates =
-        session::pose_candidates_v2(poses_v2.get(), obs);
+        session::pose_candidates_v2(poses.catalog.get(), obs);
     static const session::DrawingCatalogV2 kNoDrawings;
     const session::FrameCellIndexV2 no_cells;
     const session::ResolutionResultV2 resolved = session::resolve_candidates_v2(
@@ -5098,8 +5115,8 @@ struct AytherSession::Impl {
     for (size_t d = 0; d < plan.hd_draws.size(); ++d) {
       const session::HdDrawCmdV2 &draw = plan.hd_draws[d];
       const session::RecognitionCandidateV2 &cand = resolved.accepted[d];
-      const auto asset = pose_assets_v2.find(draw.element_id);
-      if (asset == pose_assets_v2.end() || draw.full_rect.empty())
+      const auto asset = poses.assets.find(draw.element_id);
+      if (asset == poses.assets.end() || draw.full_rect.empty())
         continue;
       const session::ScreenRectV2 &full = draw.full_rect;
       const uint32_t first = n;
@@ -5117,7 +5134,7 @@ struct AytherSession::Impl {
       look.mirror = static_cast<uint8_t>(cand.pose_orientation & 3U);
       look.synth_pal = 0xFF;
       if (anchor)
-        (void)ayther_pose_sub_pack_look(
+        (void)look_of(
             pose_sub.get(), asset->second.position, anchor->palette,
             anchor->h_flip ? 1 : 0, anchor->v_flip ? 1 : 0, look.mirror, &look);
       for (const session::ScreenRectV2 &vis : draw.visible_rects) {
