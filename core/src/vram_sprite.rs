@@ -1654,12 +1654,16 @@ fn choose_variant_asset(
     // comodín salía con la cara SIN invertir — inconsistente con el
     // auto-espejo por occ del canal per-sprite y con el camino sin candidatos
     // (arr_bits ^ base_mirror).
-    let mut mirror = (r.apply_hflip as u8) | ((r.apply_vflip as u8) << 1);
-    if key.hflip < 0 {
-        mirror ^= (anchor.face & 1) ^ (pose.base_mirror & 1);
-    }
-    if key.vflip < 0 {
-        mirror ^= (anchor.face & 2) ^ (pose.base_mirror & 2);
+    // Sin imagen propia se dibuja la de la pose, también en la cara base: que
+    // la variante sea de una orientación dice cuándo va, no cómo está dibujada.
+    let base_image = chosen.asset.is_empty();
+    let mut mirror = 0;
+    for (axis, wanted, synth) in [(1, key.hflip, r.apply_hflip), (2, key.vflip, r.apply_vflip)] {
+        if base_image || wanted < 0 {
+            mirror |= (anchor.face ^ pose.base_mirror) & axis;
+        } else if synth {
+            mirror |= axis;
+        }
     }
     VariantChoice {
         asset: asset.to_string(),
@@ -6153,6 +6157,22 @@ mod tests {
                 let subs = pose(body).resolve(&seen(h, x1, x2), &mut [false; 2]);
                 assert_eq!(subs[0].mirror, mirror, "hflip {h}, variantes {body:?}");
             }
+        }
+    }
+
+    /// Una variante por orientación que sólo cambia el color dibuja la imagen
+    /// de la pose, con la misma cara que la base.
+    #[test]
+    fn colour_by_orientation_keeps_the_facing_of_the_base() {
+        for flip in ["", "flip = \"h\"\n"] {
+            let ps = pack_pose(&format!(
+                "asset = \"base\"\n{flip}[[pose.variant]]\nasset = \"base\"\n\
+                 [[pose.variant]]\nhflip = 1\nzone3 = \"40,0,0\"\n"
+            ));
+            let base = ps.pack_look(1, state(0, 0)).unwrap();
+            let back = ps.pack_look(1, state(0, 1)).unwrap();
+            assert_eq!((base.zone[3].hue, back.zone[3].hue), (0, 40));
+            assert_eq!(back.synth_mirror, base.synth_mirror ^ 1, "{flip}");
         }
     }
 
