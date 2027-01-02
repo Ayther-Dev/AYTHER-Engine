@@ -1020,7 +1020,8 @@ void ayther_pose_sub_add_override_variants(
     const uint16_t *var_slots, // per-candidate slot bitmask, or null
     const uint64_t *var_sig,   // per-candidate content signature, or null
     const char *const *var_assets, uint32_t n_var,
-    const char *mask); // Wardrobe (null/"" = no mask)
+    const char *mask,         // Wardrobe (null/"" = no mask)
+    const uint8_t *var_refs); // per-candidate tint reference (3 B), or null
 /// The frame's live CRAM (packed words R0-2/G3-5/B6-8, ≥64 words) — per-line
 /// stability tracking + latching of content signatures while in a stable state.
 /// Call it every frame BEFORE ayther_pose_sub_resolve.

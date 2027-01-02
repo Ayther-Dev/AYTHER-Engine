@@ -582,6 +582,7 @@ set_tests_properties(ayther.integration.visual_state_roundtrip_all_frames
 # trusted synthetic pack.
 foreach(_ayther_fix_test IN ITEMS pose_anchor_test pose_membership_paths_test
         pose_partition_session_test
+        pose_variant_tint_test
         parsed_sprites_large_session_test
         framebuffer_judge_test
         scroll_tables_test

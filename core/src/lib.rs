@@ -4284,6 +4284,7 @@ pub unsafe extern "C" fn ayther_pose_sub_add_override_variants(
     var_assets: *const *const std::os::raw::c_char,
     n_var: u32,
     mask: *const std::os::raw::c_char, // Costume mask; null or empty means none.
+    var_refs: *const u8,               // Per-candidate tint reference (RGB, 3 bytes each), or null.
 ) {
     // SAFETY: The caller upholds the pointer, lifetime, and ownership invariants
     // documented for this FFI function.
@@ -4315,7 +4316,7 @@ pub unsafe extern "C" fn ayther_pose_sub_add_override_variants(
             Ok(s) => s.to_string(),
             Err(_) => return,
         };
-        let mut cands: Vec<(crate::vram_sprite::VariantKey, String)> = Vec::new();
+        let mut cands: Vec<crate::vram_sprite::PoseCandidate> = Vec::new();
         if !var_assets.is_null()
             && !var_pal.is_null()
             && !var_hf.is_null()
@@ -4331,8 +4332,8 @@ pub unsafe extern "C" fn ayther_pose_sub_add_override_variants(
                     continue;
                 }
                 if let Ok(s) = std::ffi::CStr::from_ptr(ap[i]).to_str() {
-                    cands.push((
-                        crate::vram_sprite::VariantKey {
+                    cands.push(crate::vram_sprite::PoseCandidate {
+                        key: crate::vram_sprite::VariantKey {
                             palette: pal[i],
                             hflip: hf[i],
                             vflip: vf[i],
@@ -4347,8 +4348,13 @@ pub unsafe extern "C" fn ayther_pose_sub_add_override_variants(
                                 *var_sig.add(i)
                             },
                         },
-                        s.to_string(),
-                    ));
+                        asset: s.to_string(),
+                        ref_rgb: if var_refs.is_null() {
+                            [0; 3]
+                        } else {
+                            std::array::from_fn(|c| *var_refs.add(i * 3 + c))
+                        },
+                    });
                 }
             }
         }

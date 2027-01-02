@@ -1372,6 +1372,35 @@ pub fn resolve_nearest_variant_sig(
     best
 }
 
+/// An authored look of a pose: when it applies and what it is drawn with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoseCandidate {
+    /// State of the anchor it was authored for.
+    pub key: VariantKey,
+    /// Replacement asset.
+    pub asset: String,
+    /// E1 tint reference of its own palette (average 0–255 RGB). Its asset is
+    /// already drawn in that colour, so the tint is measured against it and not
+    /// against the pose. `[0, 0, 0]` = none: the reference of the pose is used.
+    pub ref_rgb: [u8; 3],
+}
+
+impl From<(VariantKey, String)> for PoseCandidate {
+    fn from((key, asset): (VariantKey, String)) -> Self {
+        PoseCandidate {
+            key,
+            asset,
+            ref_rgb: [0; 3],
+        }
+    }
+}
+
+/// Parses `"r,g,b"`; what is missing or malformed is 0.
+fn parse_rgb(v: &str) -> [u8; 3] {
+    let mut it = v.split(',').map(|x| x.trim().parse::<u8>().unwrap_or(0));
+    std::array::from_fn(|_| it.next().unwrap_or(0))
+}
+
 struct PoseEntry {
     hashes: Vec<u64>,
     /// Offsets relativos de cada miembro respecto del origen de la pose (paralelo a
@@ -1395,7 +1424,7 @@ struct PoseEntry {
     /// Candidatos por variante: (clave, asset). Vacío = sólo el
     /// default (comportamiento previo). Al matchear, se elige el más próximo a la
     /// variante OBSERVADA del ancla (paleta se matchea, flip se sintetiza).
-    candidates: Vec<(VariantKey, String)>,
+    candidates: Vec<PoseCandidate>,
     /// Tamaño (w,h) en PX de cada miembro, paralelo a `hashes` (None = pose sin
     /// dims, pre-2026-07). La tolerancia off-screen de un miembro AUSENTE necesita
     /// SUS dims reales: adivinarlas con las del primer miembro visible juzgaba
@@ -1439,6 +1468,8 @@ struct VariantChoice {
     asset: String,
     synth_pal: u8,
     synth_mirror: u8,
+    /// Referencia de tinte de la paleta del candidato ([0,0,0] = la de la pose).
+    ref_rgb: [u8; 3],
 }
 
 /// Asset a usar para una instancia, según la variante observada del ancla. Sin
@@ -1455,6 +1486,7 @@ fn choose_variant_asset(
         asset: pose.asset.clone(),
         synth_pal: 0xFF,
         synth_mirror: 0,
+        ref_rgb: [0; 3],
     };
     if pose.candidates.is_empty() {
         return default();
@@ -1465,7 +1497,7 @@ fn choose_variant_asset(
         vflip: anchor.vflip as i8,
         ..Default::default()
     };
-    let keys: Vec<VariantKey> = pose.candidates.iter().map(|(k, _)| *k).collect();
+    let keys: Vec<VariantKey> = pose.candidates.iter().map(|c| c.key).collect();
     let sigs: Vec<SigState> = keys
         .iter()
         .map(|k| {
@@ -1483,7 +1515,14 @@ fn choose_variant_asset(
     if r.index < 0 {
         return default();
     }
-    let (key, asset) = &pose.candidates[r.index as usize];
+    let PoseCandidate {
+        key,
+        asset,
+        ref_rgb,
+    } = &pose.candidates[r.index as usize];
+    // Con referencia propia no hace falta aproximar el tono comparando dos
+    // líneas vivas: esa razón, además, no ve los fundidos (las dos se apagan).
+    let has_ref = *ref_rgb != [0; 3];
     // Espejos a sintetizar. Ejes EXPLÍCITOS: lo que el resolver no pudo
     // matchear (apply_*). Ejes COMODÍN:
     // el asset está dibujado en la cara BASE de la pose (base_mirror) y "no
@@ -1501,12 +1540,13 @@ fn choose_variant_asset(
     }
     VariantChoice {
         asset: asset.clone(),
-        synth_pal: if r.palette_synth && key.palette >= 0 {
+        synth_pal: if r.palette_synth && key.palette >= 0 && !has_ref {
             key.palette as u8
         } else {
             0xFF
         },
         synth_mirror: mirror,
+        ref_rgb: *ref_rgb,
     }
 }
 
@@ -1718,7 +1758,7 @@ impl PoseSetSubstitutor {
         let mut kept = before;
         for i in before..self.catalog.len() {
             if valid(&self.catalog[i].asset) {
-                self.catalog[i].candidates.retain(|(_, a)| valid(a));
+                self.catalog[i].candidates.retain(|c| valid(&c.asset));
                 self.catalog.swap(kept, i);
                 kept += 1;
             }
@@ -1732,7 +1772,7 @@ impl PoseSetSubstitutor {
     pub fn catalog_assets(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for e in &self.catalog {
-            for asset in std::iter::once(&e.asset).chain(e.candidates.iter().map(|(_, a)| a)) {
+            for asset in std::iter::once(&e.asset).chain(e.candidates.iter().map(|c| &c.asset)) {
                 if !asset.is_empty() && !out.contains(asset) {
                     out.push(asset.clone());
                 }
@@ -1796,7 +1836,7 @@ impl PoseSetSubstitutor {
         ref_line: [[u8; 3]; 4],
         default_asset: String,
         mask: String,
-        candidates: Vec<(VariantKey, String)>,
+        candidates: Vec<PoseCandidate>,
     ) {
         if hashes.is_empty() {
             return;
@@ -1815,9 +1855,9 @@ impl PoseSetSubstitutor {
             Some(f) if f.len() == hashes.len() => Some(f.into_iter().map(|x| x & 3).collect()),
             _ => None, // flips corruptos/ausentes → sin desempate
         };
-        for (k, _) in &candidates {
-            if k.sig != 0 {
-                self.note_sig_mask(k.slots);
+        for c in &candidates {
+            if c.key.sig != 0 {
+                self.note_sig_mask(c.key.slots);
             }
         }
         let pose_key = pose_key_with_flips(&hashes, flips.as_deref());
@@ -2211,7 +2251,16 @@ impl PoseSetSubstitutor {
             // ancla cae a la ref clásica de la pose; sin nada → [0,0,0]
             // (peak-hold escalar de su línea, comportamiento previo).
             let anchor_pal = occs[inst[0]].palette;
+            // El candidato elegido manda en la línea del ancla.
+            let anchor_ref = if choice.ref_rgb != [0; 3] {
+                choice.ref_rgb
+            } else {
+                pose.ref_rgb
+            };
             let ref_of = |pal: u8| -> [u8; 3] {
+                if pal == anchor_pal && choice.ref_rgb != [0; 3] {
+                    return choice.ref_rgb;
+                }
                 let r = pose.ref_line[(pal & 3) as usize];
                 if r[0] | r[1] | r[2] != 0 {
                     r
@@ -2270,7 +2319,7 @@ impl PoseSetSubstitutor {
                     palette: anchor_pal, // ancla = miembro 0
                     pose_key: pose.pose_key,
                     synth_pal: choice.synth_pal,
-                    ref_rgb: pose.ref_rgb,
+                    ref_rgb: anchor_ref,
                     u0: 0.0,
                     v0: 0.0,
                     uw: 1.0,
@@ -2341,7 +2390,11 @@ impl PoseSetSubstitutor {
                 palette: occs[members[0]].palette, // ancla = primer miembro
                 pose_key: pose.pose_key,
                 synth_pal: choice.synth_pal,
-                ref_rgb: pose.ref_rgb,
+                ref_rgb: if choice.ref_rgb != [0; 3] {
+                    choice.ref_rgb
+                } else {
+                    pose.ref_rgb
+                },
                 u0: 0.0,
                 v0: 0.0,
                 uw: 1.0,
@@ -2370,6 +2423,10 @@ impl PoseSetSubstitutor {
             /// firma xxh3 del contenido estable de esos slots ("0x…").
             slots: Option<String>,
             sig: Option<String>,
+            /// Referencia de tinte de SU paleta, "r,g,b" (spec 018). Ausente =
+            /// la de la pose, como en los packs anteriores.
+            #[serde(rename = "ref")]
+            ref_rgb: Option<String>,
             asset: String,
         }
         #[derive(serde::Deserialize)]
@@ -2437,18 +2494,7 @@ impl PoseSetSubstitutor {
                     .flip
                     .map(|f| (f.contains('h') as u8) | ((f.contains('v') as u8) << 1))
                     .unwrap_or(0);
-                let ref_rgb = e
-                    .ref_rgb
-                    .as_deref()
-                    .map(|r| {
-                        let mut it = r.split(',').map(|x| x.trim().parse::<u8>().unwrap_or(0));
-                        let mut out = [0u8; 3];
-                        for c in &mut out {
-                            *c = it.next().unwrap_or(0);
-                        }
-                        out
-                    })
-                    .unwrap_or([0, 0, 0]);
+                let ref_rgb = e.ref_rgb.as_deref().map(parse_rgb).unwrap_or_default();
                 let mut ref_line = [[0u8; 3]; 4];
                 if let Some(rs) = e.refs.as_deref() {
                     for one in rs.split('|') {
@@ -2467,7 +2513,7 @@ impl PoseSetSubstitutor {
                         }
                     }
                 }
-                let candidates: Vec<(VariantKey, String)> = e
+                let candidates: Vec<PoseCandidate> = e
                     .variants
                     .unwrap_or_default()
                     .into_iter()
@@ -2491,21 +2537,22 @@ impl PoseSetSubstitutor {
                                 u64::from_str_radix(hex, 16).unwrap_or(0)
                             })
                             .unwrap_or(0);
-                        (
-                            VariantKey {
+                        PoseCandidate {
+                            key: VariantKey {
                                 palette: v.palette.unwrap_or(-1),
                                 hflip: v.hflip.unwrap_or(-1),
                                 vflip: v.vflip.unwrap_or(-1),
                                 slots,
                                 sig,
                             },
-                            v.asset,
-                        )
+                            ref_rgb: v.ref_rgb.as_deref().map(parse_rgb).unwrap_or_default(),
+                            asset: v.asset,
+                        }
                     })
                     .collect();
-                for (k, _) in &candidates {
-                    if k.sig != 0 {
-                        self.note_sig_mask(k.slots);
+                for c in &candidates {
+                    if c.key.sig != 0 {
+                        self.note_sig_mask(c.key.slots);
                     }
                 }
                 let pose_key = pose_key_with_flips(&hashes, flips.as_deref());
@@ -3522,15 +3569,18 @@ mod tests {
             [[0; 3]; 4],
             "default.png".to_string(),
             String::new(),
-            vec![(
-                VariantKey {
-                    palette: 1,
-                    hflip: 0,
-                    vflip: 0,
-                    ..Default::default()
-                },
-                "cand.png".to_string(),
-            )],
+            vec![
+                (
+                    VariantKey {
+                        palette: 1,
+                        hflip: 0,
+                        vflip: 0,
+                        ..Default::default()
+                    },
+                    "cand.png".to_string(),
+                )
+                    .into(),
+            ],
         );
         let occs = vec![mk(0xaa, 50, 50, 2, 1)];
         let mut c = vec![false; 1];
@@ -3554,15 +3604,18 @@ mod tests {
             [[0; 3]; 4],
             "default.png".to_string(),
             String::new(),
-            vec![(
-                VariantKey {
-                    palette: 2,
-                    hflip: 1,
-                    vflip: 0,
-                    ..Default::default()
-                },
-                "exact.png".to_string(),
-            )],
+            vec![
+                (
+                    VariantKey {
+                        palette: 2,
+                        hflip: 1,
+                        vflip: 0,
+                        ..Default::default()
+                    },
+                    "exact.png".to_string(),
+                )
+                    .into(),
+            ],
         );
         let occs2 = vec![mk(0xbb, 50, 50, 2, 1)];
         let mut c2 = vec![false; 1];
@@ -3570,6 +3623,96 @@ mod tests {
         assert_eq!(s2[0].asset_path, "exact.png");
         assert_eq!(s2[0].synth_pal, 0xFF);
         assert_eq!(s2[0].mirror, 0);
+    }
+
+    /// Spec 018, DT-1: a variant is drawn in its own colour, so its tint is
+    /// measured against its palette. Without one, the pose's, as before.
+    #[test]
+    fn variant_carries_its_own_tint_reference() {
+        let mk = |hash: u64, x: i16, pal: u8| SpriteOccurrence {
+            hash,
+            anim_group_id: 0,
+            w_tiles: 1,
+            h_tiles: 1,
+            screen_x: x,
+            screen_y: 50,
+            link: 0,
+            palette: pal,
+            priority: 0,
+            slot: 0,
+            hflip: 0,
+            vflip: 0,
+        };
+        let pack = |variant: &str| {
+            let mut s = PoseSetSubstitutor::new();
+            s.parse_toml(&format!(
+                "[[pose]]\nhashes = [\"0xaa\", \"0xbb\"]\nrel = \"0,0|16,0\"\n\
+                 dims = \"8,8|8,8\"\nref = \"10,20,30\"\nrefs = \"1:1,2,3|3:7,8,9\"\n\
+                 asset = \"base.png\"\n\
+                 [[pose.variant]]\nasset = \"base.png\"\n\
+                 [[pose.variant]]\npalette = 1\n{variant}asset = \"red.png\"\n"
+            ));
+            s
+        };
+        let run = |s: &PoseSetSubstitutor, a: u8, b: u8| {
+            let occs = [mk(0xaa, 100, a), mk(0xbb, 116, b)];
+            s.resolve(&occs, &mut [false; 2])
+        };
+        let own = pack("ref = \"200,40,40\"\n");
+        // One palette: one quad, with the reference of the variant.
+        let s = run(&own, 1, 1);
+        assert_eq!(
+            (s[0].asset_path.as_str(), s[0].ref_rgb),
+            ("red.png", [200, 40, 40])
+        );
+        // The base keeps the one of the pose.
+        let s = run(&own, 0, 0);
+        assert_eq!(
+            (s[0].asset_path.as_str(), s[0].ref_rgb),
+            ("base.png", [10, 20, 30])
+        );
+        // A quad per line: only the anchor's line is the variant's palette.
+        let s = run(&own, 1, 3);
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].palette, s[0].ref_rgb), (1, [200, 40, 40]));
+        assert_eq!((s[1].palette, s[1].ref_rgb), (3, [7, 8, 9]));
+        // A pack from before resolves as it did.
+        let old = run(&pack(""), 1, 1);
+        assert_eq!(
+            (old[0].asset_path.as_str(), old[0].ref_rgb),
+            ("red.png", [10, 20, 30])
+        );
+
+        // Another palette approximated from the variant: against its reference
+        // too, which follows the fades; the ratio of two live lines does not.
+        let only = |ref_rgb: [u8; 3]| {
+            let mut s = PoseSetSubstitutor::new();
+            s.add_override_variants(
+                vec![0xaa],
+                Some(vec![(0, 0)]),
+                None,
+                None,
+                0,
+                0,
+                0,
+                [10, 20, 30],
+                [[0; 3]; 4],
+                "base.png".into(),
+                String::new(),
+                vec![PoseCandidate {
+                    key: VariantKey {
+                        palette: 1,
+                        ..Default::default()
+                    },
+                    asset: "red.png".into(),
+                    ref_rgb,
+                }],
+            );
+            let r = s.resolve(&[mk(0xaa, 100, 2)], &mut [false; 1]);
+            (r[0].synth_pal, r[0].ref_rgb)
+        };
+        assert_eq!(only([200, 40, 40]), (0xFF, [200, 40, 40]));
+        assert_eq!(only([0; 3]), (1, [10, 20, 30]));
     }
 
     #[test]
@@ -3649,7 +3792,10 @@ mod tests {
             [[0; 3]; 4],
             "default.png".to_string(),
             String::new(),
-            vec![(vk(1), "p1.png".to_string()), (vk(2), "p2.png".to_string())],
+            vec![
+                (vk(1), "p1.png".to_string()).into(),
+                (vk(2), "p2.png".to_string()).into(),
+            ],
         );
         // Occurrence con paleta 2 → candidato p2.png.
         let occ2 = vec![mk(0xaa, 40, 40, 2)];
@@ -4416,7 +4562,10 @@ mod tests {
             [[0; 3]; 4],
             "default.png".into(),
             String::new(),
-            vec![mk_cand(sig_red, "rojo.png"), mk_cand(sig_blue, "azul.png")],
+            vec![
+                mk_cand(sig_red, "rojo.png").into(),
+                mk_cand(sig_blue, "azul.png").into(),
+            ],
         );
 
         let occp = |hash: u64, x: i16| {
@@ -4498,7 +4647,8 @@ mod tests {
                         ..Default::default()
                     },
                     "base.png".to_string(),
-                ),
+                )
+                    .into(),
                 (
                     VariantKey {
                         palette: 1,
@@ -4507,7 +4657,8 @@ mod tests {
                         ..Default::default()
                     },
                     "izq.png".to_string(),
-                ),
+                )
+                    .into(),
             ],
         );
         // Cara izquierda con paleta del candidato → arte PROPIO, sin espejo.
@@ -5399,15 +5550,18 @@ mod tests {
             [[0; 3]; 4],
             "base.png".into(),
             "vestuario.png".into(),
-            vec![(
-                VariantKey {
-                    palette: 0,
-                    hflip: 0,
-                    vflip: 0,
-                    ..Default::default()
-                },
-                "variante_p0.png".into(),
-            )],
+            vec![
+                (
+                    VariantKey {
+                        palette: 0,
+                        hflip: 0,
+                        vflip: 0,
+                        ..Default::default()
+                    },
+                    "variante_p0.png".into(),
+                )
+                    .into(),
+            ],
         );
         let mut claimed = vec![false; occs.len()];
         let subs = ps.resolve(&occs, &mut claimed);
@@ -5439,7 +5593,8 @@ mod tests {
                         ..Default::default()
                     },
                     "base.png".into(),
-                ),
+                )
+                    .into(),
                 (
                     VariantKey {
                         palette: 2,
@@ -5448,7 +5603,8 @@ mod tests {
                         ..Default::default()
                     },
                     "variante_p2.png".into(),
-                ),
+                )
+                    .into(),
             ],
         );
         let mut claimed = vec![false; occs.len()];

@@ -4431,6 +4431,8 @@ const FrameView &AytherSession::produce_frame() {
         std::vector<uint16_t> slots; // : identidad por contenido
         std::vector<uint64_t> sig;
         std::vector<const char *> aptr;
+        std::vector<uint8_t> refs; // la referencia de tinte de cada uno
+        refs.reserve(p.candidates.size() * 3);
         pal.reserve(p.candidates.size());
         hf.reserve(p.candidates.size());
         vf.reserve(p.candidates.size());
@@ -4444,6 +4446,7 @@ const FrameView &AytherSession::produce_frame() {
           slots.push_back(c.slots);
           sig.push_back(c.sig);
           aptr.push_back(c.asset.c_str());
+          refs.insert(refs.end(), c.ref_rgb, c.ref_rgb + 3);
         }
         ayther_pose_sub_add_override_variants(
             im.pose_sub.get(), p.hashes.data(),
@@ -4456,7 +4459,7 @@ const FrameView &AytherSession::produce_frame() {
             base_mirror, p.ref_rgb, &p.ref_line[0][0], p.asset.c_str(),
             pal.data(), hf.data(), vf.data(), slots.data(), sig.data(),
             aptr.data(), static_cast<uint32_t>(aptr.size()),
-            p.mask.empty() ? nullptr : p.mask.c_str());
+            p.mask.empty() ? nullptr : p.mask.c_str(), refs.data());
       } else {
         ayther_pose_sub_add_override(im.pose_sub.get(), p.hashes.data(),
                                      has_rel ? p.rel_x.data() : nullptr,

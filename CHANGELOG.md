@@ -17,6 +17,8 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Added
 
+- **Tint reference of a pose variant (spec 018).** `ref` in `[[pose.variant]]`, `PoseVariant::ref_rgb` and the new last argument of `ayther_pose_sub_add_override_variants` give the average colour of the variant's own palette. Its asset, already drawn in that colour, is no longer tinted against the colour the pose was captured in, and a palette approximated from it follows the fades. Packs without the key give the same result as before.
+
 - **Faster renders of a sound track.** `render_sound_span` synthesizes only the channels that sound in the stretch, and `SoundRenderControl::threads` shares them out among several threads. `ChipMirror::set_wanted` is the same choice for the chip mirror, and the resampler computes its kernel with 4 trigonometric calls per sample instead of 48. RelWithDebInfo builds inline the chip core (`/Ob2`). The samples are the same as before with any number of threads.
 
 - **Normal light of a panorama.** `PanoramaLight` (`PackPanorama::light`, `light` in `panoramas.toml`, last argument of `AytherSession::define_panorama`) declares the palettes the game holds the strip under (day, sunset). In each of them the art is shown as drawn, and fades and flashes are measured against it from the first frame. Without it the Engine still learns the brightest anchored frame as normal, so the first fade-in of a scene shows the HD strip at full brightness, a flash raises the bar for good, and defining the panorama again forgets what was learned. Packs without the key behave as before.

@@ -2064,6 +2064,10 @@ public:
     uint16_t slots = 0;
     uint64_t sig = 0;
     std::string asset;
+    /// Tint reference of ITS palette, as PosePreview::ref_rgb: the asset is
+    /// already drawn in that colour, so in it there is no tint, and a fade
+    /// dims it. {0,0,0} = none → the reference of the pose.
+    uint8_t ref_rgb[3] = {0, 0, 0};
   };
 
   struct PosePreview {
