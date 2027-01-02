@@ -876,10 +876,18 @@ void AytherRenderer::render(const ayther::engine::VulkanContextView &ctx,
   auto &sub_resident = impl_->scratch_->sub_resident;
   sub_resident.assign(fv.sprite_sub_count, 1);
   if (hd_on && fv.sprite_subs)
-    for (uint32_t s = 0; s < fv.sprite_sub_count; ++s)
+    for (uint32_t s = 0; s < fv.sprite_sub_count; ++s) {
       sub_resident[s] = resident_now(
           fv.sprite_subs[s].asset_path,
           fv.sprite_sub_flips ? (uint8_t)(fv.sprite_sub_flips[s] & 3) : 0);
+      // Spec 018: the zones are part of the look. While they load the original
+      // stays, rather than a flash of the image in another colour; if they
+      // cannot be read, the image is drawn with its own colours (RF-4).
+      const char *zones = fv.sprite_subs[s].zones_path;
+      if (zones[0] && !resident_now(zones, 0) &&
+          impl_->sprite_.texture_state(zones) != VkSprite::TexState::Failed)
+        sub_resident[s] = 0;
+    }
   // Spec 002 (DI-17, RF-10.1): a sprite replacement that touches a raster
   // band is not applied this frame. Its members are drawn as originals, in
   // and out of the band, so the element never shows as original and as

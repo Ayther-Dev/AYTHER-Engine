@@ -236,6 +236,7 @@ set(_ayther_required_shaders
     sprite_mask.frag.spv
     sprite_mult.frag.spv
     sprite_screen.frag.spv
+    sprite_zones.frag.spv
     video.frag.spv)
 foreach(_ayther_shader IN LISTS _ayther_required_shaders)
     if(NOT EXISTS "${Ayther_SHADER_DIR}/${_ayther_shader}")

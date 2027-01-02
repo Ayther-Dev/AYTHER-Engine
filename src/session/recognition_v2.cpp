@@ -268,6 +268,7 @@ std::vector<PackPoseV2> parse_poses_v2_toml(std::string_view text) {
     PackPoseV2 pose;
     pose.asset = *asset;
     pose.id = position;
+    pose.position = static_cast<std::uint32_t>(position);
     pose.v1_key = pose_key_of_entry(*t);
     if (const auto id = (*t)["id"].value<std::string>()) {
       pose.id = std::strtoull(id->c_str(), nullptr, 0);

@@ -827,6 +827,13 @@ struct AytherSpriteOccurrence {
 };
 
 /// Resolved HD sprite substitution.
+/// Colour change of one zone of an asset (spec 018, DT-3). All zero = none.
+struct AytherColorAdjust {
+  int16_t hue; ///< rotation in degrees, -180..180
+  int8_t sat;  ///< percent, -100 (grey)..100 (double)
+  int8_t val;  ///< percent, -100 (black)..100 (double)
+};
+
 struct AytherSpriteSub {
   char asset_path[256]; ///< logical path in the .ay pack
   int16_t screen_x;
@@ -872,6 +879,13 @@ struct AytherSpriteSub {
   /// only). Only the pose-sub fills it, and only when the chosen asset is the
   /// base one. AT THE END of the struct (the same ABI rule as pose_key).
   char mask_path[256];
+  /// Colour zones of the asset (spec 018, DT-2): red, green and blue are zones
+  /// 0-2 and what stays black is zone 3; soft edges blend them. "" = the whole
+  /// asset is zone 3. Only filled when some zone is adjusted.
+  char zones_path[256];
+  /// Colour adjustment of each zone, applied while drawing and before the
+  /// tint. All zero = the asset as drawn.
+  AytherColorAdjust zone[4];
 };
 
 /// Retrieve all sprite occurrences from the last processed VRAM frame.
@@ -967,6 +981,9 @@ uint32_t ayther_sprite_sub_resolve(const AytherSpriteSubstitutor *s,
 // [[pose]] with the COMPLETE model (hashes + asset, plus optional: rel/dims
 // "x,y|…" = instanced matching, max_w/max_h = guard, flip = the asset's facing,
 // ref = authored E1 tint "r,g,b", [[pose.variant]] = palette×flip candidates).
+// Spec 018: a variant says only what changes. Besides `asset` it may carry
+// `mask`, `zones` and `zone0`..`zone3` = "hue,sat,val"; `zones` is also a key
+// of the pose. `technique` names how it is drawn ("image" when absent).
 // An old pack (hashes/asset only) loads with the legacy per-set semantics.
 // ---------------------------------------------------------------------------
 struct PoseSetSubstitutor; // opaque — do not dereference
@@ -1022,6 +1039,36 @@ void ayther_pose_sub_add_override_variants(
     const char *const *var_assets, uint32_t n_var,
     const char *mask,         // Wardrobe (null/"" = no mask)
     const uint8_t *var_refs); // per-candidate tint reference (3 B), or null
+/// What one variant changes besides its asset (spec 018). Null/"" = inherited
+/// from the pose when the variant draws the image of the pose, none otherwise.
+struct AytherPoseVariantLook {
+  const char *mask;
+  const char *zones;
+  AytherColorAdjust zone[4];
+};
+/// Completes the LAST override added with its colour zones: `zones` of the base
+/// asset (null/"" = none) and one look per candidate, in the same order. A
+/// candidate whose asset is "" draws the image of the pose.
+void ayther_pose_sub_set_last_override_looks(PoseSetSubstitutor *p,
+                                             const char *zones,
+                                             const AytherPoseVariantLook *looks,
+                                             uint32_t n);
+/// What the pack pose at `position` (1-based, file order) is drawn with when
+/// its anchor shows `palette`/`hflip`/`vflip` and the whole pose is mirrored by
+/// `face` (bit0 H · bit1 V) from its capture. Writes asset, mask, zones,
+/// adjustments, mirror, synth_pal and ref_rgb of `out` and leaves the rest.
+/// The same answer as ayther_pose_sub_resolve, for a matcher that recognizes
+/// the pose itself. false = no such pose, nothing written.
+bool ayther_pose_sub_pack_look(const PoseSetSubstitutor *p, uint32_t position,
+                               uint8_t palette, uint8_t hflip, uint8_t vflip,
+                               uint8_t face, AytherSpriteSub *out);
+/// What the loaded pack asks of its poses and this engine cannot give (an
+/// unknown technique, a missing file of a variant), one line each. The pose is
+/// drawn with the previous level. Same copy contract as
+/// ayther_sprite_sub_catalog_asset.
+uint32_t ayther_pose_sub_note_count(const PoseSetSubstitutor *p);
+size_t ayther_pose_sub_note(const PoseSetSubstitutor *p, uint32_t index,
+                            char *buf, size_t cap);
 /// The frame's live CRAM (packed words R0-2/G3-5/B6-8, ≥64 words) — per-line
 /// stability tracking + latching of content signatures while in a stable state.
 /// Call it every frame BEFORE ayther_pose_sub_resolve.

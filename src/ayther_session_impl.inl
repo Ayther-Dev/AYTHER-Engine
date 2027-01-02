@@ -4205,6 +4205,14 @@ struct AytherSession::Impl {
                                     "plane_tile_substitutions.toml");
     ayther_sprite_sub_load_pack(sprite_sub.get(), p);
     ayther_pose_sub_load_pack(pose_sub.get(), p); // CU-AN multi-sprite
+    // Spec 018 (RF-4, RF-24): lo que el pack pide y este motor no puede dar.
+    for (uint32_t i = 0, n = ayther_pose_sub_note_count(pose_sub.get()); i < n;
+         ++i) {
+      char note[512];
+      if (ayther_pose_sub_note(pose_sub.get(), i, note, sizeof(note)) > 0)
+        ayther::log::write(ayther::log::Severity::Warning, "session.pack",
+                           "pose_look_fallback", "%s", note);
+    }
     ayther_tween_load_pack(tween.get(), p);       // CU-AN in-betweens
     ayther_audio_sub_load_pack(audio_sub.get(), p);
 
@@ -4550,7 +4558,7 @@ struct AytherSession::Impl {
                   static_cast<uint16_t>(pose.height_px), pose.rank,
                   pose.quorum ? 1 : 0, pose.quorum_pct, pose.members.data(),
                   static_cast<uint32_t>(pose.members.size())))
-            pose_assets_v2[pose.id] = pose.asset;
+            pose_assets_v2[pose.id] = {pose.asset, pose.position};
           // IR-11.11: a Pose that repeats another's v1 identity keeps a
           // unique id; the recognized ids report the shared one, as v1.
           if (pose.v1_key != 0 && pose.v1_key != pose.id)
@@ -5039,7 +5047,11 @@ struct AytherSession::Impl {
   std::vector<uint64_t> recognized_drawings;
   /// The pack's v2 Pose catalog and the asset of each Pose (IR-5.05d).
   PoseCatalogV2Ptr poses_v2;
-  std::unordered_map<uint64_t, std::string> pose_assets_v2;
+  struct PoseDrawV2 {
+    std::string asset;
+    uint32_t position = 0; ///< in the file, for ayther_pose_sub_pack_look
+  };
+  std::unordered_map<uint64_t, PoseDrawV2> pose_assets_v2;
   /// The v1 identity of the v2 Poses whose id is not it (IR-11.11).
   std::unordered_map<uint64_t, uint64_t> pose_v1_keys_v2;
 
@@ -5091,17 +5103,28 @@ struct AytherSession::Impl {
         continue;
       const session::ScreenRectV2 &full = draw.full_rect;
       const uint32_t first = n;
-      const uint8_t palette =
+      const session::ObservedSpriteV2 *anchor =
           cand.claimed_indices.empty()
-              ? 0xFF
-              : obs.sprites[cand.claimed_indices.front()].palette;
+              ? nullptr
+              : &obs.sprites[cand.claimed_indices.front()];
+      const uint8_t palette = anchor ? anchor->palette : 0xFF;
+      // Spec 018 (DT-4): with what it is drawn — variant, mask, zones, tint
+      // reference and facing of the image — is the same answer the v1 matcher
+      // and the Lab preview get.
+      AytherSpriteSub look{};
+      std::snprintf(look.asset_path, sizeof(look.asset_path), "%s",
+                    asset->second.asset.c_str());
+      look.mirror = static_cast<uint8_t>(cand.pose_orientation & 3U);
+      look.synth_pal = 0xFF;
+      if (anchor)
+        (void)ayther_pose_sub_pack_look(
+            pose_sub.get(), asset->second.position, anchor->palette,
+            anchor->h_flip ? 1 : 0, anchor->v_flip ? 1 : 0, look.mirror, &look);
       for (const session::ScreenRectV2 &vis : draw.visible_rects) {
         if (n >= kMaxSpriteOccs)
           break;
         AytherSpriteSub &s = sprite_subs[n];
-        std::memset(&s, 0, sizeof(s));
-        std::snprintf(s.asset_path, sizeof(s.asset_path), "%s",
-                      asset->second.c_str());
+        s = look;
         s.screen_x = static_cast<int16_t>(vis.x);
         s.screen_y = static_cast<int16_t>(vis.y);
         s.w_px = static_cast<uint16_t>(vis.width);
@@ -5112,9 +5135,7 @@ struct AytherSession::Impl {
         s.v0 = float(vis.y - full.y) / float(full.height);
         s.uw = float(vis.width) / float(full.width);
         s.vh = float(vis.height) / float(full.height);
-        s.mirror = static_cast<uint8_t>(cand.pose_orientation & 3U);
         s.palette = palette;
-        s.synth_pal = 0xFF;
         s.pose_key = draw.element_id;
         ++n;
       }

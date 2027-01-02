@@ -42,11 +42,11 @@ using Session = ayther::AytherSession;
 constexpr int kFrames = 40;
 constexpr std::uint64_t kDrawingId = 0x0000000000D0A001ULL;
 
-std::vector<std::uint8_t> build_rom() {
+std::vector<std::uint8_t> build_rom(bool still = false) {
   const auto path =
       std::filesystem::temp_directory_path() / "ayther_recognition_v2.md";
   ayther::synth::Rom rom("AYTHER RECOGNITION V2");
-  ayther::synth::program_canonical(rom, true);
+  ayther::synth::program_canonical(rom, true, false, still);
   if (!rom.save(path))
     return {};
   std::ifstream in(path, std::ios::binary);
@@ -477,6 +477,131 @@ void test_recognized_element_ids(const std::vector<std::uint8_t> &rom,
   }
 }
 
+/// Spec 018, DT-4: with what a Pose is drawn has one answer. The same
+/// `[[pose]]` in a contract 1 and in a contract 2 pack gives the same asset,
+/// mask, zones, adjustments, facing and tint.
+void test_both_contracts_draw_a_pose_alike(const std::vector<std::uint8_t> &rom,
+                                           const SceneIds &ids) {
+  // The palette of the scene once it holds still, for a variant by content.
+  constexpr int kLong = 90;
+  constexpr std::uint16_t kSlots = 0x000E; // colours 1-3
+  std::uint64_t sig = 0;
+  int still = 0;
+  if (auto s = open(rom)) {
+    std::vector<std::uint8_t> last;
+    for (int f = 0; f < kLong && still < 40; ++f) {
+      const ayther::FrameView &fv = s->step();
+      std::vector<std::uint8_t> now(fv.scene_cram,
+                                    fv.scene_cram + fv.scene_cram_size);
+      still = now == last ? still + 1 : 0;
+      last = std::move(now);
+    }
+    if (still >= 40 && last.size() >= 128) {
+      std::uint16_t words[64];
+      std::copy_n(last.data(), 128, reinterpret_cast<std::uint8_t *>(words));
+      sig = ayther_palette_signature(words, 64, 0, kSlots);
+    }
+  }
+  check(sig != 0, "the palette of the scene holds still");
+
+  struct Case {
+    const char *name;
+    std::string body;
+    std::string asset;
+    bool zoned;
+  };
+  const std::string by_content =
+      "slots = \"1|2|3\"\nsig = \"" + ayther::test::hash_hex(sig) + "\"\n";
+  const std::vector<Case> cases{
+      {"image drawn mirrored, tint reference",
+       "asset = \"graphics/green.png\"\nflip = \"h\"\nref = \"40,90,20\"\n",
+       "graphics/green.png", false},
+      {"tint mask",
+       "asset = \"graphics/green.png\"\nref = \"40,90,20\"\n"
+       "mask = \"graphics/red.png\"\n",
+       "graphics/green.png", false},
+      {"colour of a palette line",
+       "asset = \"graphics/green.png\"\nref = \"40,90,20\"\n"
+       "zones = \"graphics/red.png\"\n"
+       "[[pose.variant]]\nasset = \"graphics/green.png\"\n"
+       "[[pose.variant]]\npalette = 0\nref = \"10,20,30\"\n"
+       "zone0 = \"120,-20,10\"\n",
+       "graphics/green.png", true},
+      {"colour of a palette by content",
+       "asset = \"graphics/green.png\"\n"
+       "[[pose.variant]]\nasset = \"graphics/green.png\"\n"
+       "[[pose.variant]]\nasset = \"graphics/red.png\"\n" +
+           by_content,
+       "graphics/red.png", false},
+      {"unknown technique",
+       "asset = \"graphics/green.png\"\ntechnique = \"pbr\"\n",
+       "graphics/green.png", false},
+  };
+  int n = 0;
+  for (const Case &c : cases) {
+    struct Seen {
+      AytherSpriteSub sub{};
+      std::uint8_t tint[3] = {0, 0, 0};
+      std::uint8_t flip = 0;
+      bool drawn = false;
+    } seen[2];
+    for (const int contract : {1, 2}) {
+      // `id` is the one of the v1 channel, so both name the Pose alike.
+      const std::string poses =
+          "[[pose]]\nhashes = [\"" + ayther::test::hash_hex(ids.sprite_hash) +
+          "\"]\nrel = \"0,0\"\ndims = \"8,8\"\nflips = \"0\"\nmembers = \"" +
+          ayther::test::hash_hex(green_sprite_v2()) + ":1,1:0,0:0\"\n" + c.body;
+      const std::string name = "alike_" + std::to_string(n++);
+      Pack pack(name.c_str(), crc32(rom));
+      std::string error;
+      if (!pack.bake(contract == 2, contract == 2 ? v2_plane_sets() : "", poses,
+                     error)) {
+        check(false, std::string(c.name) + ": the pack bakes " + error);
+        return;
+      }
+      auto s = open(rom, pack.path(), pack.registry());
+      if (!s)
+        return;
+      const ayther::FrameView *fv = nullptr;
+      for (int f = 0; f < kLong; ++f)
+        fv = &s->step();
+      Seen &out = seen[contract - 1];
+      if (fv->sprite_sub_count > 0) {
+        out.sub = fv->sprite_subs[0];
+        std::copy_n(fv->sprite_sub_tint, 3, out.tint);
+        out.flip = fv->sprite_sub_flips[0];
+        out.drawn = true;
+      }
+    }
+    const AytherSpriteSub &a = seen[0].sub;
+    const AytherSpriteSub &b = seen[1].sub;
+    std::printf("      %s: v1 %s m=%s z=%s mirror=%d tint=%d,%d,%d | v2 %s "
+                "m=%s z=%s mirror=%d tint=%d,%d,%d\n",
+                c.name, a.asset_path, a.mask_path, a.zones_path, a.mirror,
+                seen[0].tint[0], seen[0].tint[1], seen[0].tint[2], b.asset_path,
+                b.mask_path, b.zones_path, b.mirror, seen[1].tint[0],
+                seen[1].tint[1], seen[1].tint[2]);
+    check(seen[0].drawn && seen[1].drawn && c.asset == a.asset_path &&
+              (a.zone[0].hue != 0) == c.zoned,
+          std::string("control: ") + c.name + " is what the pack asks for");
+    const auto text = [](const char *x, const char *y) {
+      return std::string(x) == y;
+    };
+    const auto zone_equal = [&] {
+      for (int z = 0; z < 4; ++z)
+        if (a.zone[z].hue != b.zone[z].hue || a.zone[z].sat != b.zone[z].sat ||
+            a.zone[z].val != b.zone[z].val)
+          return false;
+      return true;
+    };
+    check(text(a.asset_path, b.asset_path) && text(a.mask_path, b.mask_path) &&
+              text(a.zones_path, b.zones_path) && zone_equal() &&
+              a.mirror == b.mirror && seen[0].flip == seen[1].flip &&
+              std::equal(seen[0].tint, seen[0].tint + 3, seen[1].tint),
+          std::string("DT-4: both contracts draw it alike: ") + c.name);
+  }
+}
+
 } // namespace
 
 int main() try {
@@ -495,6 +620,8 @@ int main() try {
   test_v2_pack_uses_v2_poses(rom, ids);
   test_v2_rules_coexist_with_v1(rom, ids);
   test_recognized_element_ids(rom, ids);
+  // Its palette holds still, as a variant by content needs.
+  test_both_contracts_draw_a_pose_alike(build_rom(true), ids);
   return failures == 0 ? 0 : 1;
 } catch (const std::exception &e) {
   std::fprintf(stderr, "[FAIL] exception: %s\n", e.what());

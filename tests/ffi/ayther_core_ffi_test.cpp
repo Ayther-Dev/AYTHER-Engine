@@ -56,11 +56,18 @@ static_assert(sizeof(AytherSpriteOccurrence) == 32,
 // : + sub-rect UV (4×f32, align 4) tras ref_rgb → 272 (offset alineado) + 16
 // = 288; in-betweens: + pose_key (u64 al FINAL, alineado a 288) → 296;
 // Vestuario: + mask_path[256] al FINAL → 552 (296 + 256, align 8 intacto).
-static_assert(sizeof(AytherSpriteSub) == 552,
+// Spec 018: + zones_path[256] + zone[4] (4 B each) → 824 (align 8).
+static_assert(sizeof(AytherSpriteSub) == 824,
               "ABI: AytherSpriteSub size mismatch with Rust repr(C)");
 static_assert(
     offsetof(AytherSpriteSub, mask_path) == 296,
     "ABI: AytherSpriteSub.mask_path offset mismatch with Rust repr(C)");
+static_assert(
+    offsetof(AytherSpriteSub, zones_path) == 552,
+    "ABI: AytherSpriteSub.zones_path offset mismatch with Rust repr(C)");
+static_assert(offsetof(AytherSpriteSub, zone) == 808 &&
+                  sizeof(AytherColorAdjust) == 4,
+              "ABI: AytherSpriteSub.zone mismatch with Rust repr(C)");
 static_assert(offsetof(AytherSpriteSub, palette) == 267,
               "ABI: AytherSpriteSub.palette offset mismatch with Rust repr(C)");
 static_assert(

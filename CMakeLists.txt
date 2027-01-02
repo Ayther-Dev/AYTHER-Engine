@@ -310,6 +310,7 @@ set(AYTHER_SHADER_SOURCES
     "${PROJECT_SOURCE_DIR}/shaders/sprite_mask.frag"
     "${PROJECT_SOURCE_DIR}/shaders/sprite_mult.frag"
     "${PROJECT_SOURCE_DIR}/shaders/sprite_screen.frag"
+    "${PROJECT_SOURCE_DIR}/shaders/sprite_zones.frag"
     "${PROJECT_SOURCE_DIR}/shaders/video.frag")
 
 set(AYTHER_SHADER_BINARIES
@@ -320,6 +321,7 @@ set(AYTHER_SHADER_BINARIES
     "${PROJECT_SOURCE_DIR}/shaders/sprite_mask.frag.spv"
     "${PROJECT_SOURCE_DIR}/shaders/sprite_mult.frag.spv"
     "${PROJECT_SOURCE_DIR}/shaders/sprite_screen.frag.spv"
+    "${PROJECT_SOURCE_DIR}/shaders/sprite_zones.frag.spv"
     "${PROJECT_SOURCE_DIR}/shaders/video.frag.spv")
 
 set(AYTHER_SHADER_RESOURCES

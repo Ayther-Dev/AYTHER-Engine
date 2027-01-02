@@ -32,6 +32,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -333,22 +334,31 @@ private:
   VkDescriptorSetLayout mask_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout mask_pipe_layout_ = VK_NULL_HANDLE;
   VkPipeline mask_pipeline_ = VK_NULL_HANDLE;
+  // COLOUR ZONES (spec 018, DT-3) — 3 samplers (asset · tint mask · zones) and
+  // sprite_zones.frag, with the adjustments in push constants of its own:
+  // only the quads with an adjusted zone use it. NULL = the .spv was not
+  // there at init: those quads are drawn with the colours of the image, with a
+  // reason in the log.
+  VkDescriptorSetLayout zones_layout_ = VK_NULL_HANDLE;
+  VkPipelineLayout zones_pipe_layout_ = VK_NULL_HANDLE;
+  VkPipeline zones_pipeline_ = VK_NULL_HANDLE;
+  VkPipeline zones_pipeline_depth_ = VK_NULL_HANDLE;
   // Spec 002 (R3): depth-tested variants of the classic and mask pipelines,
   // and the depth attachment they draw against.
   VkPipeline pipeline_depth_ = VK_NULL_HANDLE;
   VkPipeline mask_pipeline_depth_ = VK_NULL_HANDLE;
   VkImageView depth_view_ = VK_NULL_HANDLE;
   const float *depth_z_ = nullptr;
-  /// OWN pools for the 2-sampler sets (the `desc_pools_` chain allocates with
+  /// OWN pools for the combined sets (the `desc_pools_` chain allocates with
   /// `desc_layout_`, which has 1). It grows on demand like that one.
   std::vector<VkDescriptorPool> mask_pools_;
-  /// Combined set (asset + mask) per texture pair and filter. It stores the
-  /// seq of BOTH entries: an evict/hot-reload changes the seq and the set is
-  /// rewritten before the next bind (evict already waited for GPU idle).
+  /// Combined set (asset + mask, or asset + mask + zones) per textures and
+  /// filter. It stores the seq of EVERY entry: an evict/hot-reload changes the
+  /// seq and the set is rewritten before the next bind (evict already waited
+  /// for GPU idle).
   struct MaskSet {
     VkDescriptorSet ds = VK_NULL_HANDLE;
-    uint32_t asset_seq = 0;
-    uint32_t mask_seq = 0;
+    uint32_t seq[3] = {0, 0, 0};
   };
   std::unordered_map<std::string, MaskSet> mask_set_cache_;
 
@@ -522,7 +532,13 @@ private:
       VkDescriptorSetLayout *out_layout, VkPipelineLayout *out_pipe_layout,
       VkPipeline *out_pipeline, VkPipeline *out_pipeline_add = nullptr,
       const PipelineBlendVariant *variants = nullptr,
-      uint32_t variant_count = 0, VkPipeline *out_pipeline_depth = nullptr);
+      uint32_t variant_count = 0, VkPipeline *out_pipeline_depth = nullptr,
+      /// Bytes of push constants of the fragment shader, after the vertex
+      /// ones (kFragPushOffset). 0 = none.
+      uint32_t frag_push_size = 0);
+  /// sprite.vert uses the 60 bytes before it; 128 in all is the minimum every
+  /// Vulkan device guarantees.
+  static constexpr uint32_t kFragPushOffset = 64;
   bool create_sampler(const ayther::engine::VulkanContextView &ctx);
   bool create_desc_pool(const ayther::engine::VulkanContextView &ctx);
   /// Allocates a set from the LAST pool in the chain; if it is exhausted, it
@@ -550,14 +566,20 @@ private:
     return mask ? path + "#m" : path;
   }
 
-  /// Combined asset+mask set (Wardrobe): allocated from `mask_pools_` and
-  /// (re)written when either of the two entries changed seq. nullptr = one of
-  /// the textures is not ready yet (the caller falls back to the classic
-  /// pipeline).
-  VkDescriptorSet get_mask_set(const ayther::engine::VulkanContextView &ctx,
-                               const std::string &asset_key,
-                               const std::string &mask_key, TexEntry &asset,
-                               TexEntry &mask, bool linear);
-  VkDescriptorSet alloc_mask_set(const ayther::engine::VulkanContextView &ctx);
+  /// One texture of a combined set.
+  struct SetTexture {
+    const std::string &key;
+    TexEntry &entry;
+  };
+  /// Combined set of `layout` with `textures` in binding order (2, asset and
+  /// mask, or 3, also zones): allocated from `mask_pools_` and (re)written
+  /// when any of the entries changed seq. nullptr = one of the textures is not
+  /// ready yet (the caller falls back to the classic pipeline).
+  VkDescriptorSet get_combined_set(const ayther::engine::VulkanContextView &ctx,
+                                   VkDescriptorSetLayout layout,
+                                   std::initializer_list<SetTexture> textures,
+                                   bool linear);
+  VkDescriptorSet alloc_mask_set(const ayther::engine::VulkanContextView &ctx,
+                                 VkDescriptorSetLayout layout);
   bool create_mask_pool(const ayther::engine::VulkanContextView &ctx);
 };

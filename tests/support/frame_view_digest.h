@@ -54,6 +54,13 @@ inline void add_subs(Digest &d, const AytherSpriteSub *subs,
     d.value(s.uw);
     d.value(s.vh);
     d.value(s.pose_key);
+    // Only when present: the digests pinned before spec 018 keep their value.
+    for (const AytherColorAdjust &z : s.zone)
+      if (z.hue != 0 || z.sat != 0 || z.val != 0) {
+        d.text(s.zones_path, sizeof(s.zones_path));
+        d.bytes(s.zone, sizeof(s.zone));
+        break;
+      }
   }
 }
 

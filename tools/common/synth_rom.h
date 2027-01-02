@@ -288,7 +288,9 @@ inline constexpr int kBgX = 200, kBgY = 200;   ///< backdrop, lejos de los dos
 /// nametable y el sprite en la SAT: mismo VDP, misma paleta, mismos tiles en
 /// VRAM, misma animación. Es el control de los oráculos de imagen, y es
 /// estrecho a propósito — lo único que cambia es el dibujo.
-inline void program_canonical(Rom &r, bool draw = true, bool overlap = false) {
+/// `still` = sin el movimiento del final: la escena queda quieta.
+inline void program_canonical(Rom &r, bool draw = true, bool overlap = false,
+                              bool still = false) {
   // Modo 5, display encendido, H40 (320×224) y las tablas donde vamos a
   // escribir. El backdrop es el color 0 de la paleta 0 (reg 7 = 0).
   r.vdp_reg(0x00, 0x04); // modo 5, sin HINT
@@ -363,6 +365,10 @@ inline void program_canonical(Rom &r, bool draw = true, bool overlap = false) {
   // VRAM comparada frame contra frame no se movió nunca — el core marcaba el
   // pattern como sucio y el oráculo del delta no tenía con qué contrastarlo.
   const uint32_t loop = r.here();
+  if (still) {
+    r.loop_to(loop);
+    return;
+  }
   r.vdp_cram_at(0x0006); // color 3 de la paleta 0
   r.vdp_data(0x0E00);
   r.vdp_vram_at(3u * 32u); // primera fila del tile 3

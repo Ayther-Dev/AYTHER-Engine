@@ -2068,6 +2068,12 @@ public:
     /// already drawn in that colour, so in it there is no tint, and a fade
     /// dims it. {0,0,0} = none → the reference of the pose.
     uint8_t ref_rgb[3] = {0, 0, 0};
+    /// Spec 018: a variant says only what changes. `asset` "" = the image of
+    /// the pose; `mask`/`zones` "" = the ones of the pose when it also draws
+    /// its image. `zone` adjusts the colour of each zone while drawing, so
+    /// several colours share one image.
+    std::string mask, zones;
+    AytherColorAdjust zone[4] = {};
   };
 
   struct PosePreview {
@@ -2091,6 +2097,9 @@ public:
     /// attaches it to the sub only when the chosen asset IS `asset` (a
     /// variant candidate is an authored recolour and does not carry it).
     std::string mask;
+    /// Colour zones of `asset` ("" = none): red, green and blue are zones 0-2
+    /// and what stays black is zone 3. Only the variants adjust them.
+    std::string zones;
     bool hd = false; ///< true = authored HD; false = snapshot
     /// The facing `asset` is drawn in relative to the captured one (the
     /// presentation flip in Pose): the motor XORs it onto the detected

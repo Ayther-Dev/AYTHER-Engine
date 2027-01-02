@@ -1050,6 +1050,16 @@ pub fn validate_path(path: &str, ctx: &SessionCtx) -> Report {
             && let Ok(poses) = toml::from_str::<toml::Value>(&poses_txt)
         {
             let mut assets: Vec<String> = Vec::new();
+            // Spec 018, RF-24: a technique this engine does not know is a
+            // warning; what it brings of the previous level is still used.
+            let mut unknown = 0usize;
+            let mut is_unknown = |t: &toml::Value| {
+                let u = t
+                    .get("technique")
+                    .is_some_and(|t| !crate::vram_sprite::is_known_pose_technique(t));
+                unknown += usize::from(u);
+                u
+            };
             for pose in poses
                 .get("pose")
                 .and_then(|p| p.as_array())
@@ -1062,15 +1072,39 @@ pub fn validate_path(path: &str, ctx: &SessionCtx) -> Report {
                         .unwrap_or("")
                         .to_string()
                 };
-                assets.push(asset_of(pose));
+                // Optional files: absent is fine, named and missing is not.
+                let named = |t: &toml::Value, key: &str| {
+                    t.get(key)
+                        .and_then(|a| a.as_str())
+                        .filter(|a| !a.trim().is_empty())
+                        .map(str::to_string)
+                };
+                if !is_unknown(pose) || pose.get("asset").is_some() {
+                    assets.push(asset_of(pose));
+                }
+                assets.extend(named(pose, "zones"));
                 for variant in pose
                     .get("variant")
                     .and_then(|v| v.as_array())
                     .into_iter()
                     .flatten()
                 {
-                    assets.push(asset_of(variant));
+                    is_unknown(variant);
+                    // A variant without `asset` draws the one of its pose.
+                    if variant.get("asset").is_some() {
+                        assets.push(asset_of(variant));
+                    }
+                    assets.extend(named(variant, "zones"));
                 }
+            }
+            if unknown > 0 {
+                r.warn(
+                    "pose.technique_unknown",
+                    format!(
+                        "pose_substitutions.toml usa en {unknown} caso(s) una técnica \
+                         que este motor no conoce: se dibuja con el nivel anterior"
+                    ),
+                );
             }
             for asset in assets {
                 // The entries the engine can resolve the asset id to
@@ -1910,6 +1944,29 @@ supported = ["NTSC"]
             "[[pose]]\nhashes = [\"0x1\"]\nasset = \"assets/roto.png\"\n",
         );
         assert!(c.contains(&"pose.asset_unreadable"), "{c:?}");
+    }
+
+    /// Spec 018, RF-24: an unknown technique is a warning, never a rejection;
+    /// a zones file that is named and missing is an error like an asset.
+    #[test]
+    fn pose_technique_and_zones() {
+        let d = tempfile::tempdir().unwrap();
+        let c = pose_codes(
+            d.path(),
+            "tecnica.ay",
+            "[[pose]]\nhashes = [\"0x1\"]\ntechnique = \"pbr\"\n\n\
+             [[pose]]\nhashes = [\"0x2\"]\nasset = \"ok.png\"\nzones = \"ok.png\"\n\n\
+             [[pose.variant]]\npalette = 1\nzone0 = \"120,0,0\"\n",
+        );
+        assert!(c.contains(&"pose.technique_unknown"), "{c:?}");
+        assert!(!c.iter().any(|c| c.starts_with("pose.asset")), "{c:?}");
+        let c = pose_codes(
+            d.path(),
+            "zonas.ay",
+            "[[pose]]\nhashes = [\"0x2\"]\nasset = \"ok.png\"\nzones = \"fantasma.png\"\n",
+        );
+        assert!(c.contains(&"pose.asset_missing"), "{c:?}");
+        assert!(!c.contains(&"pose.technique_unknown"), "{c:?}");
     }
 
     /// Spec 002, BR-087: an unreadable pose_substitutions.toml is reported

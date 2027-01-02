@@ -17,6 +17,10 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 
 ### Added
 
+- **Colour zones of a pose (spec 018).** `zones` names one image that says which part of the asset is which zone (red, green and blue are zones 0 to 2, black is zone 3, and soft edges blend), and `zone0` to `zone3` give the hue, saturation and brightness change of each (`"120,-20,10"`). Both are valid in `[[pose]]` and `[[pose.variant]]`, so one drawing and one zone image give every colour of an enemy. The change is applied while drawing, before tints, fades and flashes. A pose without changes is drawn by the previous shaders, with the same pixels. New API: `AytherColorAdjust`, `AytherSpriteSub::zones_path` / `zone`, `ayther_pose_sub_set_last_override_looks`, `PoseVariant::mask` / `zones` / `zone` and `PosePreview::zones`. Renderers need the new `sprite_zones.frag.spv`.
+
+- **A pose variant stores only what changes, and falls back (spec 018).** `asset` is optional in `[[pose.variant]]`, which then shares the image, mask and zones of the pose. The order is palette and orientation, palette, orientation, base; with only the other orientation available it is mirrored. A variant whose files are missing gives way to the previous level, and an unknown `technique` is reported (`pose.technique_unknown` when validating, `pose_look_fallback` when loading) instead of rejecting the pack.
+
 - **Tint reference of a pose variant (spec 018).** `ref` in `[[pose.variant]]`, `PoseVariant::ref_rgb` and the new last argument of `ayther_pose_sub_add_override_variants` give the average colour of the variant's own palette. Its asset, already drawn in that colour, is no longer tinted against the colour the pose was captured in, and a palette approximated from it follows the fades. Packs without the key give the same result as before.
 
 - **Faster renders of a sound track.** `render_sound_span` synthesizes only the channels that sound in the stretch, and `SoundRenderControl::threads` shares them out among several threads. `ChipMirror::set_wanted` is the same choice for the chip mirror, and the resampler computes its kernel with 4 trigonometric calls per sample instead of 48. RelWithDebInfo builds inline the chip core (`/Ob2`). The samples are the same as before with any number of threads.
@@ -65,6 +69,10 @@ separate `native-v0.1.0-rc.N` tags from the same commit; see
 - The v2 Drawing matcher proposes placements from member pairs with a fallback for uncovered ones (DT-13), and reuses each Drawing's result between frames when none of its cells changed (DT-14). On Golden Axe the v2 p95 is 0.97 ms with an idle machine (91.6 % of the v1 baseline).
 
 ### Fixed
+
+- **A pose of an identity contract 2 pack is drawn like one of contract 1 (spec 018).** Contract 2 ignored the facing of the image (`flip`), its tint reference (`ref`), its mask and its variants: assets facing the other way were drawn mirrored, and the tint was a plain grey. Both contracts now ask the same resolver.
+
+- **The base of a pose captured mirrored is no longer mirrored again** when it has variants by orientation.
 
 - **Music keeps its place when the game stops it or another sound covers it (spec 013 RF-7.13).** A piece has a window as long as its score: while what it expects keeps coming, no other opening takes its place, even with half of its channels lost. Music that the game stops for a moment goes on from the same note. Notes under an effect, and those of a channel whose instrument is unknown, no longer count against a piece or an opening. Late entry considers every place of a song instead of the first 128, subtracts what each place is missing, and follows a song from one section to the next; a section that ends hands over to the one the order writes next.
 - **A beat shared with another song does not take the music's place.** With a channel playing that the score does not have, another song could open on a beat the current one expected.

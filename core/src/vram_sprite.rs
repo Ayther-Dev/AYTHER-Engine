@@ -621,6 +621,54 @@ pub struct SpriteSub {
     /// An empty string means no mask. The mask uses the same UV sub-rectangle as
     /// the asset.
     pub mask_path: String,
+    /// Colour zones of the asset (spec 018, DT-2): red, green and blue are
+    /// zones 0-2 and what stays black is zone 3. Empty = the whole asset is
+    /// zone 3. Same UV sub-rectangle as the asset.
+    pub zones_path: String,
+    /// Colour adjustment of each zone. All zero = the asset as drawn.
+    pub zone: ZoneAdjust,
+}
+
+/// Number of colour zones of an asset: three channels plus what stays black.
+pub const COLOR_ZONES: usize = 4;
+
+/// Hue, saturation and brightness change of one colour zone (spec 018, DT-3).
+/// The renderer applies it while drawing, so several colours share one image.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ColorAdjust {
+    /// Hue rotation in degrees, -180 to 180.
+    pub hue: i16,
+    /// Saturation change in percent, -100 (grey) to 100 (double).
+    pub sat: i8,
+    /// Brightness change in percent, -100 (black) to 100 (double).
+    pub val: i8,
+}
+
+/// The adjustments of the four zones of an asset.
+pub type ZoneAdjust = [ColorAdjust; COLOR_ZONES];
+
+impl ColorAdjust {
+    /// The adjustment with its values inside their ranges.
+    pub fn clamped(hue: i32, sat: i32, val: i32) -> Self {
+        ColorAdjust {
+            hue: hue.clamp(-180, 180) as i16,
+            sat: sat.clamp(-100, 100) as i8,
+            val: val.clamp(-100, 100) as i8,
+        }
+    }
+
+    /// Parses `"h,s,v"`; anything else changes nothing.
+    fn parse(v: &str) -> Self {
+        let n: Vec<i32> = v
+            .split(',')
+            .filter_map(|x| x.trim().parse::<i32>().ok())
+            .collect();
+        match n[..] {
+            [h, s, b] => Self::clamped(h, s, b),
+            _ => Self::default(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1146,6 +1194,8 @@ impl SpriteSubstitutor {
                     uw: 1.0,
                     vh: 1.0,
                     mask_path: String::new(), // per-sprite: sin Vestuario
+                    zones_path: String::new(),
+                    zone: ZoneAdjust::default(),
                 })
             })
             .collect()
@@ -1373,12 +1423,21 @@ pub fn resolve_nearest_variant_sig(
 }
 
 /// An authored look of a pose: when it applies and what it is drawn with.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// It says only what changes; the rest follows the pose (spec 018, RF-10).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoseCandidate {
     /// State of the anchor it was authored for.
     pub key: VariantKey,
-    /// Replacement asset.
+    /// Replacement asset. Empty = the one of the pose.
     pub asset: String,
+    /// Tint mask of its asset. Empty = the one of the pose, if the asset is
+    /// also the one of the pose: a mask describes ONE image.
+    pub mask: String,
+    /// Colour zones of its asset. Empty = inherited like `mask`.
+    pub zones: String,
+    /// Colour adjustment of each zone.
+    pub zone: ZoneAdjust,
     /// E1 tint reference of its own palette (average 0–255 RGB). Its asset is
     /// already drawn in that colour, so the tint is measured against it and not
     /// against the pose. `[0, 0, 0]` = none: the reference of the pose is used.
@@ -1390,7 +1449,7 @@ impl From<(VariantKey, String)> for PoseCandidate {
         PoseCandidate {
             key,
             asset,
-            ref_rgb: [0; 3],
+            ..Default::default()
         }
     }
 }
@@ -1421,6 +1480,11 @@ struct PoseEntry {
     /// adjunta al sub cuando el asset elegido ES el base (los candidatos de
     /// variante son recolor autorado a mano y no la llevan).
     mask: String,
+    /// Zonas de color del asset BASE (spec 018, DT-2). "" = sin archivo.
+    zones: String,
+    /// Posición del `[[pose]]` en el pack, desde 1 (0 = override en vivo). Con
+    /// ella el matcher v2 pide el aspecto de SU pose (`pack_look`).
+    pack_pos: u32,
     /// Candidatos por variante: (clave, asset). Vacío = sólo el
     /// default (comportamiento previo). Al matchear, se elige el más próximo a la
     /// variante OBSERVADA del ancla (paleta se matchea, flip se sintetiza).
@@ -1457,6 +1521,23 @@ struct PoseEntry {
     pose_key: u64,
 }
 
+/// Estado observado de una pose en pantalla: lo que decide su variante.
+#[derive(Clone, Copy, Debug)]
+pub struct PoseState {
+    /// Palette line of the anchor member.
+    pub palette: u8,
+    /// Horizontal flip of the anchor member.
+    pub hflip: u8,
+    /// Vertical flip of the anchor member.
+    pub vflip: u8,
+    /// Mirror of the whole arrangement relative to the capture (bit 0 H,
+    /// bit 1 V).
+    pub face: u8,
+}
+
+/// What a pose is drawn with in an observed state (spec 018, DT-4): the one
+/// answer both matchers and the Lab preview use.
+///
 /// Elección de asset por variante + síntesis pendiente. Además del
 /// asset, reporta lo que el sub debe SINTETIZAR porque el candidato no cubre
 /// la variante observada: `synth_pal` = paleta AUTORADA del candidato elegido
@@ -1464,12 +1545,47 @@ struct PoseEntry {
 /// la CRAM viva; 0xFF = sin síntesis de paleta) y `synth_mirror` = espejos a
 /// aplicar (bit0 H · bit1 V). Antes estos flags se DESCARTABAN acá y la
 /// síntesis nunca ocurría.
-struct VariantChoice {
-    asset: String,
-    synth_pal: u8,
-    synth_mirror: u8,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantChoice {
+    /// Asset to draw.
+    pub asset: String,
+    /// Tint mask of that asset, or empty.
+    pub mask: String,
+    /// Colour zones of that asset, or empty.
+    pub zones: String,
+    /// Colour adjustment of each zone.
+    pub zone: ZoneAdjust,
+    /// Authored palette to approximate by tinting, or `0xFF`.
+    pub synth_pal: u8,
+    /// Mirror to draw the asset with (bit 0 H, bit 1 V).
+    pub synth_mirror: u8,
     /// Referencia de tinte de la paleta del candidato ([0,0,0] = la de la pose).
-    ref_rgb: [u8; 3],
+    pub ref_rgb: [u8; 3],
+}
+
+/// Lo que `c` hereda de la pose (RF-10): asset, máscara y zonas. La máscara y
+/// las zonas describen UNA imagen: las de la base no acompañan a otra.
+fn inherited<'a>(pose: &'a PoseEntry, c: &'a PoseCandidate) -> (&'a str, &'a str, &'a str) {
+    let asset = if c.asset.is_empty() {
+        &pose.asset
+    } else {
+        &c.asset
+    };
+    let same = *asset == pose.asset;
+    let pick = |own: &'a String, base: &'a String| -> &'a str {
+        if !own.is_empty() {
+            own
+        } else if same {
+            base
+        } else {
+            ""
+        }
+    };
+    (
+        asset,
+        pick(&c.mask, &pose.mask),
+        pick(&c.zones, &pose.zones),
+    )
 }
 
 /// Asset a usar para una instancia, según la variante observada del ancla. Sin
@@ -1479,13 +1595,18 @@ struct VariantChoice {
 /// de cada candidato se evalúa contra la línea OBSERVADA del ancla.
 fn choose_variant_asset(
     pose: &PoseEntry,
-    anchor: &SpriteOccurrence,
+    anchor: PoseState,
     sig_latch: &HashMap<(u8, u16), u64>,
 ) -> VariantChoice {
     let default = || VariantChoice {
         asset: pose.asset.clone(),
+        mask: pose.mask.clone(),
+        zones: String::new(), // sin ajustes, las zonas no cambian nada
+        zone: ZoneAdjust::default(),
         synth_pal: 0xFF,
-        synth_mirror: 0,
+        // Sin candidatos, el XOR con base_mirror corrige assets autorados
+        // sobre el máster espejado (flip de Posar).
+        synth_mirror: (anchor.face ^ pose.base_mirror) & 3,
         ref_rgb: [0; 3],
     };
     if pose.candidates.is_empty() {
@@ -1515,31 +1636,40 @@ fn choose_variant_asset(
     if r.index < 0 {
         return default();
     }
+    let chosen = &pose.candidates[r.index as usize];
+    let (asset, mask, zones) = inherited(pose, chosen);
     let PoseCandidate {
-        key,
-        asset,
-        ref_rgb,
-    } = &pose.candidates[r.index as usize];
+        key, ref_rgb, zone, ..
+    } = chosen;
     // Con referencia propia no hace falta aproximar el tono comparando dos
     // líneas vivas: esa razón, además, no ve los fundidos (las dos se apagan).
     let has_ref = *ref_rgb != [0; 3];
     // Espejos a sintetizar. Ejes EXPLÍCITOS: lo que el resolver no pudo
     // matchear (apply_*). Ejes COMODÍN:
     // el asset está dibujado en la cara BASE de la pose (base_mirror) y "no
-    // discrimina" = se presenta en la cara OBSERVADA del ancla → sintetizar
-    // el XOR que falte. Sin esto, una instancia espejada que resolvía al base
+    // discrimina" = se presenta en la cara OBSERVADA → sintetizar el XOR que
+    // falte. La cara es relativa a la CAPTURA (`face`), como base_mirror: con
+    // el flip crudo del ancla, una pose capturada ya espejada por el VDP
+    // salía al revés. Sin esto, una instancia espejada que resolvía al base
     // comodín salía con la cara SIN invertir — inconsistente con el
     // auto-espejo por occ del canal per-sprite y con el camino sin candidatos
     // (arr_bits ^ base_mirror).
     let mut mirror = (r.apply_hflip as u8) | ((r.apply_vflip as u8) << 1);
     if key.hflip < 0 {
-        mirror ^= (anchor.hflip & 1) ^ (pose.base_mirror & 1);
+        mirror ^= (anchor.face & 1) ^ (pose.base_mirror & 1);
     }
     if key.vflip < 0 {
-        mirror ^= ((anchor.vflip & 1) << 1) ^ (pose.base_mirror & 2);
+        mirror ^= (anchor.face & 2) ^ (pose.base_mirror & 2);
     }
     VariantChoice {
-        asset: asset.clone(),
+        asset: asset.to_string(),
+        mask: mask.to_string(),
+        zones: if *zone == ZoneAdjust::default() {
+            String::new()
+        } else {
+            zones.to_string()
+        },
+        zone: *zone,
         synth_pal: if r.palette_synth && key.palette >= 0 && !has_ref {
             key.palette as u8
         } else {
@@ -1580,6 +1710,14 @@ pub struct PoseSetSubstitutor {
     sig_latch: HashMap<(u8, u16), u64>,
     /// Máscaras de slots que algún candidato con firma usa (qué latchear).
     sig_masks: Vec<u16>,
+    /// Lo que el último pack pide y este motor no puede dar (RF-4, RF-24).
+    notes: Vec<String>,
+}
+
+/// Técnicas de una pose que este motor dibuja (spec 018, RF-3). Un pack con
+/// otra avisa y usa lo que traiga del nivel anterior (RF-24).
+pub(crate) fn is_known_pose_technique(t: &toml::Value) -> bool {
+    t.as_str() == Some("image")
 }
 
 ///  frames de estabilidad de línea exigidos para computar/latchear firmas.
@@ -1597,6 +1735,7 @@ impl PoseSetSubstitutor {
             cram_stable: [0; 4],
             sig_latch: HashMap::new(),
             sig_masks: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -1739,6 +1878,7 @@ impl PoseSetSubstitutor {
     /// Loads pose substitutions from `pose_substitutions.toml` in a pack.
     pub fn load_from_pack(&mut self, pack: &crate::archive_vfs::AyArchive) {
         self.catalog.clear();
+        self.notes.clear();
         if let Some(data) = pack.read("pose_substitutions.toml")
             && let Ok(s) = std::str::from_utf8(&data)
         {
@@ -1750,7 +1890,8 @@ impl PoseSetSubstitutor {
     /// `has_asset` (spec 002, R7, RF-9.3): a pose whose asset is empty or
     /// absent from the pack is not loaded, so it never claims its members and
     /// their originals stay drawn; a variant candidate without its asset is
-    /// dropped the same way.
+    /// dropped the same way, and so is one whose colour zones are absent: the
+    /// state is then drawn with the base (spec 018, RF-4).
     fn parse_toml_in(&mut self, s: &str, has_asset: impl Fn(&str) -> bool) {
         let valid = |asset: &str| !asset.trim().is_empty() && has_asset(asset);
         let before = self.catalog.len();
@@ -1758,7 +1899,27 @@ impl PoseSetSubstitutor {
         let mut kept = before;
         for i in before..self.catalog.len() {
             if valid(&self.catalog[i].asset) {
-                self.catalog[i].candidates.retain(|c| valid(&c.asset));
+                let mut candidates = std::mem::take(&mut self.catalog[i].candidates);
+                let pose = &self.catalog[i];
+                let notes = &mut self.notes;
+                candidates.retain(|c| {
+                    let (asset, _, zones) = inherited(pose, c);
+                    let lost = if !valid(asset) {
+                        asset
+                    } else if c.zone != ZoneAdjust::default() && !zones.is_empty() && !valid(zones)
+                    {
+                        zones
+                    } else {
+                        return true;
+                    };
+                    notes.push(format!(
+                        "pose {}: a variant needs '{lost}', which is not in the pack; \
+                         its state is drawn with the base image",
+                        pose.pack_pos
+                    ));
+                    false
+                });
+                self.catalog[i].candidates = candidates;
                 self.catalog.swap(kept, i);
                 kept += 1;
             }
@@ -1772,13 +1933,40 @@ impl PoseSetSubstitutor {
     pub fn catalog_assets(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for e in &self.catalog {
-            for asset in std::iter::once(&e.asset).chain(e.candidates.iter().map(|c| &c.asset)) {
+            for asset in std::iter::once(&e.asset)
+                .chain(e.candidates.iter().map(|c| &c.asset))
+                .chain(std::iter::once(&e.zones))
+                .chain(e.candidates.iter().map(|c| &c.zones))
+            {
                 if !asset.is_empty() && !out.contains(asset) {
                     out.push(asset.clone());
                 }
             }
         }
         out
+    }
+
+    /// What the loaded pack asks for and this engine cannot give, one line
+    /// each: an unknown technique or a missing file of a variant (spec 018,
+    /// RF-4, RF-24). The pose is drawn with the previous level.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// What the pack pose at `position` (1-based, file order) is drawn with in
+    /// `state`, for a matcher that recognizes the pose itself. `ref_rgb` is
+    /// already the one to tint against. `None` = the catalog has no such pose.
+    pub fn pack_look(&self, position: u32, state: PoseState) -> Option<VariantChoice> {
+        let i = self
+            .catalog
+            .binary_search_by_key(&position, |p| p.pack_pos)
+            .ok()?;
+        let pose = &self.catalog[i];
+        let mut look = choose_variant_asset(pose, state, &self.sig_latch);
+        if look.ref_rgb == [0; 3] {
+            look.ref_rgb = pose.ref_rgb;
+        }
+        Some(look)
     }
 
     /// Returns the number of authored pose entries.
@@ -1868,6 +2056,8 @@ impl PoseSetSubstitutor {
             max_h,
             asset: default_asset,
             mask,
+            zones: String::new(),
+            pack_pos: 0,
             candidates,
             dims,
             base_mirror,
@@ -1877,6 +2067,25 @@ impl PoseSetSubstitutor {
             pose_key,
         });
     }
+
+    /// Completes the last override added with its colour zones: `zones` of the
+    /// base asset and, for each candidate in order, its mask, zones and
+    /// adjustments (spec 018). Extra or missing candidates are ignored.
+    pub fn set_last_override_looks(
+        &mut self,
+        zones: String,
+        looks: Vec<(String, String, ZoneAdjust)>,
+    ) {
+        if let Some(pose) = self.overrides.last_mut() {
+            pose.zones = zones;
+            for (c, (mask, zones, zone)) in pose.candidates.iter_mut().zip(looks) {
+                c.mask = mask;
+                c.zones = zones;
+                c.zone = zone;
+            }
+        }
+    }
+
     /// Removes all live pose overrides.
     pub fn clear_overrides(&mut self) {
         self.overrides.clear();
@@ -2184,31 +2393,31 @@ impl PoseSetSubstitutor {
             }
             // Ancla = miembro 0 (hash[0]); su variante observada (incluido
             // el hflip de la cara espejada) elige el candidato (paso 2).
-            let choice = choose_variant_asset(pose, &occs[inst[0]], &self.sig_latch);
-            // Vestuario: sólo acompaña al asset BASE (decisión de producto
-            // 2026-08-18) — un candidato de variante ya es recolor autorado.
-            // Cubre tanto el default() del resolver como el base compitiendo
-            // de comodín -1/-1/-1 (mismo asset id en ambos casos).
-            let mask_of_choice = if !pose.mask.is_empty() && choice.asset == pose.asset {
-                pose.mask.clone()
-            } else {
-                String::new()
-            };
+            // La máscara de Vestuario sólo acompaña al asset BASE, o es propia
+            // de la variante (`inherited`).
+            let anchor = &occs[inst[0]];
+            let choice = choose_variant_asset(
+                pose,
+                PoseState {
+                    palette: anchor.palette,
+                    hflip: anchor.hflip,
+                    vflip: anchor.vflip,
+                    // Con candidatos y sin flips de captura, el arreglo de una
+                    // pose simétrica no dice la cara: la dice el ancla.
+                    face: if pose.candidates.is_empty() || pose.flips.is_some() {
+                        arr_bits
+                    } else {
+                        (anchor.hflip & 1) | ((anchor.vflip & 1) << 1)
+                    },
+                },
+                &self.sig_latch,
+            );
             for &i in &inst {
                 claimed[i] = true;
             }
             let w = ((x1 - x0) / 8).clamp(1, 255) as u8;
             let h = ((y1 - y0) / 8).clamp(1, 255) as u8;
-            // Con CANDIDATOS la cara la elige el candidato por la
-            // variante observada del ancla; lo que el candidato NO
-            // cubre se SINTETIZA. Sin candidatos,
-            // el XOR con base_mirror corrige assets autorados sobre
-            // el máster espejado (flip de Posar).
-            let mirror = if pose.candidates.is_empty() {
-                arr_bits ^ pose.base_mirror
-            } else {
-                choice.synth_mirror
-            };
+            let mirror = choice.synth_mirror;
             // opción A: miembros en LÍNEAS de paleta distintas →
             // un quad POR GRUPO, cada uno con su porción UV del asset,
             // su línea y su ref — el tinte E1 (por sub) sigue cada
@@ -2303,7 +2512,9 @@ impl PoseSetSubstitutor {
                         v0: (g.2 - y0) as f32 / fh,
                         uw: (g.3 - g.1) as f32 / fw,
                         vh: (g.4 - g.2) as f32 / fh,
-                        mask_path: mask_of_choice.clone(),
+                        mask_path: choice.mask.clone(),
+                        zones_path: choice.zones.clone(),
+                        zone: choice.zone,
                     });
                 }
             } else {
@@ -2324,7 +2535,9 @@ impl PoseSetSubstitutor {
                     v0: 0.0,
                     uw: 1.0,
                     vh: 1.0,
-                    mask_path: mask_of_choice,
+                    mask_path: choice.mask,
+                    zones_path: choice.zones,
+                    zone: choice.zone,
                 });
             }
         }
@@ -2364,12 +2577,17 @@ impl PoseSetSubstitutor {
                 }
             }
             // Ancla = primer miembro presente; su variante elige el candidato.
-            let choice = choose_variant_asset(pose, &occs[members[0]], &self.sig_latch);
-            let mask_of_choice = if !pose.mask.is_empty() && choice.asset == pose.asset {
-                pose.mask.clone()
-            } else {
-                String::new()
-            };
+            let anchor = &occs[members[0]];
+            let choice = choose_variant_asset(
+                pose,
+                PoseState {
+                    palette: anchor.palette,
+                    hflip: anchor.hflip,
+                    vflip: anchor.vflip,
+                    face: (anchor.hflip & 1) | ((anchor.vflip & 1) << 1),
+                },
+                &self.sig_latch,
+            );
             for &i in &members {
                 claimed[i] = true;
                 owners[i] = subs.len() as u32;
@@ -2386,7 +2604,11 @@ impl PoseSetSubstitutor {
                 h_px: (y1 - y0).max(1) as u16,
                 // Legacy sin arreglo detectable: sólo el espejo de síntesis del
                 // candidato; sin candidatos queda 0 como antes.
-                mirror: choice.synth_mirror,
+                mirror: if pose.candidates.is_empty() {
+                    0
+                } else {
+                    choice.synth_mirror
+                },
                 palette: occs[members[0]].palette, // ancla = primer miembro
                 pose_key: pose.pose_key,
                 synth_pal: choice.synth_pal,
@@ -2399,7 +2621,9 @@ impl PoseSetSubstitutor {
                 v0: 0.0,
                 uw: 1.0,
                 vh: 1.0, // legacy: quad completo
-                mask_path: mask_of_choice,
+                mask_path: choice.mask,
+                zones_path: choice.zones,
+                zone: choice.zone,
             });
         }
         (subs, owners)
@@ -2413,6 +2637,11 @@ impl PoseSetSubstitutor {
     /// `[[pose.variant]]` = candidatos por variante (palette/hflip/vflip, -1 =
     /// cualquiera + asset). Todos opcionales → un pack viejo (hashes + asset)
     /// carga igual con la semántica legacy por set.
+    ///
+    /// Spec 018: la variante dice sólo lo que cambia. `asset` es opcional,
+    /// `mask`/`zones` son los de su imagen y `zone0`…`zone3` = "h,s,v" ajustan
+    /// el color de cada zona. `technique` nombra con qué se dibuja; una que el
+    /// motor no conoce queda en `notes` y se usa el nivel anterior.
     fn parse_toml(&mut self, s: &str) {
         #[derive(serde::Deserialize)]
         struct VariantT {
@@ -2427,12 +2656,27 @@ impl PoseSetSubstitutor {
             /// la de la pose, como en los packs anteriores.
             #[serde(rename = "ref")]
             ref_rgb: Option<String>,
-            asset: String,
+            asset: Option<String>,
+            mask: Option<String>,
+            // `Value`: un tipo inesperado (un formato futuro) no puede tirar
+            // abajo el archivo entero (RF-24).
+            zones: Option<toml::Value>,
+            zone0: Option<toml::Value>,
+            zone1: Option<toml::Value>,
+            zone2: Option<toml::Value>,
+            zone3: Option<toml::Value>,
+            technique: Option<toml::Value>,
         }
         #[derive(serde::Deserialize)]
         struct PoseT {
+            #[serde(default)]
             hashes: Vec<String>,
-            asset: String,
+            asset: Option<String>,
+            /// Miembros v2: los lee el matcher v2; acá sólo dicen que la pose
+            /// existe aunque no traiga `hashes`.
+            members: Option<toml::Value>,
+            zones: Option<toml::Value>,
+            technique: Option<toml::Value>,
             rel: Option<String>,
             dims: Option<String>,
             ///  flips SAT por miembro al capturar — "f|f|..." (bit0 H,
@@ -2466,7 +2710,24 @@ impl PoseSetSubstitutor {
                 .collect()
         }
         if let Ok(file) = toml::from_str::<PoseFile>(s) {
-            for e in file.poses.unwrap_or_default() {
+            let text = |v: Option<toml::Value>| {
+                v.and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default()
+            };
+            let unknown =
+                |t: &Option<toml::Value>| t.as_ref().is_some_and(|t| !is_known_pose_technique(t));
+            for (i, e) in file.poses.unwrap_or_default().into_iter().enumerate() {
+                let pack_pos = i as u32 + 1;
+                if unknown(&e.technique) {
+                    self.notes.push(format!(
+                        "pose {pack_pos}: this engine does not know its technique; {}",
+                        if e.asset.is_some() {
+                            "its base image is used"
+                        } else {
+                            "the original is kept"
+                        }
+                    ));
+                }
                 let hashes: Vec<u64> = e
                     .hashes
                     .iter()
@@ -2475,7 +2736,7 @@ impl PoseSetSubstitutor {
                         u64::from_str_radix(hex, 16).ok()
                     })
                     .collect();
-                if hashes.is_empty() {
+                if hashes.is_empty() && e.members.is_none() {
                     continue;
                 }
                 let n = hashes.len();
@@ -2517,6 +2778,26 @@ impl PoseSetSubstitutor {
                     .variants
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|v| {
+                        if !unknown(&v.technique) {
+                            return true;
+                        }
+                        // Lo que traiga del nivel anterior, o la base.
+                        let own = v.asset.is_some()
+                            || [&v.zone0, &v.zone1, &v.zone2, &v.zone3]
+                                .iter()
+                                .any(|z| z.is_some());
+                        self.notes.push(format!(
+                            "pose {pack_pos}: this engine does not know the technique of a \
+                             variant; {}",
+                            if own {
+                                "its image is used"
+                            } else {
+                                "the base is used"
+                            }
+                        ));
+                        own
+                    })
                     .map(|v| {
                         let slots = v
                             .slots
@@ -2546,7 +2827,11 @@ impl PoseSetSubstitutor {
                                 sig,
                             },
                             ref_rgb: v.ref_rgb.as_deref().map(parse_rgb).unwrap_or_default(),
-                            asset: v.asset,
+                            asset: v.asset.unwrap_or_default(),
+                            mask: v.mask.unwrap_or_default(),
+                            zones: text(v.zones),
+                            zone: [v.zone0, v.zone1, v.zone2, v.zone3]
+                                .map(|z| ColorAdjust::parse(&text(z))),
                         }
                     })
                     .collect();
@@ -2563,8 +2848,10 @@ impl PoseSetSubstitutor {
                     flips,
                     max_w: e.max_w.unwrap_or(0),
                     max_h: e.max_h.unwrap_or(0),
-                    asset: e.asset,
+                    asset: e.asset.unwrap_or_default(),
                     mask: e.mask.unwrap_or_default(),
+                    zones: text(e.zones),
+                    pack_pos,
                     candidates,
                     base_mirror,
                     ref_rgb,
@@ -3706,6 +3993,7 @@ mod tests {
                     },
                     asset: "red.png".into(),
                     ref_rgb,
+                    ..Default::default()
                 }],
             );
             let r = s.resolve(&[mk(0xaa, 100, 2)], &mut [false; 1]);
@@ -5646,6 +5934,226 @@ mod tests {
         let without = subs.iter().find(|s| s.asset_path == "bbbb3333").unwrap();
         assert_eq!(with.mask_path, "mmmm2222");
         assert_eq!(without.mask_path, "", "pack sin `mask` → sin máscara");
+    }
+
+    // ---- Spec 018, PT-4: resolver único, zonas y técnica desconocida ----
+
+    fn state(palette: u8, hflip: u8) -> PoseState {
+        PoseState {
+            palette,
+            hflip,
+            vflip: 0,
+            face: hflip,
+        }
+    }
+
+    /// Un pack con una pose en (1); `body` son sus claves y variantes. Están
+    /// en el pack todos los archivos menos los que empiezan con "no_".
+    fn pack_pose(body: &str) -> PoseSetSubstitutor {
+        let mut ps = PoseSetSubstitutor::new();
+        ps.parse_toml_in(
+            &format!(
+                "[[pose]]\nhashes = [\"0x1\"]\nrel = \"0,0\"\nflips = \"0\"\n\
+                 ref = \"10,20,30\"\n{body}"
+            ),
+            |a| !a.starts_with("no_"),
+        );
+        ps
+    }
+
+    /// Paleta con firma en los slots 1-2, y la CRAM que la muestra en la
+    /// línea 0 (estable).
+    fn signed(ps: &mut PoseSetSubstitutor, word: u16) -> u64 {
+        let mut cram = [0u16; 64];
+        cram[1] = word;
+        cram[2] = word >> 1;
+        for _ in 0..=SIG_STABLE_FRAMES + 1 {
+            ps.set_cram(&cram);
+        }
+        palette_signature(&cram, 0, 0b110)
+    }
+
+    /// RF-12: paleta y orientación; después sólo paleta; después sólo
+    /// orientación; al final, la base. Sacando la ganadora gana la siguiente.
+    #[test]
+    fn variant_order_of_rf12() {
+        let sig = signed(&mut PoseSetSubstitutor::new(), 0x155);
+        let variant = |name: &str, palette: bool, hflip: i8| {
+            let key = if palette {
+                format!("slots = \"1|2\"\nsig = \"{sig:#x}\"\n")
+            } else {
+                String::new()
+            };
+            format!("[[pose.variant]]\nhflip = {hflip}\nasset = \"{name}\"\n{key}")
+        };
+        let all = [
+            ("base", variant("base", false, -1)),
+            ("orientation", variant("orientation", false, 1)),
+            ("palette", variant("palette", true, -1)),
+            ("both", variant("both", true, 1)),
+        ];
+        for n in (1..=all.len()).rev() {
+            for reversed in [false, true] {
+                let mut list: Vec<&str> = all[..n].iter().map(|(_, t)| t.as_str()).collect();
+                if reversed {
+                    list.reverse(); // el orden en el archivo no decide
+                }
+                let mut ps = pack_pose(&format!("asset = \"base\"\n{}", list.concat()));
+                signed(&mut ps, 0x155);
+                let look = ps.pack_look(1, state(0, 1)).unwrap();
+                assert_eq!(look.asset, all[n - 1].0, "{n} variantes");
+            }
+        }
+        // Con otra paleta, las que piden ésta no se usan.
+        let list: String = all.iter().map(|(_, t)| t.as_str()).collect();
+        let mut ps = pack_pose(&format!("asset = \"base\"\n{list}"));
+        signed(&mut ps, 0x02A);
+        assert_eq!(ps.pack_look(1, state(0, 1)).unwrap().asset, "orientation");
+        assert_eq!(ps.pack_look(1, state(0, 0)).unwrap().asset, "base");
+    }
+
+    /// RF-13: sin variante para una orientación se usa el espejo de la que hay.
+    #[test]
+    fn variant_of_the_other_orientation_is_mirrored() {
+        let ps = pack_pose(
+            "asset = \"base\"\n[[pose.variant]]\npalette = 2\nhflip = 0\nvflip = 0\nasset = \"v\"\n",
+        );
+        let same = ps.pack_look(1, state(2, 0)).unwrap();
+        let other = ps.pack_look(1, state(2, 1)).unwrap();
+        assert_eq!((same.asset.as_str(), same.synth_mirror), ("v", 0));
+        assert_eq!((other.asset.as_str(), other.synth_mirror), ("v", 1));
+    }
+
+    /// RF-10: la variante dice sólo lo que cambia. Tres colores, una imagen y
+    /// un archivo de zonas (criterio 2).
+    #[test]
+    fn three_colours_share_the_image_and_the_zones() {
+        let ps = pack_pose(
+            "asset = \"enemy\"\nmask = \"skin\"\nzones = \"parts\"\n\
+             [[pose.variant]]\nasset = \"enemy\"\n\
+             [[pose.variant]]\npalette = 1\nref = \"1,2,3\"\nzone0 = \"120,0,0\"\n\
+             [[pose.variant]]\npalette = 2\nzone0 = \"-90,20,-10\"\nzone3 = \"999,-999,5\"\n",
+        );
+        let base = ps.pack_look(1, state(0, 0)).unwrap();
+        let one = ps.pack_look(1, state(1, 0)).unwrap();
+        let two = ps.pack_look(1, state(2, 0)).unwrap();
+        for l in [&base, &one, &two] {
+            assert_eq!((l.asset.as_str(), l.mask.as_str()), ("enemy", "skin"));
+        }
+        // Sin ajustes no hacen falta las zonas: el camino de siempre.
+        assert_eq!(
+            (base.zones.as_str(), base.zone),
+            ("", ZoneAdjust::default())
+        );
+        assert_eq!(base.ref_rgb, [10, 20, 30]);
+        assert_eq!((one.zones.as_str(), one.zone[0].hue), ("parts", 120));
+        assert_eq!(one.ref_rgb, [1, 2, 3]);
+        assert_eq!(two.zone[0], ColorAdjust::clamped(-90, 20, -10));
+        assert_eq!(
+            two.zone[3],
+            ColorAdjust {
+                hue: 180,
+                sat: -100,
+                val: 5
+            }
+        );
+        assert_eq!(ps.catalog_assets(), ["enemy", "parts"]);
+
+        // Las dos entradas dan lo mismo: el matcher por hash y pack_look.
+        let occs = vec![occ_pal(1, 50, 50, 1)];
+        let subs = ps.resolve(&occs, &mut [false]);
+        assert_eq!(subs[0].asset_path, one.asset);
+        assert_eq!(subs[0].mask_path, one.mask);
+        assert_eq!(subs[0].zones_path, one.zones);
+        assert_eq!(subs[0].zone, one.zone);
+        assert_eq!(subs[0].ref_rgb, one.ref_rgb);
+        assert_eq!(subs[0].mirror, one.synth_mirror);
+    }
+
+    /// Una máscara y unas zonas describen UNA imagen: con otra imagen, la
+    /// variante usa las suyas o ninguna.
+    #[test]
+    fn another_image_does_not_inherit_mask_or_zones() {
+        let ps = pack_pose(
+            "asset = \"enemy\"\nmask = \"skin\"\nzones = \"parts\"\n\
+             [[pose.variant]]\npalette = 1\nasset = \"other\"\nzone3 = \"10,0,0\"\n\
+             [[pose.variant]]\npalette = 2\nasset = \"other\"\nmask = \"m2\"\nzones = \"z2\"\nzone0 = \"10,0,0\"\n",
+        );
+        let one = ps.pack_look(1, state(1, 0)).unwrap();
+        assert_eq!((one.mask.as_str(), one.zones.as_str()), ("", ""));
+        assert_eq!(one.zone[3].hue, 10);
+        let two = ps.pack_look(1, state(2, 0)).unwrap();
+        assert_eq!((two.mask.as_str(), two.zones.as_str()), ("m2", "z2"));
+    }
+
+    /// RF-4: si a una variante le falta un archivo, ese estado usa la base y
+    /// se avisa. Si falta la imagen base, queda el original.
+    #[test]
+    fn missing_files_fall_back_one_level() {
+        let ps = pack_pose(
+            "asset = \"enemy\"\nzones = \"no_parts\"\n\
+             [[pose.variant]]\npalette = 1\nzone0 = \"120,0,0\"\n\
+             [[pose.variant]]\npalette = 2\nasset = \"no_image\"\n",
+        );
+        for palette in [1, 2] {
+            let l = ps.pack_look(1, state(palette, 0)).unwrap();
+            assert_eq!((l.asset.as_str(), l.zone), ("enemy", ZoneAdjust::default()));
+            assert_eq!(l.ref_rgb, [10, 20, 30], "el tinte de la base");
+        }
+        assert_eq!(ps.notes().len(), 2, "{:?}", ps.notes());
+        assert!(
+            pack_pose("asset = \"no_image\"\n")
+                .pack_look(1, state(0, 0))
+                .is_none()
+        );
+    }
+
+    /// RF-24: una técnica desconocida avisa, usa lo que traiga del nivel
+    /// anterior y no arrastra al resto del archivo, tampoco con tipos nuevos.
+    #[test]
+    fn unknown_technique_warns_and_falls_back() {
+        let mut ps = PoseSetSubstitutor::new();
+        ps.parse_toml_in(
+            "[[pose]]\nhashes = [\"0x1\"]\ntechnique = \"pbr\"\nasset = \"a\"\nnormal = \"n\"\n\
+             [[pose]]\nhashes = [\"0x2\"]\ntechnique = { name = \"3d\" }\n\
+             [[pose]]\nhashes = [\"0x3\"]\nasset = \"c\"\nzones = [\"x\"]\n\
+             [[pose.variant]]\nasset = \"c\"\n\
+             [[pose.variant]]\npalette = 1\ntechnique = \"pbr\"\n\
+             [[pose.variant]]\npalette = 2\ntechnique = \"pbr\"\nasset = \"c2\"\n\
+             [[pose.variant]]\npalette = 3\ntechnique = \"image\"\nasset = \"c3\"\nzone0 = 7\n",
+            |_| true,
+        );
+        let asset = |pos, pal| ps.pack_look(pos, state(pal, 0)).map(|l| l.asset);
+        assert_eq!(asset(1, 0).as_deref(), Some("a"), "la imagen base");
+        assert_eq!(asset(2, 0), None, "el original");
+        assert_eq!(asset(3, 1).as_deref(), Some("c"));
+        assert_eq!(asset(3, 2).as_deref(), Some("c2"));
+        assert_eq!(asset(3, 3).as_deref(), Some("c3"));
+        assert_eq!(ps.notes().len(), 4, "{:?}", ps.notes());
+    }
+
+    /// Una pose capturada ya espejada por el VDP: la base como comodín se
+    /// dibuja como se autoró, igual que sin variantes.
+    #[test]
+    fn base_of_a_pose_captured_flipped_is_not_mirrored() {
+        let pose = |variants: &str| {
+            let mut ps = PoseSetSubstitutor::new();
+            ps.parse_toml(&format!(
+                "[[pose]]\nhashes = [\"0x1\", \"0x2\"]\nrel = \"0,0|8,0\"\n\
+                 flips = \"1|1\"\nasset = \"a\"\n{variants}"
+            ));
+            ps
+        };
+        let base = "[[pose.variant]]\npalette = -1\nasset = \"a\"\n";
+        let seen = |h: u8, x1: i16, x2: i16| {
+            [occ_at(1, x1, 50), occ_at(2, x2, 50)].map(|o| SpriteOccurrence { hflip: h, ..o })
+        };
+        for (h, x1, x2, mirror) in [(1, 100, 108, 0), (0, 108, 100, 1)] {
+            for body in ["", base] {
+                let subs = pose(body).resolve(&seen(h, x1, x2), &mut [false; 2]);
+                assert_eq!(subs[0].mirror, mirror, "hflip {h}, variantes {body:?}");
+            }
+        }
     }
 
     // ---- Spec 002, BR-019: miembros de cada reemplazo (RF-7.3) ----

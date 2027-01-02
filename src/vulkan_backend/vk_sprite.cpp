@@ -189,13 +189,25 @@ bool VkSprite::create_render_pass(const ayther::engine::VulkanContextView &ctx,
 // ---------------------------------------------------------------------------
 // VkSprite::create_pipeline
 // ---------------------------------------------------------------------------
+namespace {
+/// sprite_zones.frag: hue, saturation, brightness and a flag per zone.
+constexpr uint32_t kZonePushSize = 4 * 4 * sizeof(float);
+
+bool has_zone_change(const AytherSpriteSub &s) {
+  for (const AytherColorAdjust &z : s.zone)
+    if (z.hue != 0 || z.sat != 0 || z.val != 0)
+      return true;
+  return false;
+}
+} // namespace
+
 bool VkSprite::create_pipeline(
     const ayther::engine::VulkanContextView &ctx, const char *vert_spv_path,
     const char *frag_spv_path, uint32_t sampler_count,
     VkDescriptorSetLayout *out_layout, VkPipelineLayout *out_pipe_layout,
     VkPipeline *out_pipeline, VkPipeline *out_pipeline_add,
     const PipelineBlendVariant *variants, uint32_t variant_count,
-    VkPipeline *out_pipeline_depth) {
+    VkPipeline *out_pipeline_depth, uint32_t frag_push_size) {
   auto vert_code = load_spv(vert_spv_path);
   auto frag_code = load_spv(frag_spv_path);
   if (vert_code.empty() || frag_code.empty())
@@ -243,18 +255,21 @@ bool VkSprite::create_pipeline(
   // ---- Push constant range: 14 floats for the vertex shader ---------------
   // DEBE matchear struct PC (abajo) y el uniform PC de sprite.vert (memoria:
   // push constant = struct + range + shader, los tres iguales).
-  VkPushConstantRange pc_range{};
-  pc_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-  pc_range.offset = 0;
-  pc_range.size = 15 * sizeof(float); // x,y,w,h, scr_w,scr_h, tr,tg,tb,
-                                      // u0,v0,uw,vh, a, z (spec 002 R3)
+  VkPushConstantRange pc_range[2]{};
+  pc_range[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+  pc_range[0].offset = 0;
+  pc_range[0].size = 15 * sizeof(float); // x,y,w,h, scr_w,scr_h, tr,tg,tb,
+                                         // u0,v0,uw,vh, a, z (spec 002 R3)
+  pc_range[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  pc_range[1].offset = kFragPushOffset;
+  pc_range[1].size = frag_push_size;
 
   VkPipelineLayoutCreateInfo pl_info{};
   pl_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
   pl_info.setLayoutCount = 1;
   pl_info.pSetLayouts = out_layout;
-  pl_info.pushConstantRangeCount = 1;
-  pl_info.pPushConstantRanges = &pc_range;
+  pl_info.pushConstantRangeCount = frag_push_size > 0 ? 2 : 1;
+  pl_info.pPushConstantRanges = pc_range;
 
   if (vkCreatePipelineLayout(ctx.device(), &pl_info, nullptr,
                              out_pipe_layout) != VK_SUCCESS) {
@@ -526,7 +541,8 @@ VkSprite::alloc_desc_set(const ayther::engine::VulkanContextView &ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// Vestuario: pools/sets de 2 samplers (asset + máscara). Cadena propia — los
+// Vestuario y zonas: pools/sets de 2 samplers (asset + máscara) o de 3 (+
+// zonas de color). Cadena propia — los
 // de `desc_pools_` se alocan con `desc_layout_` (1 binding) y sus tamaños
 // están calibrados para eso. Misma política de crecimiento bajo demanda.
 // ---------------------------------------------------------------------------
@@ -534,7 +550,7 @@ bool VkSprite::create_mask_pool(const ayther::engine::VulkanContextView &ctx) {
   static constexpr uint32_t kSetsPerPool = 64; // pares (pose, máscara) × filtro
   VkDescriptorPoolSize pool_size{};
   pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  pool_size.descriptorCount = kSetsPerPool * 2; // 2 bindings por set
+  pool_size.descriptorCount = kSetsPerPool * 3; // hasta 3 bindings por set
   VkDescriptorPoolCreateInfo pi{};
   pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
   pi.maxSets = kSetsPerPool;
@@ -552,7 +568,8 @@ bool VkSprite::create_mask_pool(const ayther::engine::VulkanContextView &ctx) {
 }
 
 VkDescriptorSet
-VkSprite::alloc_mask_set(const ayther::engine::VulkanContextView &ctx) {
+VkSprite::alloc_mask_set(const ayther::engine::VulkanContextView &ctx,
+                         VkDescriptorSetLayout layout) {
   for (int attempt = 0; attempt < 2; ++attempt) {
     if (mask_pools_.empty() && !create_mask_pool(ctx))
       return VK_NULL_HANDLE;
@@ -560,7 +577,7 @@ VkSprite::alloc_mask_set(const ayther::engine::VulkanContextView &ctx) {
     ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     ai.descriptorPool = mask_pools_.back();
     ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &mask_layout_;
+    ai.pSetLayouts = &layout;
     VkDescriptorSet ds = VK_NULL_HANDLE;
     if (vkAllocateDescriptorSets(ctx.device(), &ai, &ds) == VK_SUCCESS)
       return ds;
@@ -570,22 +587,32 @@ VkSprite::alloc_mask_set(const ayther::engine::VulkanContextView &ctx) {
   return VK_NULL_HANDLE;
 }
 
-// El set combinado se cachea por (asset_key, mask_key, filtro) y guarda los
-// seq de ambas entradas: tras un evict/hot-reload el seq no coincide y se
+// El set combinado se cachea por (claves de las texturas, filtro) y guarda los
+// seq de todas: tras un evict/hot-reload el seq no coincide y se
 // re-escribe sobre el MISMO set (evict ya esperó GPU idle — mismo contrato que
 // la reutilización de sets de TexEntry).
-VkDescriptorSet VkSprite::get_mask_set(
-    const ayther::engine::VulkanContextView &ctx, const std::string &asset_key,
-    const std::string &mask_key, TexEntry &asset, TexEntry &mask, bool linear) {
-  if (!asset.valid || !asset.tex || !mask.valid || !mask.tex)
+VkDescriptorSet VkSprite::get_combined_set(
+    const ayther::engine::VulkanContextView &ctx, VkDescriptorSetLayout layout,
+    std::initializer_list<SetTexture> textures, bool linear) {
+  constexpr size_t kMax = 3;
+  const size_t n = textures.size();
+  if (n == 0 || n > kMax)
     return VK_NULL_HANDLE;
-  const std::string ck = asset_key + "|" + mask_key + (linear ? "|L" : "|N");
+  std::string ck;
+  for (const SetTexture &t : textures) {
+    if (!t.entry.valid || !t.entry.tex)
+      return VK_NULL_HANDLE;
+    ck += t.key + "|";
+  }
+  ck += linear ? "L" : "N";
   MaskSet &ms = mask_set_cache_[ck];
-  if (ms.ds != VK_NULL_HANDLE && ms.asset_seq == asset.seq &&
-      ms.mask_seq == mask.seq)
+  bool current = ms.ds != VK_NULL_HANDLE;
+  for (size_t i = 0; i < n; ++i)
+    current = current && ms.seq[i] == textures.begin()[i].entry.seq;
+  if (current)
     return ms.ds;
   if (ms.ds == VK_NULL_HANDLE) {
-    ms.ds = alloc_mask_set(ctx);
+    ms.ds = alloc_mask_set(ctx, layout);
     if (ms.ds == VK_NULL_HANDLE)
       return VK_NULL_HANDLE;
   }
@@ -593,12 +620,13 @@ VkDescriptorSet VkSprite::get_mask_set(
   // minificación): un filtro distinto desalinearía el borde de la zona
   // enmascarada respecto del píxel del asset.
   const VkSampler smp = linear ? sampler_ : sampler_nn_;
-  VkDescriptorImageInfo ii[2]{};
-  VkWriteDescriptorSet wr[2]{};
-  VkTexture *texs[2] = {asset.tex.get(), mask.tex.get()};
-  for (int i = 0; i < 2; ++i) {
+  VkDescriptorImageInfo ii[kMax]{};
+  VkWriteDescriptorSet wr[kMax]{};
+  for (size_t i = 0; i < n; ++i) {
+    const TexEntry &entry = textures.begin()[i].entry;
+    ms.seq[i] = entry.seq;
     ii[i].sampler = smp;
-    ii[i].imageView = texs[i]->image_view();
+    ii[i].imageView = entry.tex->image_view();
     ii[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     wr[i].dstSet = ms.ds;
@@ -607,9 +635,8 @@ VkDescriptorSet VkSprite::get_mask_set(
     wr[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     wr[i].pImageInfo = &ii[i];
   }
-  vkUpdateDescriptorSets(ctx.device(), 2, wr, 0, nullptr);
-  ms.asset_seq = asset.seq;
-  ms.mask_seq = mask.seq;
+  vkUpdateDescriptorSets(ctx.device(), static_cast<uint32_t>(n), wr, 0,
+                         nullptr);
   return ms.ds;
 }
 
@@ -731,6 +758,20 @@ bool VkSprite::init(const ayther::engine::VulkanContextView &ctx, VkFormat fmt,
                          "las mascaras de tinte no se van a aplicar",
                          mask_frag.c_str());
       mask_pipeline_ = VK_NULL_HANDLE;
+    }
+    // Spec 018 (DT-3): zonas de color. Sin el .spv, los quads con ajustes
+    // salen con los colores de la imagen.
+    const std::string zones_frag = dir + "sprite_zones.frag.spv";
+    if (!create_pipeline(ctx, vert_spv_path, zones_frag.c_str(), 3,
+                         &zones_layout_, &zones_pipe_layout_, &zones_pipeline_,
+                         nullptr, nullptr, 0, &zones_pipeline_depth_,
+                         kZonePushSize)) {
+      ayther::log::write(ayther::log::Severity::Warning, "vulkan.sprite",
+                         "zones_pipeline_unavailable",
+                         "colour zone pipeline not available (%s): colour "
+                         "adjustments will not be applied",
+                         zones_frag.c_str());
+      zones_pipeline_ = VK_NULL_HANDLE;
     }
   }
   if (!create_sampler(ctx))
@@ -866,6 +907,20 @@ void VkSprite::shutdown(const ayther::engine::VulkanContextView &ctx) {
   if (mask_layout_ != VK_NULL_HANDLE) {
     vkDestroyDescriptorSetLayout(ctx.device(), mask_layout_, nullptr);
     mask_layout_ = VK_NULL_HANDLE;
+  }
+
+  for (VkPipeline *p : {&zones_pipeline_, &zones_pipeline_depth_})
+    if (*p != VK_NULL_HANDLE) {
+      vkDestroyPipeline(ctx.device(), *p, nullptr);
+      *p = VK_NULL_HANDLE;
+    }
+  if (zones_pipe_layout_ != VK_NULL_HANDLE) {
+    vkDestroyPipelineLayout(ctx.device(), zones_pipe_layout_, nullptr);
+    zones_pipe_layout_ = VK_NULL_HANDLE;
+  }
+  if (zones_layout_ != VK_NULL_HANDLE) {
+    vkDestroyDescriptorSetLayout(ctx.device(), zones_layout_, nullptr);
+    zones_layout_ = VK_NULL_HANDLE;
   }
 
   // //: variantes de blend del pipeline de sprites.
@@ -1560,6 +1615,8 @@ void VkSprite::draw(const ayther::engine::VulkanContextView &ctx,
     // negative-cache y el quad se tinta entero, con log una vez).
     if (subs[i].mask_path[0] != '\0' && mask_pipeline_ != VK_NULL_HANDLE)
       ensure_loaded(ctx, cmd, subs[i].mask_path, pack, flip_of(i), true);
+    if (subs[i].zones_path[0] != '\0' && zones_pipeline_ != VK_NULL_HANDLE)
+      ensure_loaded(ctx, cmd, subs[i].zones_path, pack, flip_of(i));
   }
 
   // ---- Phase 2: Barrier TRANSFER_DST → COLOR_ATTACHMENT_OPTIMAL ----------
@@ -1737,13 +1794,58 @@ void VkSprite::draw(const ayther::engine::VulkanContextView &ctx,
     VkPipelineLayout layout = pipe_layout_;
     const bool depth_quad =
         depth_z_ != nullptr && blend == 0 && pipeline_depth_ != VK_NULL_HANDLE;
-    if (s.mask_path[0] != '\0' && mask_pipeline_ != VK_NULL_HANDLE &&
-        blend == 0) {
+    const auto ready_tex = [&](const std::string &key) -> TexEntry * {
+      auto f = tex_cache_.find(key);
+      return f != tex_cache_.end() && f->second.valid ? &f->second : nullptr;
+    };
+    // Spec 018 (DT-3): con alguna zona ajustada, el pipeline de zonas, que
+    // también hace lo de la máscara. Un archivo de zonas que no se puede leer
+    // deja la imagen con sus colores (RF-4): sin él no se sabe qué cambiar.
+    bool zoned = false;
+    if (zones_pipeline_ != VK_NULL_HANDLE && blend == 0 && has_zone_change(s)) {
+      const std::string akey = key_of(idx);
       const std::string mkey = tex_key(s.mask_path, true);
-      auto mit = tex_cache_.find(mkey);
-      if (mit != tex_cache_.end() && mit->second.valid) {
-        const VkDescriptorSet mds =
-            get_mask_set(ctx, key_of(idx), mkey, entry, mit->second, minified);
+      const std::string zkey = tex_key(s.zones_path, false);
+      const bool has_file = s.zones_path[0] != '\0';
+      TexEntry *mask = s.mask_path[0] != '\0' ? ready_tex(mkey) : nullptr;
+      TexEntry *zones = has_file ? ready_tex(zkey) : nullptr;
+      if (zones || !has_file) {
+        // Lo que no hay se cubre con la propia imagen: el sombreador no lo lee.
+        const VkDescriptorSet zds =
+            get_combined_set(ctx, zones_layout_,
+                             {{akey, entry},
+                              {mask ? mkey : akey, mask ? *mask : entry},
+                              {zones ? zkey : akey, zones ? *zones : entry}},
+                             minified);
+        if (zds != VK_NULL_HANDLE) {
+          zoned = true;
+          ds = zds;
+          pipe = depth_quad && zones_pipeline_depth_ != VK_NULL_HANDLE
+                     ? zones_pipeline_depth_
+                     : zones_pipeline_;
+          layout = zones_pipe_layout_;
+          float zone_pc[4][4];
+          for (int z = 0; z < 4; ++z) {
+            zone_pc[z][0] = static_cast<float>(s.zone[z].hue) / 360.0f;
+            zone_pc[z][1] = 1.0f + static_cast<float>(s.zone[z].sat) / 100.0f;
+            zone_pc[z][2] = 1.0f + static_cast<float>(s.zone[z].val) / 100.0f;
+            zone_pc[z][3] = 0.0f;
+          }
+          zone_pc[0][3] = mask ? 1.0f : 0.0f;
+          zone_pc[1][3] = zones ? 1.0f : 0.0f;
+          static_assert(sizeof(zone_pc) == kZonePushSize);
+          vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                             kFragPushOffset, sizeof(zone_pc), zone_pc);
+        }
+      }
+    }
+    if (!zoned && s.mask_path[0] != '\0' && mask_pipeline_ != VK_NULL_HANDLE &&
+        blend == 0) {
+      const std::string akey = key_of(idx);
+      const std::string mkey = tex_key(s.mask_path, true);
+      if (TexEntry *mask = ready_tex(mkey)) {
+        const VkDescriptorSet mds = get_combined_set(
+            ctx, mask_layout_, {{akey, entry}, {mkey, *mask}}, minified);
         if (mds != VK_NULL_HANDLE) {
           ds = mds;
           pipe = depth_quad && mask_pipeline_depth_ != VK_NULL_HANDLE

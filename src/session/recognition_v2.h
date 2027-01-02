@@ -59,6 +59,9 @@ struct PackPoseV2 {
   /// `flips`), 0 without `hashes`. Equal to `id` unless the entry has an `id`
   /// or repeats another entry's v1 identity (IR-11.11).
   std::uint64_t v1_key = 0;
+  /// 1-based position of the `[[pose]]` in the file: what
+  /// ayther_pose_sub_pack_look asks by.
+  std::uint32_t position = 0;
   std::string asset;
   std::uint8_t rank = kRankPoseDefault;
   bool quorum = false;          ///< `quorum` (RF-4.4, IR-6.01)

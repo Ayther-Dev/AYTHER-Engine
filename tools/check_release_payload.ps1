@@ -96,7 +96,7 @@ $engineHeaders = @(
 $engineShaders = @(
     'indexed_plane.frag.spv', 'indexed_plane.vert.spv',
     'sprite.frag.spv', 'sprite.vert.spv', 'sprite_mask.frag.spv',
-    'sprite_mult.frag.spv', 'sprite_screen.frag.spv', 'video.frag.spv')
+    'sprite_mult.frag.spv', 'sprite_screen.frag.spv', 'sprite_zones.frag.spv', 'video.frag.spv')
 
 if ($Kind -eq 'core') {
     # --- Proving the negative: this is NOT an engine package --------------

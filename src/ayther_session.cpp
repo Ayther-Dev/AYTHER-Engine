@@ -4433,6 +4433,8 @@ const FrameView &AytherSession::produce_frame() {
         std::vector<const char *> aptr;
         std::vector<uint8_t> refs; // la referencia de tinte de cada uno
         refs.reserve(p.candidates.size() * 3);
+        std::vector<AytherPoseVariantLook> looks; // zonas de color (spec 018)
+        looks.reserve(p.candidates.size());
         pal.reserve(p.candidates.size());
         hf.reserve(p.candidates.size());
         vf.reserve(p.candidates.size());
@@ -4447,6 +4449,10 @@ const FrameView &AytherSession::produce_frame() {
           sig.push_back(c.sig);
           aptr.push_back(c.asset.c_str());
           refs.insert(refs.end(), c.ref_rgb, c.ref_rgb + 3);
+          AytherPoseVariantLook &l = looks.emplace_back();
+          l.mask = c.mask.c_str();
+          l.zones = c.zones.c_str();
+          std::copy(std::begin(c.zone), std::end(c.zone), l.zone);
         }
         ayther_pose_sub_add_override_variants(
             im.pose_sub.get(), p.hashes.data(),
@@ -4460,6 +4466,9 @@ const FrameView &AytherSession::produce_frame() {
             pal.data(), hf.data(), vf.data(), slots.data(), sig.data(),
             aptr.data(), static_cast<uint32_t>(aptr.size()),
             p.mask.empty() ? nullptr : p.mask.c_str(), refs.data());
+        ayther_pose_sub_set_last_override_looks(
+            im.pose_sub.get(), p.zones.c_str(), looks.data(),
+            static_cast<uint32_t>(looks.size()));
       } else {
         ayther_pose_sub_add_override(im.pose_sub.get(), p.hashes.data(),
                                      has_rel ? p.rel_x.data() : nullptr,
@@ -4676,6 +4685,18 @@ const FrameView &AytherSession::produce_frame() {
     // llevaría puestos los sprites sueltos que quedan debajo.
     // Spec 014, IR-5.05d: a pack with the identity contract 2 resolves its
     // Poses with the v2 matcher (Impl::resolve_poses_v2); v1 is unchanged.
+    // CRAM viva → estabilidad por línea + latch de firmas de contenido
+    // (identidad por swap parcial): la usan los dos matchers para elegir la
+    // variante. Copia local por alineación (color_ram() expone bytes).
+    if (im.pose_sub && im.sub_on(Subsystem::Metasprites)) {
+      const uint8_t *cram = im.cram_ptr(); // E-3
+      const size_t csz = im.cram_size();
+      if (cram && csz >= 128) {
+        uint16_t words[64];
+        std::memcpy(words, cram, sizeof(words));
+        ayther_pose_sub_set_cram(im.pose_sub.get(), words, 64);
+      }
+    }
     if (im.identity_contract >= 2) {
       if (im.poses_v2 && im.sub_on(Subsystem::Metasprites) &&
           ayther_pose_catalog_v2_len(im.poses_v2.get()) > 0)
@@ -4687,18 +4708,6 @@ const FrameView &AytherSession::produce_frame() {
       ayther_pose_sub_set_screen(im.pose_sub.get(),
                                  static_cast<uint16_t>(im.snap.w),
                                  static_cast<uint16_t>(im.snap.h));
-      // : CRAM viva → estabilidad por línea + latch de firmas de
-      // contenido (identidad por swap parcial). Copia local por
-      // alineación (color_ram() expone bytes).
-      {
-        const uint8_t *cram = im.cram_ptr(); // E-3
-        const size_t csz = im.cram_size();
-        if (cram && csz >= 128) {
-          uint16_t words[64];
-          std::memcpy(words, cram, sizeof(words));
-          ayther_pose_sub_set_cram(im.pose_sub.get(), words, 64);
-        }
-      }
       // Spec 002 (C3): the owner of each claimed occurrence names the
       // members of every pose substitution; claims are unchanged.
       n_pose = ayther_pose_sub_resolve_owned(

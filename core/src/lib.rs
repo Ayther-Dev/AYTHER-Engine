@@ -3304,11 +3304,24 @@ pub struct AytherSpriteSub {
     /// when no mask is available. This trailing field follows the same ABI rule
     /// as `pose_key`.
     pub mask_path: [std::os::raw::c_char; 256],
+    /// Path or asset ID of the colour zones of the asset, or an empty string
+    /// when the whole asset is zone 3 (spec 018). Same ABI rule.
+    pub zones_path: [std::os::raw::c_char; 256],
+    /// Colour adjustment of each zone; all zero draws the asset as it is.
+    pub zone: vram_sprite::ZoneAdjust,
+}
+
+/// Writes `path` NUL-terminated and zero-padded, truncated to 255 bytes.
+fn write_path(out: &mut [std::os::raw::c_char; 256], path: &str) {
+    *out = [0; 256];
+    for (o, &b) in out[..255].iter_mut().zip(path.as_bytes()) {
+        *o = b as std::os::raw::c_char;
+    }
 }
 
 // Compile-time ABI guard: changing this structure on only one side of the FFI
 // boundary must fail the build.
-const _: () = assert!(std::mem::size_of::<AytherSpriteSub>() == 552);
+const _: () = assert!(std::mem::size_of::<AytherSpriteSub>() == 824);
 
 /// Allocate a new SpriteHasher.  Free with `ayther_sprite_hasher_free`.
 #[unsafe(no_mangle)]
@@ -4048,14 +4061,7 @@ pub unsafe extern "C" fn ayther_sprite_sub_resolve(
 
         for (i, sub) in subs[..n].iter().enumerate() {
             let entry = &mut *out_buf.add(i);
-            let bytes = sub.asset_path.as_bytes();
-            let copy_len = bytes.len().min(255);
-            std::ptr::write_bytes(entry.asset_path.as_mut_ptr(), 0, 256);
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr() as *const std::os::raw::c_char,
-                entry.asset_path.as_mut_ptr(),
-                copy_len,
-            );
+            write_path(&mut entry.asset_path, &sub.asset_path);
             entry.screen_x = sub.screen_x;
             entry.screen_y = sub.screen_y;
             entry.w_tiles = sub.w_tiles;
@@ -4071,14 +4077,9 @@ pub unsafe extern "C" fn ayther_sprite_sub_resolve(
             entry.uw = sub.uw;
             entry.vh = sub.vh;
             entry.pose_key = sub.pose_key;
-            let mbytes = sub.mask_path.as_bytes();
-            let mlen = mbytes.len().min(255);
-            std::ptr::write_bytes(entry.mask_path.as_mut_ptr(), 0, 256);
-            std::ptr::copy_nonoverlapping(
-                mbytes.as_ptr() as *const std::os::raw::c_char,
-                entry.mask_path.as_mut_ptr(),
-                mlen,
-            );
+            write_path(&mut entry.mask_path, &sub.mask_path);
+            write_path(&mut entry.zones_path, &sub.zones_path);
+            entry.zone = sub.zone;
         }
         n as u32
     }
@@ -4354,6 +4355,7 @@ pub unsafe extern "C" fn ayther_pose_sub_add_override_variants(
                         } else {
                             std::array::from_fn(|c| *var_refs.add(i * 3 + c))
                         },
+                        ..Default::default()
                     });
                 }
             }
@@ -4381,6 +4383,133 @@ pub unsafe extern "C" fn ayther_pose_sub_add_override_variants(
         );
     }
 }
+
+/// What one variant of a live override changes besides its asset (spec 018).
+#[repr(C)]
+pub struct AytherPoseVariantLook {
+    /// Tint mask of its asset; null or empty inherits the one of the pose.
+    pub mask: *const std::os::raw::c_char,
+    /// Colour zones of its asset; null or empty inherits the ones of the pose.
+    pub zones: *const std::os::raw::c_char,
+    /// Colour adjustment of each zone.
+    pub zone: vram_sprite::ZoneAdjust,
+}
+
+/// Completes the last override added with its colour zones: `zones` of the base
+/// asset (null or empty means none) and one look per candidate, in order.
+///
+/// # Safety
+/// `looks` must be null or valid for `n` elements whose strings are null or
+/// null-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_pose_sub_set_last_override_looks(
+    ptr: *mut PoseSetSubstitutor,
+    zones: *const std::os::raw::c_char,
+    looks: *const AytherPoseVariantLook,
+    n: u32,
+) {
+    // SAFETY: Forwarded from the caller's contract.
+    unsafe {
+        let Some(p) = ptr.as_mut() else {
+            return;
+        };
+        let looks = if looks.is_null() {
+            &[]
+        } else {
+            std::slice::from_raw_parts(looks, n as usize)
+        };
+        p.set_last_override_looks(
+            read_mask(zones),
+            looks
+                .iter()
+                .map(|l| {
+                    let zone = l.zone.map(|z| {
+                        vram_sprite::ColorAdjust::clamped(z.hue.into(), z.sat.into(), z.val.into())
+                    });
+                    (read_mask(l.mask), read_mask(l.zones), zone)
+                })
+                .collect(),
+        );
+    }
+}
+
+/// Fills in `out` what the pack pose at `position` (1-based, file order) is
+/// drawn with when its anchor shows `palette`, `hflip` and `vflip` and the
+/// whole pose is mirrored by `face` (bit 0 H, bit 1 V) from its capture: asset,
+/// mask, zones, adjustments, mirror and tint reference. The other fields are
+/// left alone. It is the same answer [`ayther_pose_sub_resolve`] gives, for the
+/// matcher that recognizes the pose itself. Returns false, writing nothing,
+/// when the catalog has no such pose.
+///
+/// # Safety
+/// `ptr` is null or a live substitutor; `out` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_pose_sub_pack_look(
+    ptr: *const PoseSetSubstitutor,
+    position: u32,
+    palette: u8,
+    hflip: u8,
+    vflip: u8,
+    face: u8,
+    out: *mut AytherSpriteSub,
+) -> bool {
+    // SAFETY: Forwarded from the caller's contract.
+    let (Some(p), Some(out)) = (unsafe { (ptr.as_ref(), out.as_mut()) }) else {
+        return false;
+    };
+    let state = vram_sprite::PoseState {
+        palette,
+        hflip,
+        vflip,
+        face,
+    };
+    let Some(look) = p.pack_look(position, state) else {
+        return false;
+    };
+    write_path(&mut out.asset_path, &look.asset);
+    write_path(&mut out.mask_path, &look.mask);
+    write_path(&mut out.zones_path, &look.zones);
+    out.zone = look.zone;
+    out.mirror = look.synth_mirror;
+    out.synth_pal = look.synth_pal;
+    out.ref_rgb = look.ref_rgb;
+    true
+}
+
+/// Number of things the loaded pack asks of its poses that this engine cannot
+/// give (spec 018, RF-4, RF-24).
+///
+/// # Safety
+/// `ptr` is null or a live substitutor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_pose_sub_note_count(ptr: *const PoseSetSubstitutor) -> u32 {
+    // SAFETY: Forwarded from the caller's contract.
+    unsafe { ptr.as_ref() }.map_or(0, |p| p.notes().len() as u32)
+}
+
+/// Copies note `index` NUL-terminated into `buf`, truncated to `cap - 1`;
+/// returns its full length, or 0 when `index` is out of range.
+///
+/// # Safety
+/// `ptr` is null or a live substitutor; `buf` is null or holds `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ayther_pose_sub_note(
+    ptr: *const PoseSetSubstitutor,
+    index: u32,
+    buf: *mut std::os::raw::c_char,
+    cap: usize,
+) -> usize {
+    // SAFETY: Forwarded from the caller's contract.
+    let Some(p) = (unsafe { ptr.as_ref() }) else {
+        return 0;
+    };
+    match p.notes().get(index as usize) {
+        // SAFETY: Forwarded from the caller's contract.
+        Some(note) => unsafe { copy_asset_name(note, buf, cap) },
+        None => 0,
+    }
+}
+
 /// Clears all live pose overrides without modifying the pack catalog.
 #[unsafe(no_mangle)]
 /// # Safety
@@ -4719,14 +4848,7 @@ unsafe fn pose_sub_resolve_impl(
         let n = subs.len().min(buf_cap as usize);
         for (i, sub) in subs[..n].iter().enumerate() {
             let entry = &mut *out_buf.add(i);
-            let bytes = sub.asset_path.as_bytes();
-            let copy_len = bytes.len().min(255);
-            std::ptr::write_bytes(entry.asset_path.as_mut_ptr(), 0, 256);
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr() as *const std::os::raw::c_char,
-                entry.asset_path.as_mut_ptr(),
-                copy_len,
-            );
+            write_path(&mut entry.asset_path, &sub.asset_path);
             entry.screen_x = sub.screen_x;
             entry.screen_y = sub.screen_y;
             entry.w_tiles = sub.w_tiles;
@@ -4742,14 +4864,9 @@ unsafe fn pose_sub_resolve_impl(
             entry.uw = sub.uw;
             entry.vh = sub.vh;
             entry.pose_key = sub.pose_key;
-            let mbytes = sub.mask_path.as_bytes();
-            let mlen = mbytes.len().min(255);
-            std::ptr::write_bytes(entry.mask_path.as_mut_ptr(), 0, 256);
-            std::ptr::copy_nonoverlapping(
-                mbytes.as_ptr() as *const std::os::raw::c_char,
-                entry.mask_path.as_mut_ptr(),
-                mlen,
-            );
+            write_path(&mut entry.mask_path, &sub.mask_path);
+            write_path(&mut entry.zones_path, &sub.zones_path);
+            entry.zone = sub.zone;
         }
         if !owners.is_null() {
             // Owners point into the written subs only: a sub dropped by
